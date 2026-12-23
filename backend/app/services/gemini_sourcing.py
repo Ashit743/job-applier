@@ -1,0 +1,441 @@
+from collections import deque
+import json
+import os
+import re
+import threading
+import time
+from typing import TYPE_CHECKING, Any
+import httpx
+from sqlmodel import Session
+
+from ..models import Job, Profile
+from .ats import detect_ats_type
+from .ingestion import RawJobPosting, ingest_postings, record_sync_run
+from .scoring import is_bad_apply_domain
+
+if TYPE_CHECKING:
+    from .app_config import PersonalConfig
+
+# Shared rolling-window Gemini RPM guard across ALL callers (free tier cap is 15 RPM)
+GEMINI_MAX_RPM = 11
+GEMINI_MIN_GAP_SECS = 5.2
+_GEMINI_RATE_LOCK = threading.Lock()
+_GEMINI_CALL_TIMESTAMPS: deque[float] = deque()
+
+
+def acquire_gemini_slot(should_cancel=None) -> bool:
+    """Wait politely until both >=5.2s gap AND <=11 calls in the trailing 60s window hold. False if cancelled."""
+    while True:
+        if should_cancel and should_cancel():
+            return False
+        wait_for = 0.0
+        with _GEMINI_RATE_LOCK:
+            now = time.monotonic()
+            while _GEMINI_CALL_TIMESTAMPS and (now - _GEMINI_CALL_TIMESTAMPS[0]) >= 60.0:
+                _GEMINI_CALL_TIMESTAMPS.popleft()
+            if len(_GEMINI_CALL_TIMESTAMPS) >= GEMINI_MAX_RPM:
+                wait_for = max(wait_for, 60.0 - (now - _GEMINI_CALL_TIMESTAMPS[0]) + 0.15)
+            if _GEMINI_CALL_TIMESTAMPS:
+                gap = now - _GEMINI_CALL_TIMESTAMPS[-1]
+                if gap < GEMINI_MIN_GAP_SECS:
+                    wait_for = max(wait_for, GEMINI_MIN_GAP_SECS - gap)
+            if wait_for <= 0.0:
+                _GEMINI_CALL_TIMESTAMPS.append(now)
+                return True
+        time.sleep(min(wait_for, 0.4))
+
+
+def get_gemini_api_key() -> str:
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    if os.getenv("LLM_PROVIDER", "").strip().lower() == "gemini":
+        return os.getenv("LLM_API_KEY", "").strip()
+    return ""
+
+
+def get_gemini_model() -> str:
+    return os.getenv("GEMINI_MODEL", "").strip() or os.getenv("LLM_MODEL", "").strip() or "gemini-3.5-flash-lite"
+
+
+def gemini_status() -> dict[str, Any]:
+    key = get_gemini_api_key()
+    return {
+        "configured": bool(key),
+        "model": get_gemini_model(),
+        "features": ["jd_verifier"],
+        "setup_url": "https://aistudio.google.com/rate-limit",
+        "note": (
+            "Dedicated to JD verification on Gemini Free Tier using the cheapest/highest-quota Flash-Lite model. "
+            "Google Search grounding API requires a billed/paid AI Studio project."
+        ),
+    }
+
+
+_YOE_CLAIM_RE = re.compile(
+    r"\b(?:meets?|exceeds?|satisfies?|fulfills?|comfortably\s+(?:meets?|fits?))\s+"
+    r"(?:the\s+|this\s+|all\s+)?(?:minimum\s+|required\s+|stated\s+|role's\s+)?(?:(?:>=|≥)\s*|at\s+least\s+)?"
+    r"(\d+(?:\.\d+)?)\s*\+?\s*(?:(?:[-–]|\s+to\s+)\s*\d+(?:\.\d+)?)?[-\s]*(?:years?|yrs?|y\b)",
+    re.I,
+)
+_YOE_RANGE_FIT_RE = re.compile(
+    r"\b(?:fits?|within)\s+(?:the\s+)?(?:(?:>=|≥)\s*|at\s+least\s+)?"
+    r"(\d+(?:\.\d+)?)\s*(?:[-–]|\s+to\s+)\s*\d+(?:\.\d+)?[-\s]*(?:years?|yrs?|y\b)",
+    re.I,
+)
+_YOE_NEGATION_RE = re.compile(
+    r"\b(?:not|never|doesn't|does\s+not|didn't|did\s+not|don't|do\s+not|cannot|can't|"
+    r"fails?\s+to|failed\s+to|unable\s+to|below|under|short\s+of|hardly|barely)\b[^,.;!?]{0,16}$",
+    re.I,
+)
+
+
+def _annotate_yoe_overclaim(verdict_text: str, candidate_yoe: float) -> str:
+    """Append a warning note if Gemini's verdict claims candidate meets >= X years where X >= candidate_yoe + 1.0."""
+    text = (verdict_text or "").strip()
+    if not text:
+        return text
+    overclaimed: float | None = None
+    for pat in (_YOE_CLAIM_RE, _YOE_RANGE_FIT_RE):
+        for m in pat.finditer(text):
+            prefix = text[max(0, m.start() - 32) : m.start()]
+            if _YOE_NEGATION_RE.search(prefix):
+                continue
+            try:
+                claimed_x = float(m.group(1))
+            except ValueError:
+                continue
+            if claimed_x >= candidate_yoe + 1.0:
+                if overclaimed is None or claimed_x > overclaimed:
+                    overclaimed = claimed_x
+    if overclaimed is None:
+        return text
+    note = (
+        f"[Note: candidate has {candidate_yoe:g}y experience — "
+        f"verify the {overclaimed:g}+y threshold claimed above]"
+    )
+    if note in text:
+        return text
+    return f"{text} {note}"
+
+
+def verify_job_with_gemini(
+    job: Job,
+    profile: Profile,
+    *,
+    should_cancel=None,
+    cfg: "PersonalConfig | None" = None,
+) -> dict[str, Any]:
+    """Use Gemini to strictly audit the real JD Qualifications against the candidate's Profile + PersonalConfig."""
+    api_key = get_gemini_api_key()
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is not configured in backend/.env.")
+
+    from . import scoring
+
+    hard_max_yoe = int(cfg.hard_max_min_yoe) if cfg is not None else int(scoring.HARD_MAX_MIN_YOE)
+    stretch_yoe = int(cfg.stretch_yoe) if cfg is not None else max(1, hard_max_yoe - 1)
+    min_jd_chars = int(cfg.min_jd_chars_for_ai) if cfg is not None else 300
+    future_skills = ", ".join(cfg.future_track_skills) if (cfg is not None and cfg.future_track_skills) else "Go / Golang"
+    yoe = profile.years_experience if profile.years_experience is not None else (cfg.candidate_yoe if cfg is not None else 4)
+    candidate_yoe = float(yoe)
+    curr_co = profile.current_company or "current company"
+    curr_title = profile.current_title or "Software Engineer"
+    notice = profile.notice_period or "not stated"
+    try:
+        pref_locs = json.loads(profile.preferred_locations_json or "[]")
+    except json.JSONDecodeError:
+        pref_locs = []
+    try:
+        skills_list = json.loads(profile.skills_json or "[]")
+    except json.JSONDecodeError:
+        skills_list = []
+    loc_str = ", ".join(str(x) for x in pref_locs) if pref_locs else (profile.location or "Any")
+    if any(k in loc_str.lower() for k in ("bengaluru", "bangalore")):
+        loc_str = f"{loc_str} (Bengaluru / Bangalore / BLR are the exact same city)"
+    skills_str = ", ".join(str(x) for x in skills_list[:20]) if skills_list else "See JD"
+    has_node_python_profile = any(k in skills_str.lower() for k in ("node.js", "typescript", "fastify", "python"))
+    jd_clean = (job.jd_raw or "").strip()
+    is_stub = len(jd_clean) < min_jd_chars
+    stub_note = (
+        "\nIMPORTANT — SHORT/EMAIL-ALERT STUB RULE:\n"
+        "- Full JD is NOT available yet; only title, company, location, and a brief alert snippet are provided.\n"
+        "- Audit strictly from title, level, company tier, and any explicit stack/domain terms shown. NEVER invent hidden JD requirements.\n"
+        "- Keep verdict concise and end with '(based on alert/title metadata)'.\n"
+        if is_stub
+        else ""
+    )
+
+    model = get_gemini_model()
+    prompt = f"""You are a strict technical recruiter auditing a job posting for this candidate.
+Return ONLY valid JSON with exact keys:
+- "min_yoe": integer or null (overall minimum years of experience required, NOT a sub-skill)
+- "max_yoe": integer or null
+- "primary_backend_lang": string (e.g. "Node.js/TypeScript", "Python", "Java/Spring Boot", "Go", "C++", "Rust", "None/Frontend", "Hardware/Embedded")
+- "role_track": string (e.g. "Backend SWE", "Full Stack", "Data Eng", "DevOps/Infra", "Security/IAM", "ML/AI", "QA/SDET", "Product Manager", "Hardware")
+- "is_true_match": boolean
+- "fit_score": integer 0-100
+- "verdict": string (concise 1-sentence explanation, never just one word)
+- "reject_reason": string (empty if is_true_match is true)
+- "team_domain": string (e.g. "Payments", "Platform", "Cloud Infra", "Identity/Auth", "Gaming", "Developer Tools", "Fintech", "Marketplace", "Observability", "E-commerce", "Security", "Core Backend")
+- "apply_timing": string (EXACTLY one of "apply_9am_ist", "referral_first", "future_go_track", "skip")
+- "notice_flag": string (EXACTLY one of "immediate_30d", "standard_60d_ok", "not_stated")
+- "work_mode": string (EXACTLY one of "remote", "hybrid", "onsite", "unknown")
+- "comp_hint": string (salary/equity/ESOP clues mentioned in JD, or empty string)
+- "must_have_skills": array of up to 5 short strings (key non-negotiable skills from Qualifications)
+- "dealbreakers": array of up to 3 short strings (real blockers like "Go required", "24x7 pager", "immediate joiner", or empty array)
+- "best_resume_story": string (pick the ONE best matching candidate highlight from the candidate's profile/resume, or empty string)
+- "company_category": string (EXACTLY one of "gcc", "established_product", "early_startup", "service", "unknown" — infer from the JD's company description)
+- "company_category_confidence": string (EXACTLY one of "high", "medium", "low")
+
+CANDIDATE RULES (STRICT, derived from Profile & Config):
+- Experience (candidate_yoe): EXACTLY {candidate_yoe:g} years ({curr_title} at {curr_co}). Notice period: {notice}. NEVER claim or imply the candidate meets or exceeds a higher YOE threshold (if a role requires >= {candidate_yoe + 1:g} years, explicitly state the gap, e.g. "{candidate_yoe:g}y vs {candidate_yoe + 1:g}+y required").
+- YOE ceiling: min_yoe up to {stretch_yoe} years is acceptable (mark {stretch_yoe}+ as a stretch fit with apply_timing="referral_first" if stack matches strongly). Hard reject ONLY if overall min_yoe >= {hard_max_yoe}.
+- Primary skills from Profile: {skills_str}.
+{"- Python backend roles (FastAPI, Django, Flask, or general Python SDE/Backend Engineer) ARE FULLY ACCEPTABLE — do NOT reject a Python backend role just because primary production language is Node.js! Only reject Python roles if they are Data Engineer, ETL, Spark/Databricks, MLOps, or ML/Data Science." if has_node_python_profile else ""}
+- Future-track ({future_skills}) primary-language roles: STILL set is_true_match=false (no production experience yet) and primary_backend_lang="Go", BUT set apply_timing="future_go_track" and reject_reason="Go/Golang primary stack (kept for Future Go Track)". NEVER mark a Go-primary role as is_true_match=true!
+- Reject non-matching primary backend languages (Java/Spring Boot backend even if TS/React frontend, Rust-only, C++/systems), AUTOSAR/embedded, silicon/hardware, factory automation, pure IAM/crypto/AppSec specialist roles, docs sites, Salesforce Apex, Product Manager, QA/SDET, DevOps/Terraform-only, Staff/Principal/Architect/LMTS.
+- Preferred location: {loc_str}.
+- Company preference: established product company or GCC (flag agencies/IT services/staffing and early-stage unknown).
+- Set apply_timing="apply_9am_ist" when is_true_match=true and (min_yoe is null or min_yoe < {stretch_yoe}); "referral_first" when is_true_match=true and min_yoe == {stretch_yoe}.
+{stub_note}
+JOB TO AUDIT:
+Company: {job.company_name}
+Title: {job.title}
+Location: {job.location}
+Salary: {job.salary_text or "Not listed"}
+JD:
+{jd_clean[:6000]}
+"""
+
+    url_tmpl = "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+    fallback_models = [model] + ([m for m in ("gemini-3.1-flash-lite", "gemini-2.5-flash") if m != model])
+    used_model = model
+    last_exc: Exception | None = None
+    text = ""
+    with httpx.Client(timeout=35.0) as client:
+        for mdl in fallback_models:
+            if not acquire_gemini_slot(should_cancel=should_cancel):
+                raise RuntimeError("Cancelled while waiting for Gemini quota slot.")
+            try:
+                resp = client.post(
+                    url_tmpl.format(m=mdl),
+                    headers={"x-goog-api-key": api_key},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+                    },
+                )
+                if resp.status_code == 503:
+                    last_exc = httpx.HTTPStatusError("503 Service Unavailable", request=resp.request, response=resp)
+                    continue
+                resp.raise_for_status()
+                text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                used_model = mdl
+                break
+            except httpx.HTTPStatusError as exc:
+                last_exc = exc
+                if exc.response.status_code == 503:
+                    continue
+                raise
+    if not text:
+        if last_exc:
+            raise last_exc
+        raise ValueError("Empty response from Gemini API.")
+    model = used_model
+    parsed = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("Unexpected non-object JSON response from Gemini.")
+    raw_cat = str(parsed.get("company_category") or "unknown").strip().lower()
+    raw_conf = str(parsed.get("company_category_confidence") or "low").strip().lower()
+    verdict_text = _annotate_yoe_overclaim(str(parsed.get("verdict") or ""), candidate_yoe)
+    return {
+        "min_yoe": parsed.get("min_yoe"),
+        "max_yoe": parsed.get("max_yoe"),
+        "primary_backend_lang": str(parsed.get("primary_backend_lang") or ""),
+        "role_track": str(parsed.get("role_track") or ""),
+        "is_true_match": bool(parsed.get("is_true_match", False)),
+        "fit_score": max(0, min(100, int(parsed.get("fit_score") or 0))),
+        "verdict": verdict_text,
+        "reject_reason": str(parsed.get("reject_reason") or ""),
+        "team_domain": str(parsed.get("team_domain") or "")[:60],
+        "apply_timing": str(parsed.get("apply_timing") or "") if parsed.get("apply_timing") in {"apply_9am_ist", "referral_first", "future_go_track", "skip"} else "",
+        "notice_flag": str(parsed.get("notice_flag") or "not_stated") if parsed.get("notice_flag") in {"immediate_30d", "standard_60d_ok", "not_stated"} else "not_stated",
+        "work_mode": str(parsed.get("work_mode") or "unknown").lower() if str(parsed.get("work_mode") or "").lower() in {"remote", "hybrid", "onsite", "unknown"} else "unknown",
+        "comp_hint": str(parsed.get("comp_hint") or "")[:120],
+        "must_have_skills": [str(x)[:40] for x in (parsed.get("must_have_skills") or [])[:5]],
+        "dealbreakers": [str(x)[:60] for x in (parsed.get("dealbreakers") or [])[:3]],
+        "best_resume_story": str(parsed.get("best_resume_story") or "").strip()[:240],
+        "company_category": raw_cat if raw_cat in {"gcc", "established_product", "early_startup", "service", "unknown"} else "unknown",
+        "company_category_confidence": raw_conf if raw_conf in {"high", "medium", "low"} else "low",
+        "verification_basis": "stub_metadata" if is_stub else "full_jd",
+        "model": model,
+    }
+
+
+def apply_gemini_company_category(
+    session: Session,
+    job: Job,
+    verdict: dict[str, Any],
+    profile: Profile | None,
+) -> bool:
+    """Persist high-confidence Gemini company_category to companycatalogentry without overwriting seeded/curated rows."""
+    from sqlmodel import select
+    from ..models import CompanyCatalogEntry
+    from .classifier import classify_company, get_classifier_overrides
+    from .company_catalog import record_detected_company, refresh_company_catalog_cache
+    from .company_intel import canonicalize_company_name
+    from .scoring import score_job
+
+    cat = str(verdict.get("company_category") or "").strip().lower()
+    conf = str(verdict.get("company_category_confidence") or "").strip().lower()
+    if conf != "high" or cat not in {"gcc", "established_product", "service"}:
+        return False
+    canon = canonicalize_company_name(job.company_name)
+    if not canon:
+        return False
+    # Never overwrite or contradict any existing seeded or user-curated catalog row
+    exists = session.exec(
+        select(CompanyCatalogEntry.id).where(CompanyCatalogEntry.key == canon).limit(1)
+    ).first()
+    if exists is not None:
+        return False
+    allowlist, _extra = get_classifier_overrides()
+    allowlist_set = set(allowlist)
+    if cat == "service" and canon in allowlist_set:
+        return False
+    inserted = record_detected_company(
+        session,
+        job.company_name,
+        cat,
+        origin="auto_gemini_jd",
+        reason=f"High-confidence Gemini JD classification ({cat})",
+        commit=False,
+    )
+    if inserted:
+        session.flush()
+        refresh_company_catalog_cache(session)
+        ctype, creason = classify_company(profile, company_name=job.company_name, jd_raw=job.jd_raw)
+        if cat == "service" and ctype != "service":
+            ctype = "service"
+            creason = "High-confidence Gemini JD classification (service)"
+        job.company_type = ctype
+        job.company_type_reason = creason
+    elif cat == "service":
+        # Non-catalog short/generic company name skipped from global substring hints; still refresh this job.
+        job.company_type = "service"
+        job.company_type_reason = "High-confidence Gemini JD classification (service)"
+
+    if cat == "service" and job.company_type == "service":
+        # Immediately rescore cleanly so the service-company cap takes effect without deactivating tracked rows.
+        try:
+            existing_meta = json.loads(job.match_details_json or "{}")
+            existing_av = existing_meta.get("ai_verdict") if isinstance(existing_meta, dict) else None
+        except (json.JSONDecodeError, TypeError):
+            existing_av = None
+        eff_av = verdict if (isinstance(verdict, dict) and "is_true_match" in verdict) else existing_av
+        score, details = score_job(
+            profile,
+            company_name=job.company_name,
+            title=job.title,
+            location=job.location,
+            work_mode=job.work_mode,
+            jd_raw=job.jd_raw,
+            salary_text=job.salary_text,
+            date_posted=job.date_posted,
+            primary_apply_kind=job.primary_apply_kind or "board",
+            company_type="service",
+            existing_ai_verdict=eff_av if isinstance(eff_av, dict) else None,
+        )
+        job.match_score = score
+        job.match_details_json = json.dumps(details)
+    return inserted
+
+
+def search_jobs_with_gemini(
+    session: Session,
+    *,
+    profile: Profile | None,
+    query: str,
+    location: str = "Bengaluru, India",
+) -> dict[str, Any]:
+    """Use Gemini Google Search grounding to discover verified official URLs ONLY from groundingChunks."""
+    api_key = get_gemini_api_key()
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is not configured in backend/.env.")
+
+    model = get_gemini_model()
+    prompt = (
+        f"Search for real, currently open {query} job postings in {location} "
+        "from established product companies or GCCs (prefer direct official career portals: "
+        "myworkdayjobs.com, greenhouse.io, lever.co, ashbyhq.com, smartrecruiters.com, "
+        "amazon.jobs, oraclecloud.com, careers.google.com, careers.microsoft.com). "
+        "Target 2 to 5 years experience only (no Staff, Principal, LMTS, Architect, 6+ years, "
+        "no IT service/staffing agencies). List each matching job title, company, and experience level."
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    acquire_gemini_slot()
+    with httpx.Client(timeout=45.0) as client:
+        resp = client.post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "tools": [{"google_search": {}}],
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+    cand = (data.get("candidates") or [{}])[0]
+    grounding = cand.get("groundingMetadata") or {}
+    chunks = grounding.get("groundingChunks") or []
+
+    postings: list[RawJobPosting] = []
+    for ch in chunks:
+        web = ch.get("web") or {}
+        uri = (web.get("uri") or "").strip()
+        title = (web.get("title") or "").strip()
+        if not uri or is_bad_apply_domain(uri):
+            continue
+        ats = detect_ats_type(uri)
+        # Keep only official ATS / company portals or LinkedIn/Instahyre (skip generic blog/list pages)
+        is_job_portal = ats in {
+            "greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee", "workday", "instahyre",
+        } or any(
+            d in uri.lower()
+            for d in ("amazon.jobs", "oraclecloud.com", "careers.google.com", "careers.microsoft.com", "linkedin.com/jobs/view")
+        )
+        if not is_job_portal:
+            continue
+        postings.append(RawJobPosting(
+            source_name="gemini_search",
+            company_name=title.split(" - ")[-1].strip()[:80] if " - " in title else "Unknown",
+            title=title[:160] or "Backend Role (Gemini Grounded)",
+            location=location,
+            apply_url=uri,
+            source_url=uri,
+            jd_raw="Discovered via Gemini Google Search grounding — open URL & enrich full JD with extension.",
+            ats_type=ats,
+            primary_apply_kind="direct_ats" if ats != "linkedin" else "board",
+        ))
+
+    stats = ingest_postings(session, postings, profile=profile, source_label="gemini_search")
+    record_sync_run(
+        session,
+        source_name="gemini_search",
+        company_name=query,
+        status="ok",
+        fetched=len(chunks),
+        added=stats["added"],
+        merged=stats["merged"],
+        filtered=stats["filtered_out"],
+    )
+    return {
+        "grounding_links_found": len(chunks),
+        "official_job_links_kept": len(postings),
+        "added": stats["added"],
+        "merged": stats["merged"],
+        "filtered_out": stats["filtered_out"],
+        "model": model,
+    }

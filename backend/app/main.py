@@ -1,0 +1,83 @@
+from contextlib import asynccontextmanager
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlmodel import Session
+
+from .config import ALLOWED_ORIGINS, CHROME_EXTENSION_ORIGIN_REGEX
+from .database import checkpoint_sqlite_wal, engine, get_session, init_db
+from .routers import analytics, applications, companies, config, contacts, jobs, profile, sourcing
+from .seed import ensure_baseline_rows, load_demo_data
+from .services.aggregators import ensure_default_saved_queries
+from .services.app_config import sync_runtime_overrides
+from .services.gmail_sync import warmup_gmail_session
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    with Session(engine) as session:
+        ensure_baseline_rows(session)
+        ensure_default_saved_queries(session)
+        sync_runtime_overrides(session)
+        warmup_gmail_session(session)
+    yield
+    checkpoint_sqlite_wal()
+
+
+app = FastAPI(
+    title="Job Applier & Tracker API",
+    version="0.3.0",
+    description="Local-first Job Tracker, Multi-Source Aggregator, ATS Sync, Resume/Answer Vault, Tailoring, and Extension Autofill API.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=CHROME_EXTENSION_ORIGIN_REGEX,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(profile.router)
+app.include_router(companies.router)
+app.include_router(jobs.router)
+app.include_router(applications.router)
+app.include_router(contacts.router)
+app.include_router(analytics.router)
+app.include_router(sourcing.router)
+app.include_router(config.router)
+
+
+@app.get("/api/health")
+def health_check() -> dict[str, str]:
+    return {"status": "ok", "version": "0.3.0"}
+
+
+from .models import Company, Contact, Job
+from sqlmodel import select
+
+
+@app.post("/api/seed-demo")
+def seed_demo(session: Session = Depends(get_session)) -> dict[str, int]:
+    return load_demo_data(session)
+
+
+@app.delete("/api/demo-data")
+def clear_demo_data(session: Session = Depends(get_session)) -> dict[str, int]:
+    demo_jobs = session.exec(select(Job).where(Job.source == "demo")).all()
+    for j in demo_jobs:
+        session.delete(j)
+    demo_companies = session.exec(select(Company).where(Company.name.contains("(Sample)"))).all()  # type: ignore[attr-defined]
+    for c in demo_companies:
+        session.delete(c)
+    demo_contacts = session.exec(select(Contact).where(Contact.name.contains("(Sample)"))).all()  # type: ignore[attr-defined]
+    for ct in demo_contacts:
+        session.delete(ct)
+    session.commit()
+    return {
+        "deleted_jobs": len(demo_jobs),
+        "deleted_companies": len(demo_companies),
+        "deleted_contacts": len(demo_contacts),
+    }

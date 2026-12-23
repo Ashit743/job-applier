@@ -1,0 +1,30 @@
+# Python
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local secrets, tokens & runtime DB artifacts (never commit!)
+backend/.env
+backend/data/*
+backend/data/gmail_token.json
+backend/data/backups/
+backend/data/resumes/
+backend/data/snapshots/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+!backend/data/job_applier.db
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+.vite/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

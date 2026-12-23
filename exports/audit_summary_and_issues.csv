@@ -1,0 +1,42 @@
+﻿section,metric_or_item,count,details
+Overview,Active Jobs in DB,438,All jobs currently active
+Overview,Watchlisted Company Rows,121,"Includes 119 baseline + 2 newly auto-discovered SmartRecruiters rows (IDs 120, 121)"
+Overview,Active Enterprise Portals (code),32,Booking.com retired (dead DNS/404)
+Overview,Unified Companies Exported,477,Deduplicated via companyalias + canonical_company_key
+Overview,Companies with Active Jobs,248,
+Overview,Companies with Direct Source Jobs,53,
+Overview,Rejected / Blocked Entries Exported,315,"profile_blocked=288, catalog_service_hint=308, union=311, event_only=4"
+Overview,Service Leaks in Active Jobs (classifier),0,ZERO
+Overview,Classifier vs job.company_type Mismatches,0,ZERO
+Overview,Catalog Tier Conflicts (gcc/prod vs svc/blk),0,ZERO conflicts
+Active Jobs by Primary Source,gmail_alert:linkedin,125,
+Active Jobs by Primary Source,serpapi_gjobs,68,
+Active Jobs by Primary Source,ats_sync,65,
+Active Jobs by Primary Source,gmail_alert:naukri,59,
+Active Jobs by Primary Source,phenom_official,45,
+Active Jobs by Primary Source,eightfold_pcsx,16,
+Active Jobs by Primary Source,gmail_alert:indeed,16,
+Active Jobs by Primary Source,oracle_cloud,12,
+Active Jobs by Primary Source,amazon_jobs,11,
+Active Jobs by Primary Source,serpapi_workday,9,
+Active Jobs by Primary Source,rippling_ats,8,
+Active Jobs by Primary Source,sitemap_jsonld,2,
+Active Jobs by Primary Source,jibe_official,1,
+Active Jobs by Primary Source,microsoft_careers,1,
+RawIngestionEvent Filters,hard_mismatch_title,2091,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,not_blr,2040,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,title_miss,1049,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,excluded_title,884,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,yoe_ceiling,800,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,competing_lang,192,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,hard_mismatch_jd,188,Role-level filter (not a blocked company)
+RawIngestionEvent Filters,blocked_company,55,Company-level rejection
+RawIngestionEvent Filters,service_company,1,Company-level rejection
+Issue - CRITICAL,Company ID 120: 7-Eleven Global Solution Center - India,1,Auto-discovered SmartRecruiters slug 'PentozTechnology' looks like a vendor mismatch; review & delete board
+Issue - REVIEW,Company ID 121: SAP Careers,1,Auto-discovered SmartRecruiters slug 'SAPITBusinessSysteme'; verify if official SAP board
+Issue - Runtime,Qualcomm (eightfold_pcsx),1,Latest sync returned HTTP 429 (rate_limited_429); cooldown until 2026-12-22 18:40 UTC
+Issue - Runtime,Schneider Electric (jibe_official),1,Latest sync timed out (timeout_error)
+Issue - Retired,Booking.com (jibe_official),1,Retired from enterprise_sync.py after dead DNS / 404
+Issue - Gap,13 Companies in Negative Probe Cache,13,"deutsche bank, ebay, fidelity investments, google, ibm, linkedin, netapp, siemens digital industries, siemens healthineers, tesco, tesco bengaluru, visa, walmart"
+Issue - Gap,Only in Profile Blocklist (missing in service_hint),3,"citius tech, e-infochips, global logic"
+Issue - Quality,early_or_unverified Active Jobs,191,Companies not yet classified into gcc / established_product / service

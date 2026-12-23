@@ -1,0 +1,226 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import threading
+import time
+from typing import Any, Callable
+import uuid
+
+
+class TaskBusyError(RuntimeError):
+    """Raised when a sourcing/background task is already running."""
+
+    def __init__(self, active_snapshot: dict[str, Any]) -> None:
+        self.active_snapshot = active_snapshot
+        super().__init__(
+            f"Another job is already running: {active_snapshot.get('title') or active_snapshot.get('kind')}."
+        )
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class TaskContext:
+    """Thread-safe progress reporter handed to a background task worker."""
+
+    def __init__(self, manager: "TaskManager", task_id: str) -> None:
+        self._manager = manager
+        self.task_id = task_id
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._manager._is_cancel_requested(self.task_id)
+
+    def set_plan(self, *, total: int, phase: str = "") -> None:
+        self._manager._update(self.task_id, total=max(0, total), phase=phase or None)
+
+    def set_phase(self, phase: str, *, total: int | None = None) -> None:
+        self._manager._update(self.task_id, phase=phase, total=total)
+
+    def set_current(self, label: str, *, total: int | None = None) -> None:
+        self._manager._update(self.task_id, current_label=label, total=total)
+
+    def record_step(self, entry: dict[str, Any], *, increment_done: bool = True) -> None:
+        self._manager._record_step(self.task_id, entry, increment_done=increment_done)
+
+    def set_summary(self, summary: dict[str, Any]) -> None:
+        self._manager._update(self.task_id, summary=summary)
+
+
+class TaskManager:
+    """In-memory single-flight background task runner surviving tab switches & browser refreshes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state: dict[str, Any] = {
+            "task_id": None,
+            "kind": "",
+            "title": "",
+            "status": "idle",  # idle | running | completed | cancelled | failed
+            "phase": "",
+            "done": 0,
+            "total": 0,
+            "current_label": "",
+            "logs": [],
+            "summary": None,
+            "error": "",
+            "started_at": None,
+            "finished_at": None,
+            "cancel_requested": False,
+        }
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                **self._state,
+                "logs": list(self._state["logs"]),
+            }
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._state["status"] == "running"
+
+    def request_cancel(self) -> dict[str, Any]:
+        with self._lock:
+            if self._state["status"] == "running":
+                self._state["cancel_requested"] = True
+                self._state["phase"] = "Cancelling after current step..."
+            return {**self._state, "logs": list(self._state["logs"])}
+
+    def clear_finished(self) -> dict[str, Any]:
+        with self._lock:
+            if self._state["status"] != "running":
+                self._state = {
+                    "task_id": None,
+                    "kind": "",
+                    "title": "",
+                    "status": "idle",
+                    "phase": "",
+                    "done": 0,
+                    "total": 0,
+                    "current_label": "",
+                    "logs": [],
+                    "summary": None,
+                    "error": "",
+                    "started_at": None,
+                    "finished_at": None,
+                    "cancel_requested": False,
+                }
+            return {**self._state, "logs": list(self._state["logs"])}
+
+    def start_task(
+        self,
+        *,
+        kind: str,
+        title: str,
+        worker: Callable[[TaskContext], dict[str, Any] | None],
+        initial_phase: str = "Starting...",
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._state["status"] == "running":
+                raise TaskBusyError({**self._state, "logs": list(self._state["logs"])})
+            task_id = uuid.uuid4().hex[:12]
+            self._state = {
+                "task_id": task_id,
+                "kind": kind,
+                "title": title,
+                "status": "running",
+                "phase": initial_phase,
+                "done": 0,
+                "total": 0,
+                "current_label": "",
+                "logs": [],
+                "summary": None,
+                "error": "",
+                "started_at": _utc_iso(),
+                "finished_at": None,
+                "cancel_requested": False,
+            }
+            snapshot = {**self._state, "logs": []}
+
+        ctx = TaskContext(self, task_id)
+
+        def _runner() -> None:
+            t0 = time.monotonic()
+            try:
+                result = worker(ctx)
+                with self._lock:
+                    if self._state["task_id"] != task_id:
+                        return
+                    was_cancelled = bool(self._state["cancel_requested"])
+                    if result is not None:
+                        self._state["summary"] = result
+                    self._state["current_label"] = ""
+                    self._state["finished_at"] = _utc_iso()
+                    self._state["duration_ms"] = int((time.monotonic() - t0) * 1000)
+                    if was_cancelled:
+                        self._state["status"] = "cancelled"
+                        self._state["phase"] = "Cancelled — completed steps saved"
+                    else:
+                        self._state["status"] = "completed"
+                        if self._state["total"] > 0 and self._state["done"] < self._state["total"]:
+                            self._state["done"] = self._state["total"]
+                        err_cnt = 0
+                        if isinstance(self._state["summary"], dict):
+                            errs = self._state["summary"].get("errors")
+                            if isinstance(errs, list):
+                                err_cnt = len(errs)
+                        self._state["phase"] = (
+                            f"Completed with {err_cnt} warning/error(s)" if err_cnt > 0 else "Completed cleanly"
+                        )
+            except Exception as exc:
+                with self._lock:
+                    if self._state["task_id"] != task_id:
+                        return
+                    self._state["status"] = "failed"
+                    self._state["phase"] = "Failed"
+                    self._state["error"] = str(exc)[:400]
+                    self._state["current_label"] = ""
+                    self._state["finished_at"] = _utc_iso()
+                    self._state["duration_ms"] = int((time.monotonic() - t0) * 1000)
+
+        thread = threading.Thread(target=_runner, name=f"task-{kind}-{task_id}", daemon=True)
+        thread.start()
+        return snapshot
+
+    def _is_cancel_requested(self, task_id: str) -> bool:
+        with self._lock:
+            return self._state["task_id"] == task_id and bool(self._state["cancel_requested"])
+
+    def _update(
+        self,
+        task_id: str,
+        *,
+        phase: str | None = None,
+        total: int | None = None,
+        current_label: str | None = None,
+        summary: dict[str, Any] | None = None,
+    ) -> None:
+        with self._lock:
+            if self._state["task_id"] != task_id:
+                return
+            if phase is not None:
+                self._state["phase"] = phase
+            if total is not None:
+                self._state["total"] = max(0, total)
+            if current_label is not None:
+                self._state["current_label"] = current_label
+            if summary is not None:
+                self._state["summary"] = summary
+
+    def _record_step(self, task_id: str, entry: dict[str, Any], *, increment_done: bool = True) -> None:
+        with self._lock:
+            if self._state["task_id"] != task_id:
+                return
+            if increment_done:
+                self._state["done"] += 1
+            logs = self._state["logs"]
+            logs.insert(0, entry)
+            if len(logs) > 200:
+                del logs[200:]
+
+
+task_manager = TaskManager()
+# Dedicated independent runner for continuous Gemini AI verification (never collides with sync!)
+gemini_task_manager = TaskManager()

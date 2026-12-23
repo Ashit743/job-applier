@@ -1,0 +1,1216 @@
+from datetime import datetime, timezone
+import logging
+import random
+import time
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+import httpx
+
+if TYPE_CHECKING:
+    from .app_config import PersonalConfig
+
+logger = logging.getLogger(__name__)
+from sqlmodel import Session, select
+
+from ..models import Application, Job, Profile, TimelineEvent
+from .ats import canonicalize_url, infer_work_mode
+from .ats_sync import strip_html
+from .app_config import get_personal_config, get_setting, set_setting
+from .http_utils import http_request_with_retry, safe_http_get
+from .jsonld_crawler import _extract_sitemap_urls, parse_jobposting_jsonld
+from .ingestion import (
+    RawJobPosting,
+    RejectionCollector,
+    ingest_postings,
+    is_domain_in_cooldown,
+    record_sync_run,
+    trip_domain_cooldown,
+)
+from .scoring import (
+    ENG_TITLE_KEYWORDS,
+    evaluate_location_match,
+    hard_mismatch_code,
+    is_go_role,
+    is_hard_mismatch_jd,
+    matches_eng_title,
+)
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+    "Accept": "application/json",
+}
+
+ENG_KEEP_KW = ENG_TITLE_KEYWORDS
+
+
+def _is_eng_title(title: str, *, cfg: "PersonalConfig | None" = None) -> bool:
+    return matches_eng_title(title, None if cfg is not None else ENG_KEEP_KW, cfg=cfg)
+
+
+def _parse_any_dt(raw: str | int | float | None) -> datetime | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, (int, float)):
+        ts = raw / 1000.0 if raw > 1e11 else float(raw)
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (OSError, ValueError):
+            return None
+    s = str(raw).strip()
+    for fmt in ("%B %d, %Y", "%b %d, %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00").replace("+0000", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _run_portal_wrapper(
+    session: Session,
+    *,
+    portal_key: str,
+    company_name: str,
+    host: str,
+    fetcher,
+    profile: Profile | None,
+    cfg: "PersonalConfig | None" = None,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    cd = is_domain_in_cooldown(session, host)
+    if cd:
+        msg = f"{host} is in cooldown until {cd.cooldown_until.isoformat()} ({cd.reason})."
+        record_sync_run(session, source_name=portal_key, company_name=company_name, status="cooldown", error=msg)
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "error": msg,
+        }
+
+    collector = RejectionCollector(portal_key, company_name)
+    try:
+        try:
+            postings, raw_fetched = fetcher(collector)
+        except TypeError:
+            postings, raw_fetched = fetcher()
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in (429, 403):
+            ra_raw = (exc.response.headers.get("retry-after") or "").strip()
+            cd_hours = 6
+            if ra_raw.isdigit():
+                ra_secs = int(ra_raw)
+                cd_hours = max(1, min(24, (ra_secs + 3599) // 3600))
+                if ra_secs <= 15:
+                    time.sleep(float(ra_secs))
+            trip_domain_cooldown(session, host, status_code=code, hours=cd_hours, reason=f"HTTP {code}")
+        err_kind = "rate_limited_429" if code == 429 else ("blocked_403" if code == 403 else ("slug_404" if code in (404, 410) else "error"))
+        msg = f"{company_name} portal returned HTTP {code} ({err_kind})."
+        record_sync_run(
+            session,
+            source_name=portal_key,
+            company_name=company_name,
+            status="rate_limited" if code == 429 else "error",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            error=msg,
+            page_logs_json=collector.page_logs_json(),
+        )
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "error_type": err_kind,
+            "error": msg,
+        }
+    except httpx.TimeoutException as exc:
+        msg = f"{company_name} portal timeout_error: {exc}"
+        record_sync_run(
+            session,
+            source_name=portal_key,
+            company_name=company_name,
+            status="error",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            error=msg,
+            page_logs_json=collector.page_logs_json(),
+        )
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "error_type": "timeout_error",
+            "error": msg,
+        }
+    except Exception as exc:
+        exc_s = str(exc)
+        low_e = exc_s.lower()
+        if "getaddrinfo failed" in low_e or "errno 11001" in low_e or "name or service not known" in low_e:
+            err_kind = "dns_error"
+        elif "timed out" in low_e or "timeout" in low_e:
+            err_kind = "timeout_error"
+        else:
+            err_kind = "parse_error" if isinstance(exc, ValueError) else "error"
+        msg = f"{company_name} portal {err_kind}: {exc_s}"
+        record_sync_run(
+            session,
+            source_name=portal_key,
+            company_name=company_name,
+            status="error",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            error=msg,
+            page_logs_json=collector.page_logs_json(),
+        )
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "error_type": err_kind,
+            "error": msg,
+        }
+
+    pcfg = cfg if cfg is not None else get_personal_config(session)
+    kept: list[RawJobPosting] = []
+    # Count raw rejects already tracked in collector vs uncategorized difference
+    pre_filtered = max(0, raw_fetched - len(postings))
+    for p in postings:
+        if not p.title or not p.apply_url:
+            pre_filtered += 1
+            collector.add("missing_fields", url=p.apply_url, title_raw=p.title, location_raw=p.location)
+            continue
+        if not _is_eng_title(p.title, cfg=pcfg):
+            pre_filtered += 1
+            collector.add("title_miss", url=p.apply_url, title_raw=p.title, location_raw=p.location)
+            continue
+        if not is_go_role(p.title, p.jd_raw, cfg=pcfg):
+            bad_jd, _msg, bad_code = hard_mismatch_code(p.title, p.jd_raw, cfg=pcfg)
+            if bad_jd:
+                pre_filtered += 1
+                collector.add(bad_code or "hard_mismatch_jd", url=p.apply_url, title_raw=p.title, location_raw=p.location)
+                continue
+        kept.append(p)
+
+    stats = ingest_postings(session, kept, profile=profile, source_label=portal_key, collector=collector)
+    # Layer 1 feed-diff expiry for full-list enterprise portals (skip sitemap_jsonld incremental fetches!)
+    expired_count = 0
+    if portal_key != "sitemap_jsonld" and len(postings) >= 1:
+        miss_threshold = max(1, int(pcfg.missed_sync_expire_threshold or 2))
+        now_diff = datetime.now(timezone.utc)
+        live_urls = {canonicalize_url(p.apply_url) for p in postings if p.apply_url}
+        live_ids = {str(p.external_id) for p in postings if p.external_id}
+        existing_rows = session.exec(
+            select(Job).where(
+                Job.source == portal_key,
+                Job.company_name == company_name,
+                Job.is_active == True,  # noqa: E712
+            )
+        ).all()
+        for ej in existing_rows:
+            still_present = (ej.external_id and ej.external_id in live_ids) or (ej.canonical_url in live_urls)
+            if still_present:
+                ej.last_seen_in_feed_at = now_diff
+                ej.missed_sync_count = 0
+                ej.listing_closed = False
+                session.add(ej)
+            else:
+                ej.missed_sync_count = int(ej.missed_sync_count or 0) + 1
+                if ej.missed_sync_count >= miss_threshold:
+                    was_closed = bool(ej.listing_closed)
+                    ej.listing_closed = True
+                    has_app = (
+                        ej.id is not None
+                        and session.exec(select(Application.id).where(Application.job_id == ej.id).limit(1)).first() is not None
+                    )
+                    if not was_closed and ej.id is not None:
+                        session.add(TimelineEvent(
+                            job_id=ej.id,
+                            event_type="auto_expired",
+                            summary=f"Absent from {company_name} official feed for {ej.missed_sync_count} consecutive sync(s) — marked Listing Closed.",
+                            occurred_at=now_diff,
+                        ))
+                    if ej.status == "discovered" and not has_app:
+                        ej.is_active = False
+                        ej.closed_at = now_diff
+                        expired_count += 1
+                session.add(ej)
+        session.commit()
+    total_filtered = pre_filtered + stats["filtered_out"]
+    record_sync_run(
+        session,
+        source_name=portal_key,
+        company_name=company_name,
+        status="ok",
+        fetched=raw_fetched,
+        added=stats["added"],
+        merged=stats["merged"],
+        filtered=total_filtered,
+        expired=expired_count,
+        duration_ms=int((time.monotonic() - t0) * 1000),
+        rejection_counts=collector.counts,
+        rejection_samples=collector.samples,
+        page_logs_json=collector.page_logs_json(),
+    )
+    return {
+        "portal": portal_key,
+        "company_name": company_name,
+        "fetched": raw_fetched,
+        "added": stats["added"],
+        "merged": stats["merged"],
+        "filtered_out": total_filtered,
+        "expired": expired_count,
+        "error": None,
+    }
+
+
+def _fetch_amazon(
+    collector: RejectionCollector | None = None,
+    *,
+    max_pages: int = 25,
+    city: str = "Bengaluru",
+    country_code: str = "IND",
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    """Fetch exact Amazon Bengaluru software-dev postings across ALL pages (zero early-stop shortcut)."""
+    out: list[RawJobPosting] = []
+    total_seen = 0
+    seen_ids: set[str] = set()
+    total_hits: int | None = None
+    stop_reason = "cap_reached"
+    with httpx.Client(timeout=20.0, headers=HEADERS) as c:
+        for page_idx in range(max_pages):
+            offset = page_idx * 100
+            if page_idx > 0:
+                time.sleep(0.35)
+            # Exact city+country filter (~219 pure BLR hits in 3 pages vs 2,605 global hits from loose loc_query!)
+            loc_params = (
+                f"normalized_country_code%5B%5D={country_code}&normalized_city_name%5B%5D={city}"
+                if city and country_code
+                else "loc_query=Bengaluru%2C+India"
+            )
+            url = (
+                "https://www.amazon.jobs/en/search.json"
+                f"?{loc_params}&category%5B%5D=software-development&result_limit=100&offset={offset}&sort=recent"
+            )
+            r = http_request_with_retry(c, "GET", url, max_retries=2, source_name="amazon_jobs")
+            r.raise_for_status()
+            payload = r.json() or {}
+            jobs = payload.get("jobs") or []
+            if not jobs:
+                stop_reason = "empty_page"
+                break
+            total_hits = int(payload.get("hits") or 0) or total_hits
+            total_seen += len(jobs)
+            blr_in_page = 0
+            for j in jobs:
+                ext_id = str(j.get("id_icims") or j.get("id") or "")
+                if ext_id and ext_id in seen_ids:
+                    continue
+                if ext_id:
+                    seen_ids.add(ext_id)
+                loc = j.get("normalized_location") or f"{j.get('city', '')}, {j.get('country_code', '')}"
+                jd = "\n\n".join(
+                    strip_html(str(j.get(k) or ""))
+                    for k in ("description", "basic_qualifications", "preferred_qualifications")
+                    if j.get(k)
+                )
+                loc_ok, loc_conf = evaluate_location_match(loc, jd, cfg=cfg)
+                if not loc_ok:
+                    if collector:
+                        collector.add("not_blr", external_id=str(j.get("id") or ""), title_raw=str(j.get("title") or ""), location_raw=loc)
+                    continue
+                blr_in_page += 1
+                path = (j.get("job_path") or "").strip()
+                if not path:
+                    if collector:
+                        collector.add("missing_fields", title_raw=str(j.get("title") or ""), location_raw=loc)
+                    continue
+                apply_url = f"https://www.amazon.jobs{path}" if path.startswith("/") else path
+                out.append(RawJobPosting(
+                    source_name="amazon_jobs",
+                    external_id=ext_id,
+                    company_name="Amazon",
+                    title=str(j.get("title") or "").strip(),
+                    location="Bengaluru, India" if loc_conf == "exact" else loc,
+                    work_mode=infer_work_mode(loc, jd),
+                    apply_url=apply_url,
+                    source_url=apply_url,
+                    jd_raw=jd,
+                    ats_type="custom",
+                    date_posted=_parse_any_dt(j.get("posted_date")),
+                    primary_apply_kind="direct_ats",
+                    location_confidence=loc_conf,
+                ))
+            if collector:
+                collector.record_page(
+                    page_idx + 1,
+                    offset=offset,
+                    returned=len(jobs),
+                    matched=blr_in_page,
+                    total_available=total_hits,
+                )
+            if (offset + len(jobs) >= total_hits) if total_hits else (len(jobs) < 100):
+                stop_reason = "exhausted"
+                break
+    if collector:
+        collector.finish_pagination(
+            stop_reason=stop_reason,
+            total_available=total_hits,
+            total_returned=total_seen,
+        )
+    return out, total_seen
+
+
+def _fetch_atlassian(
+    collector: RejectionCollector | None = None,
+    *,
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    out: list[RawJobPosting] = []
+    with httpx.Client(timeout=20.0, headers=HEADERS) as c:
+        r = http_request_with_retry(c, "GET", "https://www.atlassian.com/endpoint/careers/listings", max_retries=2, source_name="atlassian_careers")
+        r.raise_for_status()
+        rows = r.json() if isinstance(r.json(), list) else []
+    for j in rows:
+        locs = [str(x) for x in (j.get("locations") or [])]
+        jd = "\n\n".join(
+            strip_html(str(j.get(k) or ""))
+            for k in ("overview", "responsibilities", "qualifications")
+            if j.get(k)
+        )
+        matched_conf = ""
+        matched_loc = ""
+        for x in locs:
+            ok, conf = evaluate_location_match(x, jd, cfg=cfg)
+            if ok and (conf == "exact" or not matched_conf):
+                matched_conf = conf
+                matched_loc = x
+                if conf == "exact":
+                    break
+        if not matched_conf:
+            if collector:
+                collector.add("not_blr", external_id=str(j.get("id") or ""), title_raw=str(j.get("title") or ""), location_raw=" | ".join(locs)[:200])
+            continue
+        url = str(j.get("applyUrl") or "").strip()
+        if not url:
+            if collector:
+                collector.add("missing_fields", title_raw=str(j.get("title") or ""), location_raw=matched_loc)
+            continue
+        out.append(RawJobPosting(
+            source_name="atlassian_careers",
+            external_id=str(j.get("id") or ""),
+            company_name="Atlassian",
+            title=str(j.get("title") or "").strip(),
+            location="Bengaluru, India" if matched_conf == "exact" else matched_loc,
+            work_mode=infer_work_mode(" ".join(locs), jd),
+            apply_url=url,
+            source_url=url,
+            jd_raw=jd,
+            ats_type="icims" if "icims.com" in url.lower() else "custom",
+            primary_apply_kind="direct_ats",
+            location_confidence=matched_conf,
+        ))
+    return out, len(rows)
+
+
+def _fetch_phenom(
+    company_name: str,
+    base_url: str,
+    *,
+    cities: list[str] | None = None,
+    country_india: bool = False,
+    max_jobs: int = 100,
+    max_total: int = 1000,
+    collector: RejectionCollector | None = None,
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    out: list[RawJobPosting] = []
+    seen_seqs: set[str] = set()
+    total_seen = 0
+    total_hits: int | None = None
+    stop_reason = "cap_reached"
+    page_idx = 0
+    selected: dict[str, list[str]] = {}
+    if country_india:
+        selected["country"] = ["India"]
+    elif cities:
+        selected["city"] = cities
+    page_size = max(10, min(100, int(max_jobs or 100)))
+    details_fetched = 0
+    max_details = 30
+    with httpx.Client(timeout=20.0, headers={**HEADERS, "Content-Type": "application/json"}) as c:
+        from_offset = 0
+        while from_offset < max_total:
+            if from_offset > 0:
+                time.sleep(0.35)
+            page_idx += 1
+            payload = {
+                "lang": "en_us",
+                "deviceType": "desktop",
+                "country": "us",
+                "pageName": "search-results",
+                "ddoKey": "refineSearch",
+                "sortBy": "",
+                "subsearch": "",
+                "from": from_offset,
+                "jobs": True,
+                "counts": False,
+                "all_fields": ["country", "city", "category"],
+                "size": page_size,
+                "clearAll": False,
+                "jdsource": "facets",
+                "isSliderEnable": False,
+                "pageId": "page11",
+                "siteType": "external",
+                "keywords": "software engineer",
+                "global": True,
+                "selected_fields": selected,
+            }
+            r = http_request_with_retry(c, "POST", f"{base_url.rstrip('/')}/widgets", json=payload, max_retries=2, source_name="phenom_official")
+            r.raise_for_status()
+            rs_obj = r.json().get("refineSearch") or {}
+            total_hits = int(rs_obj.get("totalHits") or 0) or total_hits
+            jobs = ((rs_obj.get("data")) or {}).get("jobs") or []
+            if not jobs:
+                stop_reason = "empty_page"
+                break
+            total_seen += len(jobs)
+            page_matched = 0
+            for j in jobs:
+                seq = str(j.get("jobSeqNo") or j.get("jobId") or "").strip()
+                if seq and seq in seen_seqs:
+                    continue
+                if seq:
+                    seen_seqs.add(seq)
+                loc_raw = f"{j.get('city','')} {j.get('state','')} {j.get('location','')} {j.get('cityStateCountry','')}".strip()
+                teaser = strip_html(str(j.get("descriptionTeaser") or ""))
+                loc_ok, loc_conf = evaluate_location_match(loc_raw, teaser, cfg=cfg)
+                if not loc_ok:
+                    continue
+                title = str(j.get("title") or "").strip()
+                if not _is_eng_title(title, cfg=cfg) or (not is_go_role(title, teaser, cfg=cfg) and is_hard_mismatch_jd(title, "", cfg=cfg)[0]):
+                    continue
+                apply_url = str(j.get("applyUrl") or "").strip()
+                if not apply_url and seq:
+                    apply_url = f"{base_url.rstrip('/')}/global/en/job/{seq}"
+                if not apply_url:
+                    continue
+                skills = ", ".join(str(s) for s in (j.get("ml_skills") or [])[:25])
+                jd = f"{teaser}\n\nSkills: {skills}".strip() if skills else teaser
+                # Fetch full real JD BEFORE ingest so C++/Java/Go/QA/7+y roles never pollute the DB!
+                if seq and details_fetched < max_details:
+                    try:
+                        rd = c.post(
+                            f"{base_url.rstrip('/')}/widgets",
+                            json={"lang": "en_us", "deviceType": "desktop", "country": "us", "pageName": "job", "ddoKey": "jobDetail", "jobSeqNo": seq},
+                        )
+                        if rd.status_code == 200:
+                            job_obj = (((rd.json().get("jobDetail") or {}).get("data")) or {}).get("job") or {}
+                            full_desc = strip_html(str(job_obj.get("description") or ""))
+                            if len(full_desc) > len(jd):
+                                jd = f"{full_desc}\n\nSkills: {skills}".strip() if skills else full_desc
+                        details_fetched += 1
+                        time.sleep(0.15)
+                    except httpx.HTTPError as exc:
+                        logger.warning("Phenom jobDetail fetch failed", extra={"source": "phenom_official", "company": company_name, "seq": seq, "error": str(exc)})
+                page_matched += 1
+                out.append(RawJobPosting(
+                    source_name="phenom_official",
+                    external_id=str(j.get("reqId") or j.get("jobId") or ""),
+                    company_name=company_name,
+                    title=title,
+                    location="Bengaluru, India" if loc_conf == "exact" else loc_raw,
+                    work_mode=infer_work_mode(loc_raw, jd),
+                    apply_url=apply_url,
+                    source_url=apply_url,
+                    jd_raw=jd,
+                    ats_type="workday" if "myworkdayjobs.com" in apply_url.lower() else "custom",
+                    date_posted=_parse_any_dt(j.get("postedDate") or j.get("dateCreated")),
+                    primary_apply_kind="direct_ats",
+                    location_confidence=loc_conf,
+                ))
+            if collector:
+                collector.record_page(
+                    page_idx,
+                    offset=from_offset,
+                    returned=len(jobs),
+                    matched=page_matched,
+                    total_available=total_hits,
+                )
+            from_offset += len(jobs)
+            if (from_offset >= total_hits) if total_hits else (len(jobs) < page_size):
+                stop_reason = "exhausted"
+                break
+    if collector:
+        collector.finish_pagination(
+            stop_reason=stop_reason,
+            total_available=total_hits,
+            total_returned=total_seen,
+        )
+    return out, total_seen
+
+
+def _fetch_eightfold_pcsx(
+    company_name: str,
+    base_url: str,
+    domain: str,
+    *,
+    num: int = 100,
+    max_pages: int = 10,
+    page_size: int = 10,
+    max_details: int = 16,
+    client_override: httpx.Client | None = None,
+    sleep_fn=time.sleep,
+    collector: RejectionCollector | None = None,
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    """Fetch official Eightfold PCSX careers API with polite pagination (server caps page size at 10) + immediate 429 abort."""
+    out: list[RawJobPosting] = []
+    positions: list[dict[str, Any]] = []
+    seen_pids: set[str] = set()
+    details_fetched = 0
+    total_avail_seen: int | None = None
+    stop_reason = "cap_reached"
+
+    def _run(c: httpx.Client) -> None:
+        nonlocal details_fetched, total_avail_seen, stop_reason
+        total_cap = max(1, min(int(num or 40), max_pages * page_size))
+        pages = max(1, min(max_pages, (total_cap + page_size - 1) // page_size))
+        for page_idx in range(pages):
+            if page_idx > 0:
+                sleep_fn(random.uniform(3.0, 4.5))
+            start = page_idx * page_size
+            r = c.get(
+                f"{base_url.rstrip('/')}/api/pcsx/search",
+                params={
+                    "domain": domain,
+                    "query": "software engineer",
+                    "location": "Bengaluru, Karnataka, India",
+                    "start": start,
+                    "num": page_size,
+                },
+            )
+            if r.status_code == 429:
+                stop_reason = "rate_limited_429"
+                if collector:
+                    collector.finish_pagination(
+                        stop_reason="rate_limited_429",
+                        total_available=total_avail_seen,
+                        total_returned=len(positions),
+                    )
+                # Abort remaining pages for this host immediately so _run_portal_wrapper records DomainCooldown + honors Retry-After
+                r.raise_for_status()
+            r.raise_for_status()
+            data = (r.json().get("data")) or {}
+            batch = data.get("positions") or []
+            if not batch:
+                stop_reason = "empty_page"
+                break
+            page_new = 0
+            for p in batch:
+                pid = str(p.get("id") or "").strip()
+                if pid and pid in seen_pids:
+                    continue
+                if pid:
+                    seen_pids.add(pid)
+                positions.append(p)
+                page_new += 1
+            total_avail = data.get("count")
+            if isinstance(total_avail, int):
+                total_avail_seen = total_avail
+            if collector:
+                collector.record_page(
+                    page_idx + 1,
+                    offset=start,
+                    returned=len(batch),
+                    matched=page_new,
+                    total_available=total_avail_seen,
+                )
+            if isinstance(total_avail, int) and total_avail > 0:
+                if (start + len(batch)) >= total_avail:
+                    stop_reason = "exhausted"
+                    break
+            elif len(batch) < page_size:
+                stop_reason = "exhausted"
+                break
+        if collector:
+            collector.finish_pagination(
+                stop_reason=stop_reason,
+                total_available=total_avail_seen,
+                total_returned=len(positions),
+            )
+
+        for p in positions:
+            locs = [str(x) for x in (p.get("standardizedLocations") or p.get("locations") or [])]
+            loc_ok, loc_conf = (True, "exact") if not locs else (False, "rejected")
+            matched_loc = locs[0] if locs else "Bengaluru, India"
+            if locs:
+                for x in locs:
+                    ok, conf = evaluate_location_match(x, "", cfg=cfg)
+                    if ok:
+                        loc_ok, loc_conf, matched_loc = True, conf, x
+                        break
+            if not loc_ok:
+                continue
+            title = str(p.get("name") or "").strip()
+            pid = str(p.get("id") or "").strip()
+            pos_url = str(p.get("positionUrl") or "").strip()
+            if pos_url.startswith("/"):
+                pos_url = f"{base_url.rstrip('/')}{pos_url}"
+            if not pos_url and pid:
+                pos_url = f"{base_url.rstrip('/')}/careers/job/{pid}"
+            dept = str(p.get("department") or "")
+            jd = f"Official {company_name} Careers listing ({dept})."
+            # Politely pull full JD description for matching engineering titles (capped per portal)
+            if pid and _is_eng_title(title, cfg=cfg) and not is_hard_mismatch_jd(title, "", cfg=cfg)[0] and details_fetched < max_details:
+                try:
+                    rd = c.get(
+                        f"{base_url.rstrip('/')}/api/pcsx/position_details",
+                        params={"position_id": pid, "domain": domain},
+                    )
+                    if rd.status_code == 429:
+                        rd.raise_for_status()
+                    if rd.status_code == 200:
+                        dd = rd.json().get("data") or {}
+                        full = strip_html(str(dd.get("jobDescription") or dd.get("description") or ""))
+                        if len(full) > 80:
+                            jd = full
+                    details_fetched += 1
+                    sleep_fn(0.25)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code == 429:
+                        raise
+                    logger.warning("Eightfold position_details fetch failed", extra={"source": "eightfold_pcsx", "company": company_name, "pid": pid, "error": str(exc)})
+                except httpx.HTTPError as exc:
+                    logger.warning("Eightfold position_details fetch failed", extra={"source": "eightfold_pcsx", "company": company_name, "pid": pid, "error": str(exc)})
+            wlo = str(p.get("workLocationOption") or "").lower()
+            out.append(RawJobPosting(
+                source_name="eightfold_pcsx",
+                external_id=str(p.get("atsJobId") or p.get("displayJobId") or pid),
+                company_name=company_name,
+                title=title,
+                location="Bengaluru, India" if loc_conf == "exact" else matched_loc,
+                work_mode=wlo if wlo in {"remote", "hybrid", "onsite"} else infer_work_mode(" ".join(locs), jd),
+                apply_url=pos_url,
+                source_url=pos_url,
+                jd_raw=jd,
+                ats_type="workday" if "myworkdayjobs.com" in pos_url.lower() else "custom",
+                date_posted=_parse_any_dt(p.get("postedTs") or p.get("creationTs")),
+                primary_apply_kind="direct_ats",
+                location_confidence=loc_conf,
+            ))
+
+    if client_override is not None:
+        _run(client_override)
+    else:
+        with httpx.Client(timeout=16.0, headers=HEADERS) as c:
+            _run(c)
+    return out, len(positions)
+
+
+def _fetch_jibe(
+    company_name: str,
+    base_url: str,
+    *,
+    limit: int = 50,
+    max_pages: int = 10,
+    collector: RejectionCollector | None = None,
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    """Fetch Jibe postings filtered by software + backend keywords (deduped) across all pages with per-page telemetry."""
+    out: list[RawJobPosting] = []
+    seen_ids: set[str] = set()
+    total_seen = 0
+    stop_reason = "exhausted"
+    with httpx.Client(timeout=15.0, headers=HEADERS) as c:
+        for kw in ("software", "backend"):
+            kw_stop = "cap_reached"
+            for page_num in range(1, max_pages + 1):
+                url = f"{base_url.rstrip('/')}/api/jobs?keywords={kw}&location=Bengaluru&limit={limit}&page={page_num}"
+                r = http_request_with_retry(c, "GET", url, max_retries=2, source_name="jibe_official")
+                r.raise_for_status()
+                payload = r.json() or {}
+                total_kw = int(payload.get("totalCount") or 0) or None
+                rows = payload.get("jobs") or []
+                if not rows:
+                    kw_stop = "empty_page"
+                    break
+                total_seen += len(rows)
+                new_on_page = 0
+                matched_on_page = 0
+                for row in rows:
+                    j = row.get("data") or {}
+                    ext_id = str(j.get("req_id") or j.get("slug") or "")
+                    if ext_id and ext_id in seen_ids:
+                        continue
+                    if ext_id:
+                        seen_ids.add(ext_id)
+                    new_on_page += 1
+                    loc = f"{j.get('city','')} {j.get('state','')} {j.get('country','')}".strip()
+                    jd = "\n\n".join(
+                        strip_html(str(j.get(k) or ""))
+                        for k in ("description", "qualifications", "responsibilities")
+                        if j.get(k)
+                    )
+                    loc_ok, loc_conf = evaluate_location_match(loc, jd, cfg=cfg)
+                    if not loc_ok:
+                        continue
+                    matched_on_page += 1
+                    url_job = str((j.get("meta_data") or {}).get("canonical_url") or j.get("apply_url") or "").strip()
+                    if not url_job and j.get("slug"):
+                        url_job = f"{base_url.rstrip('/')}/jobs/{j['slug']}"
+                    out.append(RawJobPosting(
+                        source_name="jibe_official",
+                        external_id=ext_id,
+                        company_name=company_name,
+                        title=str(j.get("title") or "").strip(),
+                        location="Bengaluru, India" if loc_conf == "exact" else loc,
+                        work_mode=infer_work_mode(loc, jd),
+                        apply_url=url_job,
+                        source_url=url_job,
+                        jd_raw=jd,
+                        ats_type="workday" if "myworkdayjobs.com" in url_job.lower() else "custom",
+                        date_posted=_parse_any_dt(j.get("posted_date") or j.get("create_date")),
+                        primary_apply_kind="direct_ats",
+                        location_confidence=loc_conf,
+                    ))
+                if collector:
+                    collector.record_page(
+                        page_num,
+                        offset=(page_num - 1) * limit,
+                        returned=len(rows),
+                        matched=matched_on_page,
+                        total_available=total_kw,
+                        label=kw,
+                    )
+                # Never stop early on new_on_page == 0 (overlapping keyword pages!) or short page when totalCount says more exist
+                if (page_num * limit >= total_kw) if total_kw else (len(rows) < limit):
+                    kw_stop = "exhausted"
+                    break
+                time.sleep(0.25)
+            if kw_stop == "cap_reached":
+                stop_reason = "cap_reached"
+    if collector:
+        collector.finish_pagination(stop_reason=stop_reason, total_returned=total_seen)
+    return out, total_seen
+
+
+def _fetch_oracle_cloud(
+    company_name: str,
+    host: str,
+    site_number: str,
+    keyword: str = "Software",
+    *,
+    location_filter: str = "India",
+    max_details: int = 16,
+    collector: RejectionCollector | None = None,
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    """Query Oracle Recruiting Cloud by keyword='Software' + location='India' (keyword='Bengaluru' missed SWE roles)."""
+    out: list[RawJobPosting] = []
+    seen_ids: set[str] = set()
+    total_seen = 0
+    details_fetched = 0
+    search_kw = keyword if keyword.lower() not in {"bengaluru", "bangalore"} else "Software"
+    max_pages = 10  # Up to 500 requisitions per Oracle Cloud tenant (stops early via TotalJobsCount!)
+    total_count_seen: int | None = None
+    stop_reason = "cap_reached"
+    with httpx.Client(timeout=18.0, headers=HEADERS) as c:
+        for page_idx in range(max_pages):
+            offset = page_idx * 50
+            if page_idx > 0:
+                time.sleep(0.3)
+            url = (
+                f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions"
+                f"?onlyData=true&expand=requisitionList.secondaryLocations"
+                f"&finder=findReqs;siteNumber={site_number},limit=50,offset={offset},"
+                f"keyword={search_kw},location={location_filter}"
+            )
+            r = http_request_with_retry(c, "GET", url, max_retries=2, source_name="oracle_cloud")
+            r.raise_for_status()
+            items = r.json().get("items") or [{}]
+            total_count = int(items[0].get("TotalJobsCount") or 0)
+            if total_count:
+                total_count_seen = total_count
+            reqs = items[0].get("requisitionList") or []
+            if not reqs:
+                stop_reason = "empty_page"
+                break
+            total_seen += len(reqs)
+            new_on_page = 0
+            matched_on_page = 0
+            for req in reqs:
+                rid = str(req.get("Id") or "").strip()
+                if not rid or rid in seen_ids:
+                    continue
+                seen_ids.add(rid)
+                new_on_page += 1
+                title = str(req.get("Title") or "").strip()
+                loc = str(req.get("PrimaryLocation") or "")
+                sec = " ".join(str(s.get("Name") or "") for s in (req.get("secondaryLocations") or []))
+                loc_blob = f"{loc} {sec}".strip()
+                jd = strip_html(str(req.get("ShortDescriptionStr") or ""))
+                loc_ok, loc_conf = evaluate_location_match(loc_blob, jd, cfg=cfg)
+                # Oracle Cloud tenants like Nokia put bare "India" in PrimaryLocation and may mention Bengaluru in full description
+                deferred_detail_fetched = False
+                if not loc_ok and loc_blob.strip().lower() == "india" and _is_eng_title(title, cfg=cfg) and details_fetched < max_details:
+                    if not is_go_role(title, jd, cfg=cfg) and hard_mismatch_code(title, "", cfg=cfg)[0]:
+                        if collector:
+                            collector.add("hard_mismatch_title", external_id=rid, title_raw=title, location_raw=loc_blob[:200])
+                        continue
+                    try:
+                        rd = http_request_with_retry(
+                            c, "GET",
+                            f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
+                            f"?onlyData=true&finder=ById;Id=%22{rid}%22,siteNumber={site_number}",
+                            max_retries=1,
+                            source_name="oracle_cloud",
+                        )
+                        if rd.status_code == 200:
+                            d_items = rd.json().get("items") or []
+                            if d_items:
+                                di = d_items[0]
+                                parts = [
+                                    strip_html(str(di.get(k) or ""))
+                                    for k in ("ExternalDescriptionStr", "ExternalQualificationsStr", "ExternalResponsibilitiesStr")
+                                    if di.get(k)
+                                ]
+                                if parts:
+                                    jd = "\n\n".join(parts)
+                        details_fetched += 1
+                        deferred_detail_fetched = True
+                        time.sleep(0.25)
+                    except httpx.HTTPError as exc:
+                        logger.warning("Oracle Cloud detail fetch failed", extra={"source": "oracle_cloud", "company": company_name, "rid": rid, "error": str(exc)})
+                    loc_ok, loc_conf = evaluate_location_match(loc_blob, jd, cfg=cfg)
+                if not loc_ok:
+                    if collector:
+                        collector.add("not_blr", external_id=rid, title_raw=title, location_raw=loc_blob[:200])
+                    continue
+                if not _is_eng_title(title, cfg=cfg):
+                    if collector:
+                        collector.add("title_miss", external_id=rid, title_raw=title, location_raw=loc_blob[:200])
+                    continue
+                if not is_go_role(title, jd, cfg=cfg):
+                    bad_t, _msg_t, code_t = hard_mismatch_code(title, "", cfg=cfg)
+                    if bad_t:
+                        if collector:
+                            collector.add(code_t or "hard_mismatch_title", external_id=rid, title_raw=title, location_raw=loc_blob[:200])
+                        continue
+                apply_url = f"https://{host}/hcmUI/CandidateExperience/en/sites/{site_number}/job/{rid}"
+                if not deferred_detail_fetched and details_fetched < max_details:
+                    try:
+                        rd = http_request_with_retry(
+                            c, "GET",
+                            f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails"
+                            f"?onlyData=true&finder=ById;Id=%22{rid}%22,siteNumber={site_number}",
+                            max_retries=1,
+                            source_name="oracle_cloud",
+                        )
+                        if rd.status_code == 200:
+                            d_items = rd.json().get("items") or []
+                            if d_items:
+                                di = d_items[0]
+                                parts = [
+                                    strip_html(str(di.get(k) or ""))
+                                    for k in ("ExternalDescriptionStr", "ExternalQualificationsStr", "ExternalResponsibilitiesStr")
+                                    if di.get(k)
+                                ]
+                                if parts:
+                                    jd = "\n\n".join(parts)
+                        details_fetched += 1
+                        time.sleep(0.25)
+                    except httpx.HTTPError as exc:
+                        logger.warning("Oracle Cloud detail fetch failed", extra={"source": "oracle_cloud", "company": company_name, "rid": rid, "error": str(exc)})
+                matched_on_page += 1
+                out.append(RawJobPosting(
+                    source_name="oracle_cloud",
+                    external_id=rid,
+                    company_name=company_name,
+                    title=title,
+                    location="Bengaluru, India" if loc_conf == "exact" else loc,
+                    work_mode=infer_work_mode(loc, jd),
+                    apply_url=apply_url,
+                    source_url=apply_url,
+                    jd_raw=jd,
+                    ats_type="custom",
+                    date_posted=_parse_any_dt(req.get("PostedDate")),
+                    primary_apply_kind="direct_ats",
+                    location_confidence=loc_conf,
+                ))
+            if collector:
+                collector.record_page(
+                    page_idx + 1,
+                    offset=offset,
+                    returned=len(reqs),
+                    matched=matched_on_page,
+                    total_available=total_count_seen,
+                )
+            # Never stop early on new_on_page == 0 or short page when TotalJobsCount says more requisitions exist
+            if (offset + len(reqs) >= total_count) if total_count else (len(reqs) < 50):
+                stop_reason = "exhausted"
+                break
+    if collector:
+        collector.finish_pagination(
+            stop_reason=stop_reason,
+            total_available=total_count_seen,
+            total_returned=total_seen,
+        )
+    return out, total_seen
+
+
+def _fetch_rippling(
+    company_name: str = "Rippling",
+    slug: str = "rippling",
+    *,
+    max_details: int = 20,
+    cfg: "PersonalConfig | None" = None,
+) -> tuple[list[RawJobPosting], int]:
+    """Fetch official Rippling ATS public JSON API (zero scraping, zero auth) with full JDs."""
+    out: list[RawJobPosting] = []
+    details_fetched = 0
+    with httpx.Client(timeout=16.0, headers=HEADERS) as c:
+        r = c.get(f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs")
+        r.raise_for_status()
+        rows = r.json() if isinstance(r.json(), list) else []
+        for j in rows:
+            loc_obj = j.get("workLocation") or {}
+            loc_label = str((loc_obj.get("label") if isinstance(loc_obj, dict) else loc_obj) or "")
+            loc_ok, loc_conf = evaluate_location_match(loc_label, "", cfg=cfg)
+            if not loc_ok:
+                continue
+            title = str(j.get("name") or "").strip()
+            if not _is_eng_title(title, cfg=cfg) or is_hard_mismatch_jd(title, "", cfg=cfg)[0]:
+                continue
+            uid = str(j.get("uuid") or "").strip()
+            apply_url = str(j.get("url") or f"https://ats.rippling.com/{slug}/jobs/{uid}").strip()
+            jd = f"Official {company_name} careers listing."
+            date_posted = None
+            salary_text = ""
+            if uid and details_fetched < max_details:
+                try:
+                    rd = c.get(f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs/{uid}")
+                    if rd.status_code == 200:
+                        dd = rd.json()
+                        desc = dd.get("description") or {}
+                        parts = [
+                            strip_html(str(desc.get(k) or ""))
+                            for k in ("role", "company")
+                            if isinstance(desc, dict) and desc.get(k)
+                        ]
+                        if not parts and isinstance(desc, str):
+                            parts = [strip_html(desc)]
+                        if parts:
+                            jd = "\n\n".join(parts)
+                        date_posted = _parse_any_dt(dd.get("createdOn"))
+                    details_fetched += 1
+                    time.sleep(0.2)
+                except httpx.HTTPError as exc:
+                    logger.warning("Rippling detail fetch failed", extra={"source": "rippling_ats", "company": company_name, "uid": uid, "error": str(exc)})
+            out.append(RawJobPosting(
+                source_name="rippling_ats",
+                external_id=uid,
+                company_name=company_name,
+                title=title,
+                location="Bengaluru, India" if loc_conf == "exact" else loc_label,
+                work_mode=infer_work_mode(loc_label, jd),
+                apply_url=apply_url,
+                source_url=apply_url,
+                salary_text=salary_text,
+                jd_raw=jd,
+                ats_type="custom",
+                date_posted=date_posted,
+                primary_apply_kind="direct_ats",
+                location_confidence=loc_conf,
+            ))
+    return out, len(rows)
+
+
+def _fetch_sitemap_jsonld(
+    company_name: str,
+    sitemap_url: str,
+    *,
+    max_pages: int = 16,
+    session: Session | None = None,
+) -> tuple[list[RawJobPosting], int]:
+    """Fetch Bengaluru engineering pages from an XML sitemap/sitemapindex via ETag + schema.org JobPosting JSON-LD."""
+    out: list[RawJobPosting] = []
+    cache_key = "enterprise_sitemap_cache"
+    cache: dict[str, Any] = get_setting(session, cache_key, {}) if session is not None else {}
+    if not isinstance(cache, dict):
+        cache = {}
+    sm_host = (urlsplit(sitemap_url).hostname or "").lower()
+    existing_urls: set[str] = set()
+    if session is not None:
+        existing_urls = {
+            u for u in session.exec(select(Job.canonical_url)).all() if u
+        }
+    with httpx.Client(timeout=16.0, follow_redirects=False, headers=HEADERS) as c:
+        meta = cache.get(sitemap_url) if isinstance(cache.get(sitemap_url), dict) else {}
+        req_headers = dict(HEADERS)
+        if meta.get("etag"):
+            req_headers["If-None-Match"] = str(meta["etag"])
+        if meta.get("last_modified"):
+            req_headers["If-Modified-Since"] = str(meta["last_modified"])
+        r = safe_http_get(
+            c, sitemap_url, headers=req_headers, allowed_host=sm_host, use_retry=True, source_name="sitemap_jsonld"
+        )
+        if r.status_code == 304:
+            return [], 0
+        r.raise_for_status()
+        if session is not None and (r.headers.get("etag") or r.headers.get("last-modified")):
+            cache[sitemap_url] = {
+                "etag": r.headers.get("etag") or "",
+                "last_modified": r.headers.get("last-modified") or "",
+            }
+            set_setting(session, cache_key, cache)
+        page_urls, child_sitemaps = _extract_sitemap_urls(r.text)
+        # Recurse into up to 3 career/job child sitemaps if root is a <sitemapindex>
+        for child in [u for u in child_sitemaps if any(k in u.lower() for k in ("job", "career", "position", "en"))][:3]:
+            try:
+                cr = safe_http_get(
+                    c, child, allowed_host=sm_host, use_retry=True, source_name="sitemap_jsonld"
+                )
+                if cr.status_code == 200:
+                    cpages, _ = _extract_sitemap_urls(cr.text)
+                    page_urls.extend(cpages)
+            except (httpx.HTTPError, ValueError):
+                continue
+        blr_eng = [
+            u.strip()
+            for u in list(dict.fromkeys(page_urls))
+            if "/job/" in u.lower()
+            and ("bengaluru" in u.lower() or "bangalore" in u.lower() or "-blr" in u.lower() or "india" in u.lower())
+            and any(k in u.lower() for k in ("software", "engineer", "developer", "backend", "python", "node", "sde", "platform", "full-stack", "fullstack"))
+            and not any(bad in u.lower() for bad in ("principal", "staff-", "director", "manager", "intern", "lead-ai-ml", "machine-learning", "data-scientist", "-qa-", "sdet", "-net-"))
+        ]
+        # Skip already-ingested URLs so Sitemap + JSON-LD stays polite and avoids N+1 re-fetches!
+        fresh_urls = [u for u in blr_eng if u.split("?", 1)[0] not in existing_urls and u not in existing_urls]
+        for url in fresh_urls[:max_pages]:
+            try:
+                rp = safe_http_get(
+                    c, url, allowed_host=sm_host, use_retry=True, source_name="sitemap_jsonld"
+                )
+                if rp.status_code != 200:
+                    continue
+                parsed = parse_jobposting_jsonld(rp.text, str(rp.url), company_name)
+                for p in parsed:
+                    p.source_name = "sitemap_jsonld"
+                    p.company_name = company_name
+                    p.location = "Bengaluru, India"
+                    p.primary_apply_kind = "direct_ats"
+                    out.append(p)
+                time.sleep(0.2)
+            except (httpx.HTTPError, ValueError):
+                continue
+    return out, len(blr_eng)
+
+
+def _portal_entry(
+    key: str,
+    company_name: str,
+    host: str,
+    label: str,
+    cfg_fn,
+    *,
+    cfg: "PersonalConfig | None" = None,
+    sync_cadence: str = "daily",
+) -> dict[str, Any]:
+    """Keep portal['fetcher'] as a 1-arg (col=None) callable while letting sync_enterprise_portal inject cfg."""
+    default_fetcher = lambda col=None: cfg_fn(col, cfg)  # noqa: E731
+    return {
+        "key": key,
+        "company_name": company_name,
+        "host": host,
+        "label": label,
+        "sync_cadence": sync_cadence,
+        "fetcher": default_fetcher,
+        "_default_fetcher": default_fetcher,
+        "_cfg_fetcher": cfg_fn,
+    }
+
+
+def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[str, Any]]:
+    """37 direct official Tier-1 GCC, Healthcare/Pharma GCC, Eightfold & Rippling career APIs (zero SerpApi credits, zero scraping)."""
+    return [
+        # Amazon, Atlassian & Rippling (direct official APIs!)
+        _portal_entry("amazon_jobs", "Amazon", "www.amazon.jobs", "Amazon · amazon.jobs", lambda col=None, c=None: _fetch_amazon(collector=col, cfg=c), cfg=cfg),
+        _portal_entry("atlassian_careers", "Atlassian", "www.atlassian.com", "Atlassian · official JSON", lambda col=None, c=None: _fetch_atlassian(collector=col, cfg=c), cfg=cfg),
+        _portal_entry("rippling_ats", "Rippling", "api.rippling.com", "Rippling · official ATS JSON", lambda col=None, c=None: _fetch_rippling("Rippling", "rippling", cfg=c), cfg=cfg),
+        # Eightfold PCSX (official JSON + full JD details!)
+        _portal_entry("eightfold_pcsx", "Microsoft", "apply.careers.microsoft.com", "Microsoft · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Microsoft", "https://apply.careers.microsoft.com", "microsoft.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "PayPal", "paypal.eightfold.ai", "PayPal · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("PayPal", "https://paypal.eightfold.ai", "paypal.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Morgan Stanley", "morganstanley.eightfold.ai", "Morgan Stanley · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Morgan Stanley", "https://morganstanley.eightfold.ai", "morganstanley.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "NVIDIA", "nvidia.eightfold.ai", "NVIDIA · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("NVIDIA", "https://nvidia.eightfold.ai", "nvidia.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Qualcomm", "careers.qualcomm.com", "Qualcomm · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualcomm", "https://careers.qualcomm.com", "qualcomm.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Eightfold.ai", "app.eightfold.ai", "Eightfold.ai · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Eightfold.ai", "https://app.eightfold.ai", "eightfold.ai", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Dolby Laboratories", "dolby.eightfold.ai", "Dolby · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dolby Laboratories", "https://dolby.eightfold.ai", "dolby.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Kraft Heinz", "jobs.kraftheinz.com", "Kraft Heinz · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Kraft Heinz", "https://jobs.kraftheinz.com", "kraftheinz.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Vodafone Intelligent Solutions (VOIS)", "vodafone.eightfold.ai", "Vodafone VOIS · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Vodafone Intelligent Solutions (VOIS)", "https://vodafone.eightfold.ai", "vodafone.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly"),
+        # Phenom (serves direct *.myworkdayjobs.com apply links — zero Workday 429s!)
+        _portal_entry("phenom_official", "Cisco", "careers.cisco.com", "Cisco · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Cisco", "https://careers.cisco.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Adobe", "careers.adobe.com", "Adobe · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Adobe", "https://careers.adobe.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "GE HealthCare", "careers.gehealthcare.com", "GE HealthCare · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GE HealthCare", "https://careers.gehealthcare.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Mastercard", "careers.mastercard.com", "Mastercard · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Mastercard", "https://careers.mastercard.com", country_india=True, max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "HPE", "careers.hpe.com", "HPE · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("HPE", "https://careers.hpe.com", country_india=True, max_jobs=100, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Philips", "www.careers.philips.com", "Philips · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Philips", "https://www.careers.philips.com", country_india=True, max_jobs=50, collector=col, cfg=c), cfg=cfg),
+        # Healthcare / Pharma / Life-Sciences GCCs via Phenom → Workday (zero 429s!)
+        _portal_entry("phenom_official", "Evernorth", "jobs.thecignagroup.com", "Evernorth (Cigna) · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Evernorth", "https://jobs.thecignagroup.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Merck KGaA", "careers.merckgroup.com", "Merck KGaA · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Merck KGaA", "https://careers.merckgroup.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Danaher", "jobs.danaher.com", "Danaher · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Danaher", "https://jobs.danaher.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "GSK", "jobs.gsk.com", "GSK · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GSK", "https://jobs.gsk.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Thermo Fisher", "jobs.thermofisher.com", "Thermo Fisher · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Thermo Fisher", "https://jobs.thermofisher.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Eli Lilly", "careers.lilly.com", "Eli Lilly · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Eli Lilly", "https://careers.lilly.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Roche", "careers.roche.com", "Roche · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Roche", "https://careers.roche.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "athenahealth", "careers.athenahealth.com", "athenahealth · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("athenahealth", "https://careers.athenahealth.com", country_india=True, max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        # Sprint 2 newly verified Fortune-500 GCCs via Phenom → Workday (zero 429s!)
+        _portal_entry("phenom_official", "State Street", "careers.statestreet.com", "State Street · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("State Street", "https://careers.statestreet.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Baker Hughes", "careers.bakerhughes.com", "Baker Hughes · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Baker Hughes", "https://careers.bakerhughes.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "GE Aerospace", "careers.geaerospace.com", "GE Aerospace · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GE Aerospace", "https://careers.geaerospace.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "ABB", "careers.abb", "ABB · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("ABB", "https://careers.abb", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
+        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s)},
+        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s)},
+        # Jibe (full JD descriptions! Booking.com retired: jobs.booking.com fails DNS and careers.booking.com/api/jobs returns 404)
+        _portal_entry("jibe_official", "Schneider Electric", "careers.se.com", "Schneider Electric · Jibe official", lambda col=None, c=None: _fetch_jibe("Schneider Electric", "https://careers.se.com", limit=50, collector=col, cfg=c), cfg=cfg),
+        # Oracle Recruiting Cloud (keyword=Software + location=India, full JD details!)
+        _portal_entry("oracle_cloud", "JPMorgan Chase", "jpmc.fa.oraclecloud.com", "JPMorgan Chase · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("JPMorgan Chase", "jpmc.fa.oraclecloud.com", "CX_1001", "Software", collector=col, cfg=c), cfg=cfg),
+        _portal_entry("oracle_cloud", "Oracle", "eeho.fa.us2.oraclecloud.com", "Oracle · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Oracle", "eeho.fa.us2.oraclecloud.com", "CX_45001", "Software", collector=col, cfg=c), cfg=cfg),
+        _portal_entry("oracle_cloud", "Honeywell", "ibqbjb.fa.ocs.oraclecloud.com", "Honeywell · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Honeywell", "ibqbjb.fa.ocs.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg),
+        _portal_entry("oracle_cloud", "Nokia", "fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com", "Nokia · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Nokia", "fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg),
+    ]
+
+
+def sync_enterprise_portal(session: Session, portal: dict[str, Any], profile: Profile | None) -> dict[str, Any]:
+    if portal.get("key") == "eightfold_pcsx":
+        time.sleep(random.uniform(2.5, 4.5))  # polite jittered pacing across shared Eightfold PCSX infra
+    pcfg = get_personal_config(session)
+    base_fetcher = portal["fetcher"]
+    cfg_fetcher = portal.get("_cfg_fetcher")
+    if portal.get("key") == "sitemap_jsonld":
+        wrapped = lambda col=None: base_fetcher(col, session)  # noqa: E731
+    elif base_fetcher is portal.get("_default_fetcher") and callable(cfg_fetcher):
+        wrapped = lambda col=None: cfg_fetcher(col, pcfg)  # noqa: E731
+    else:
+        wrapped = base_fetcher
+    return _run_portal_wrapper(
+        session,
+        portal_key=portal["key"],
+        company_name=portal["company_name"],
+        host=portal["host"],
+        fetcher=wrapped,
+        profile=profile,
+        cfg=pcfg,
+    )

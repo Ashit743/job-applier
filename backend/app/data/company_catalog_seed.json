@@ -1,0 +1,5664 @@
+{
+  "gcc": [
+    "3m",
+    "ab inbev",
+    "abb",
+    "abercrombie & fitch",
+    "adidas",
+    "adobe",
+    "agco",
+    "aig",
+    "airbus",
+    "akamai technologies",
+    "alcon",
+    "alexion",
+    "alphawave semi",
+    "alshaya",
+    "alstom",
+    "amadeus",
+    "amazon",
+    "amd",
+    "american express",
+    "amex",
+    "analog devices",
+    "anz",
+    "apple",
+    "applied materials",
+    "arista networks",
+    "arm",
+    "astrazeneca",
+    "athenahealth",
+    "atlassian",
+    "autodesk",
+    "avery dennison",
+    "baker hughes",
+    "bank of america",
+    "barclays",
+    "barracuda",
+    "bath & body works",
+    "becton dickinson",
+    "best buy",
+    "blackrock",
+    "blackstone",
+    "bmw",
+    "bmw techworks",
+    "bny",
+    "boeing",
+    "bosch",
+    "broadcom",
+    "cadence",
+    "cargill",
+    "carl zeiss",
+    "caterpillar",
+    "cisco",
+    "citi",
+    "citibank",
+    "commonwealth bank",
+    "continental",
+    "d e shaw",
+    "danaher",
+    "deepwatch",
+    "dell",
+    "deltek",
+    "dentsply sirona",
+    "deutsche bank",
+    "diageo",
+    "dolby",
+    "dover",
+    "dr martens",
+    "duck creek technologies",
+    "ebay",
+    "ecolab",
+    "elanco",
+    "electrolux",
+    "eli lilly",
+    "epsilon",
+    "ericsson",
+    "evernorth",
+    "expedia",
+    "exxonmobil",
+    "ferguson",
+    "fidelity",
+    "fidelity investments",
+    "first american india",
+    "first citizens india",
+    "fiserv",
+    "ge aerospace",
+    "ge healthcare",
+    "ge vernova",
+    "general motors",
+    "giant eagle",
+    "globalfoundries",
+    "goldman sachs",
+    "google",
+    "gsk",
+    "h&m",
+    "harman",
+    "hensoldt",
+    "honeywell",
+    "hp inc",
+    "hpe",
+    "hsbc",
+    "huawei",
+    "ibm",
+    "ikea",
+    "infineon",
+    "intel",
+    "intuit",
+    "intuitive surgical",
+    "iqvia",
+    "jaguar land rover",
+    "jpmorgan",
+    "juniper networks",
+    "kennametal",
+    "kla",
+    "kraft heinz",
+    "lam research",
+    "landmark",
+    "lg soft",
+    "linkedin",
+    "lowe's",
+    "lseg",
+    "lululemon",
+    "maersk",
+    "mastercard",
+    "mcafee",
+    "mckesson",
+    "mediatek",
+    "medtronic",
+    "mercedes-benz",
+    "merck kgaa",
+    "meta",
+    "micron",
+    "microsoft",
+    "moodys",
+    "morgan stanley",
+    "motorola solutions",
+    "msci",
+    "mufg",
+    "nasdaq",
+    "natwest group",
+    "netapp",
+    "nexteer automotive",
+    "nike",
+    "nokia",
+    "northern trust",
+    "novartis",
+    "novo nordisk",
+    "nvidia",
+    "nxp",
+    "optum",
+    "oracle",
+    "papa johns",
+    "paypal",
+    "pepsico",
+    "philips",
+    "point72",
+    "qnap",
+    "qualcomm",
+    "rakuten",
+    "roche",
+    "rolls-royce",
+    "s&p",
+    "sabre",
+    "sage",
+    "salesforce",
+    "samsung",
+    "sanofi",
+    "sap",
+    "schneider electric",
+    "sears holdings",
+    "servicenow",
+    "sharp",
+    "shell",
+    "siemens",
+    "siemens healthineers",
+    "sixt",
+    "societe generale",
+    "solventum",
+    "sony",
+    "standard chartered",
+    "state street",
+    "stryker",
+    "swiss re",
+    "synchrony",
+    "synopsys",
+    "takeda",
+    "target",
+    "telstra",
+    "tesco",
+    "teva",
+    "texas instruments",
+    "thales",
+    "the standard",
+    "thermo fisher",
+    "timken",
+    "toshiba",
+    "trane",
+    "uber",
+    "ubs",
+    "under armour",
+    "unilever",
+    "vanguard",
+    "viatris",
+    "victorias secret",
+    "visa",
+    "vmware",
+    "vodafone",
+    "volvo group",
+    "walmart",
+    "warner music",
+    "waters corporation",
+    "wells fargo",
+    "western digital",
+    "wex",
+    "workday",
+    "xiaomi",
+    "xylem",
+    "yokogawa",
+    "zebra technologies",
+    "zillow"
+  ],
+  "established_product": [
+    "3y health",
+    "5c network",
+    "6sense",
+    "acko",
+    "adyen",
+    "aidash",
+    "aiprise",
+    "airbnb",
+    "airbyte",
+    "airtable",
+    "airwallex",
+    "algolia",
+    "allen digital",
+    "alphasense",
+    "altair engineering",
+    "alteryx",
+    "amagi",
+    "ambient.ai",
+    "amplitude",
+    "angel one",
+    "ansys",
+    "anthropic",
+    "anyscale",
+    "apna",
+    "apollo",
+    "applied systems",
+    "armorcode",
+    "aryaka",
+    "asana",
+    "aspora",
+    "ather energy",
+    "atlan",
+    "avoca",
+    "axtria",
+    "ayu health",
+    "bamboo rose",
+    "bharatpe",
+    "bigbasket",
+    "billdesk",
+    "biocon",
+    "bitgo",
+    "blackbuck",
+    "blackduck",
+    "blackline",
+    "blinkit",
+    "blue yonder",
+    "bolna",
+    "bonv",
+    "booking",
+    "booking.com",
+    "braze",
+    "brex",
+    "bridgeline digital",
+    "browserstack",
+    "bureau",
+    "buyhatke",
+    "c-square",
+    "canva",
+    "cardekho",
+    "cars24",
+    "carta",
+    "cashfree",
+    "celonis",
+    "certifyos",
+    "chargebee",
+    "checkr",
+    "claritypay",
+    "cleo",
+    "clevertap",
+    "clickhouse",
+    "clinikk",
+    "cliniqally",
+    "cloudflare",
+    "cockroach labs",
+    "coderabbit",
+    "cognition",
+    "cohesity",
+    "coinbase",
+    "coinswitch",
+    "commvault",
+    "confluent",
+    "contentstack",
+    "convertcart",
+    "coram ai",
+    "couchbase",
+    "coupa",
+    "coupang",
+    "cred",
+    "crimsonlogic",
+    "crio",
+    "crowdstrike",
+    "csg",
+    "cubehq",
+    "cult.fit",
+    "curefit",
+    "cureskin",
+    "cynlr",
+    "dailyhunt",
+    "dailyrounds",
+    "darwinbox",
+    "databricks",
+    "datadog",
+    "datatex",
+    "dbt labs",
+    "deel",
+    "delhivery",
+    "dhan",
+    "digit insurance",
+    "digital harbor",
+    "digitalocean",
+    "docon",
+    "docusign",
+    "dozee",
+    "drata",
+    "dream11",
+    "driveu",
+    "dropbox",
+    "druva",
+    "duolingo",
+    "dynatrace",
+    "earnin",
+    "easebuzz",
+    "eclinical",
+    "ecom express",
+    "eightfold.ai",
+    "eka",
+    "elastic",
+    "energy exemplar",
+    "enfusion",
+    "envestnet yodlee",
+    "epicor",
+    "ethos",
+    "even healthcare",
+    "exotel",
+    "explorex",
+    "fastly",
+    "fi money",
+    "fico",
+    "figma",
+    "finnable",
+    "fiorano",
+    "first advantage",
+    "fis",
+    "five9",
+    "fivetran",
+    "flipkart",
+    "freshworks",
+    "galaxeye",
+    "gameskraft",
+    "genesys",
+    "get well network",
+    "gitlab",
+    "glance",
+    "glean",
+    "glomopay",
+    "gojek",
+    "grab",
+    "grafana",
+    "groupon",
+    "groww",
+    "guidewire",
+    "gupshup",
+    "hackerrank",
+    "harness",
+    "harvey",
+    "hashicorp",
+    "hasura",
+    "headout",
+    "healthedge",
+    "healthplix",
+    "hevo data",
+    "highradius",
+    "hiver",
+    "hubble money",
+    "hubspot",
+    "ibs",
+    "icertis",
+    "idrive",
+    "indmoney",
+    "infor",
+    "informatica",
+    "infra.market",
+    "inmobi",
+    "innovaccer",
+    "innoviti",
+    "instafinancials",
+    "instawork",
+    "intercom",
+    "itilite",
+    "jar",
+    "jfrog",
+    "jiostar",
+    "jupiter",
+    "juspay",
+    "justdial",
+    "karat",
+    "karix",
+    "kazam",
+    "keka",
+    "khatabook",
+    "khoros",
+    "kognitos",
+    "kong",
+    "konovo",
+    "kore.ai",
+    "kreditbee",
+    "kredx",
+    "krutrim",
+    "kuku fm",
+    "lambdatest",
+    "launchdarkly",
+    "leadsquared",
+    "lenskart",
+    "licious",
+    "linear",
+    "livspace",
+    "makemytrip",
+    "manhattan associates",
+    "mathworks",
+    "mavenir",
+    "medi assist",
+    "medibuddy",
+    "meesho",
+    "mesh pay",
+    "metricstream",
+    "mindtickle",
+    "miq",
+    "miro",
+    "mixpanel",
+    "moengage",
+    "moglix",
+    "mojro",
+    "moneyview",
+    "mongodb",
+    "motive",
+    "myntra",
+    "n8n",
+    "navan",
+    "navi",
+    "neo4j",
+    "netcore unbxd",
+    "netscout",
+    "netskope",
+    "new relic",
+    "nexla",
+    "nium",
+    "niyo",
+    "nobroker",
+    "noon",
+    "notion",
+    "nutanix",
+    "nykaa",
+    "oben electric",
+    "observe.ai",
+    "ofbusiness",
+    "okcredit",
+    "okta",
+    "ola electric",
+    "onepay",
+    "onetrust",
+    "oolka",
+    "open financial",
+    "openai",
+    "opentext",
+    "optym",
+    "orange health",
+    "pagerduty",
+    "palo alto",
+    "payoneer",
+    "paytm",
+    "payu",
+    "perfios",
+    "phonepe",
+    "pine labs",
+    "ping identity",
+    "pinterest",
+    "plaid",
+    "plane",
+    "planetscale",
+    "planview",
+    "plivo",
+    "plum",
+    "pocket fm",
+    "policybazaar",
+    "poppulo",
+    "porter",
+    "posthog",
+    "postman",
+    "powerschool",
+    "practo",
+    "prime video",
+    "project44",
+    "pubmatic",
+    "pure storage",
+    "quotient",
+    "qure.ai",
+    "qyrus",
+    "radisys",
+    "rambus",
+    "ramp",
+    "rapido",
+    "razorpay",
+    "recorded future",
+    "reddit",
+    "redis",
+    "reltio",
+    "remitly",
+    "reverie",
+    "revolut",
+    "rippling",
+    "robinhood",
+    "roku",
+    "rox data",
+    "rubrik",
+    "rupeek",
+    "samsara",
+    "sandvine",
+    "sapiens",
+    "sarvam ai",
+    "scaler",
+    "scopely",
+    "scrut",
+    "seconize",
+    "sellergeni",
+    "sentry",
+    "setu",
+    "sharechat",
+    "shield",
+    "sigfyn",
+    "simpl",
+    "sirion",
+    "sita",
+    "slice",
+    "smallcase",
+    "smallest.ai",
+    "smartsheet",
+    "snapwiz",
+    "snowflake",
+    "snyk",
+    "software ag",
+    "solarwinds",
+    "sonicwall",
+    "sophos",
+    "span",
+    "spinny",
+    "splunk",
+    "spotdraft",
+    "spotify",
+    "sprinklr",
+    "sprinto",
+    "stable money",
+    "starburst",
+    "stripe",
+    "sumo logic",
+    "supabase",
+    "super.com",
+    "super.money",
+    "swiggy",
+    "symphonyai",
+    "syngene",
+    "take-two",
+    "talisma",
+    "tally",
+    "tata 1mg",
+    "tecnotree",
+    "tekion",
+    "temporal",
+    "thoughtspot",
+    "titan",
+    "toast",
+    "together ai",
+    "truecaller",
+    "twilio",
+    "udaan",
+    "ultrahuman",
+    "unacademy",
+    "uniphore",
+    "upstox",
+    "urban company",
+    "vanta",
+    "veeva",
+    "velocity",
+    "vercel",
+    "verifone",
+    "volopay",
+    "vonage",
+    "vyapar",
+    "wayfair",
+    "webengage",
+    "whatfix",
+    "wingify",
+    "wise",
+    "wiz",
+    "wrike",
+    "xactly",
+    "xperi",
+    "yahoo",
+    "yellow.ai",
+    "yipitdata",
+    "yugabyte",
+    "yulu",
+    "zapier",
+    "zendesk",
+    "zenoti",
+    "zepto",
+    "zerodha",
+    "zeta",
+    "zeta global",
+    "zetwerk",
+    "zixflow",
+    "zoho",
+    "zomato",
+    "zoom",
+    "zoominfo",
+    "zscaler",
+    "zuora"
+  ],
+  "service_hint": [
+    "3i infotech",
+    "a.t. kearney",
+    "a2 source",
+    "aadvik tech services",
+    "abc consultants",
+    "absyz",
+    "accelon",
+    "accelon consulting",
+    "accenture",
+    "accenture song",
+    "accion labs",
+    "ace melon",
+    "adecco",
+    "aegis",
+    "akkodis",
+    "allegis",
+    "allegis group",
+    "alorica",
+    "alten",
+    "alten calsoft",
+    "altimetrik",
+    "altran",
+    "alvarez & marsal",
+    "anchorworld",
+    "andela",
+    "antal",
+    "apex systems",
+    "apexon",
+    "aretha techno",
+    "aricent",
+    "artech",
+    "ascendion",
+    "aspire talent innovations chandigarh",
+    "atos",
+    "avaloq",
+    "bahwan cybertek",
+    "bain",
+    "bairesdev",
+    "baker tilly",
+    "bcg",
+    "bdo",
+    "benison",
+    "bharath light house",
+    "birlasoft",
+    "black turtle",
+    "bluetree consultancy",
+    "bodh",
+    "bounteous",
+    "brightcode",
+    "brillio",
+    "bristlecone",
+    "calsoft",
+    "capco",
+    "capgemini",
+    "capgemini engineering",
+    "careernet",
+    "cgi",
+    "checkmate management",
+    "chipspirit",
+    "cibersites",
+    "cigniti",
+    "ciklum",
+    "citius tech",
+    "clifyx technology",
+    "clock edge",
+    "cloud raptor",
+    "cloud software solution",
+    "cloudonhire",
+    "cloudxtreme",
+    "codegama",
+    "coforge",
+    "cognizant",
+    "cognizant technology",
+    "collabera",
+    "compunnel",
+    "concentrix",
+    "conduent",
+    "consoltech",
+    "consultancy",
+    "consulting",
+    "contino",
+    "course5",
+    "crescendo global",
+    "cresttek",
+    "crossover",
+    "cybage",
+    "cyient",
+    "dataart",
+    "datamatics",
+    "delight hr",
+    "deloitte",
+    "deloitte usi",
+    "dentsu",
+    "dentsu aegis",
+    "dentsu global services",
+    "deori recruiterhub",
+    "devon",
+    "digitide",
+    "dlt apps",
+    "dokreativ",
+    "domainenroll",
+    "dsf hr",
+    "dxc",
+    "dxc technology",
+    "e-infochips",
+    "eclerx",
+    "ehireo global solutions",
+    "elpis it",
+    "emagine",
+    "embitel",
+    "emids",
+    "eminence technosystem",
+    "encora",
+    "endava",
+    "ensono",
+    "epam",
+    "equal experts",
+    "ernst & young",
+    "eteam",
+    "evalueserve",
+    "everforth quinnox",
+    "eviden",
+    "exl",
+    "expleo",
+    "ey",
+    "ey gds",
+    "fingurus",
+    "first meridian business services",
+    "firstsource",
+    "flexton",
+    "forvis",
+    "foundever",
+    "fractal",
+    "frank recruitment",
+    "fti consulting",
+    "fujitsu",
+    "galaxe",
+    "gavs",
+    "genisys",
+    "genpact",
+    "genpact headstrong",
+    "ggs information",
+    "global logic",
+    "grant thornton",
+    "grats",
+    "graymatter",
+    "grid dynamics",
+    "groupm",
+    "guidant",
+    "hanaeni services",
+    "happiest minds",
+    "harbinger",
+    "harvey nash",
+    "havas",
+    "hays",
+    "hcl",
+    "hcl global",
+    "hcl infosystems",
+    "hcltech",
+    "headhunt",
+    "hexaware",
+    "hgs",
+    "hinduja global",
+    "hinduja tech",
+    "hr factor",
+    "hr global reach",
+    "hr solutions",
+    "hr tech",
+    "htc",
+    "huntplex",
+    "hyrhub",
+    "ibm consulting",
+    "ibm global services",
+    "idefender",
+    "impetus",
+    "infinite computer solutions",
+    "inflow",
+    "info way",
+    "info way solutions",
+    "infogain",
+    "infostretch",
+    "infosys",
+    "infosys bpm",
+    "infosys consulting",
+    "infotech",
+    "infovision",
+    "innovsource",
+    "inpetro",
+    "insight enterprises",
+    "insight global",
+    "integrated personnel services",
+    "intendminds",
+    "interpublic",
+    "introlligent",
+    "iopex",
+    "iris software",
+    "isobar",
+    "ispn consulting",
+    "it services",
+    "itc infotech",
+    "iteamic",
+    "itorixsoft",
+    "ittstar",
+    "izeetek",
+    "jade global",
+    "jobdha curated",
+    "judge group",
+    "kearney",
+    "kellton",
+    "kelly services",
+    "kforce",
+    "korn ferry",
+    "kpit",
+    "kpmg",
+    "kpmg global",
+    "kpmg india",
+    "kudzu infotech",
+    "kyndryl",
+    "l&t infotech",
+    "l&t minds",
+    "l&t technology",
+    "laabam one",
+    "lancesoft",
+    "latentview",
+    "lek consulting",
+    "letzrise",
+    "lti",
+    "ltimindtree",
+    "ltm",
+    "ltts",
+    "luxoft",
+    "magna infotech",
+    "magnet hr",
+    "manpower",
+    "manpowergroup",
+    "marlabs",
+    "mason frank",
+    "mastek",
+    "mathcompany",
+    "maximus",
+    "mayfair consultancy",
+    "mazars",
+    "mckinsey",
+    "media.monks",
+    "mediacom",
+    "mercer",
+    "merida tech",
+    "merkle",
+    "michael page",
+    "mindlance",
+    "mindshare",
+    "mindteck",
+    "mindtree",
+    "modis",
+    "moolya software testing",
+    "moschip",
+    "mphasis",
+    "mu sigma",
+    "nagarro",
+    "nagarro software",
+    "naukri e hire",
+    "naukri e hire campaign",
+    "neoris",
+    "ness digital",
+    "nest digital",
+    "net2source",
+    "netapp ps",
+    "nexlance",
+    "nextbrain",
+    "nextgen mobile",
+    "nexthire",
+    "nigel frank",
+    "niit technologies",
+    "nityo",
+    "ntt data",
+    "nvaramedia",
+    "objectwin",
+    "ogilvy",
+    "oliver wyman",
+    "omnicom",
+    "outsourcing",
+    "people prime worldwide",
+    "people10",
+    "peoplelogic business solutions",
+    "perficient",
+    "persistent systems",
+    "photon",
+    "placement",
+    "poletek",
+    "pradeepit",
+    "presidio",
+    "pricewaterhousecoopers",
+    "primus",
+    "profive infotech",
+    "prokarma",
+    "protiviti",
+    "publicis",
+    "publicis groupe",
+    "publicis sapient",
+    "pwc",
+    "pwc acceleration",
+    "pwc india",
+    "pyramid consulting",
+    "qualitrix",
+    "quantiphi",
+    "quess",
+    "quess corp",
+    "quest global",
+    "r systems",
+    "randstad",
+    "rarelight",
+    "razorfish",
+    "recruiting",
+    "recruitment",
+    "relevance lab",
+    "ridik",
+    "robert half",
+    "robert walters",
+    "roland berger",
+    "rsm",
+    "saggezza",
+    "sagility",
+    "sapient",
+    "sasken",
+    "sd staffing",
+    "segula",
+    "selfeey infotech",
+    "sigma allied services",
+    "sketchbrahma technologies",
+    "skillenza",
+    "skoruz",
+    "slalom",
+    "slk software",
+    "smartried",
+    "smc squared",
+    "soft suave",
+    "softchoice",
+    "softserve",
+    "softtek",
+    "softvision",
+    "sogeti",
+    "sonata software",
+    "sopra steria",
+    "sourcingxpress",
+    "spiderfocus",
+    "staffing",
+    "staffington",
+    "staffnix",
+    "starcom",
+    "subex",
+    "success pact",
+    "sutherland",
+    "sutrahr",
+    "synechron",
+    "taal tech",
+    "taglynk",
+    "talent infinity",
+    "talent search",
+    "talent solutions",
+    "talentmicro",
+    "talentrabbit",
+    "talentzo",
+    "talpro",
+    "taskus",
+    "tata consultancy services",
+    "tata elxsi",
+    "tata technologies",
+    "tavant",
+    "tcs",
+    "tcs interactive",
+    "tcs ion",
+    "teamlease",
+    "teamlease digital",
+    "tech mahindra",
+    "techbeez",
+    "technobuk",
+    "techstar",
+    "techtree it",
+    "tekpillar",
+    "teksystems",
+    "tekwissen",
+    "teleperformance",
+    "thoughtworks",
+    "tieto",
+    "tietoevry",
+    "tiger analytics",
+    "tomorrow world technologies",
+    "toptal",
+    "transcom",
+    "tredence",
+    "trident infosol",
+    "trigent",
+    "ttec",
+    "turing",
+    "tzion consulting",
+    "unisys",
+    "univi",
+    "univision consulting",
+    "uplers",
+    "ust",
+    "ust global",
+    "utthunga technologies",
+    "valtech",
+    "valuelabs",
+    "vdart",
+    "veranex",
+    "vijesha it",
+    "viraaj hr",
+    "virtusa",
+    "visionet",
+    "vivicta",
+    "vlink",
+    "vml",
+    "volansys",
+    "volvice",
+    "vrinda international",
+    "vrize",
+    "vvdn",
+    "wafer space",
+    "wipro",
+    "wipro bps",
+    "wipro digital",
+    "wisdomleaf",
+    "wissen",
+    "withum",
+    "wns",
+    "workforce",
+    "worldemp",
+    "wpp",
+    "wunderman",
+    "xectalent",
+    "xoriant",
+    "xpheno",
+    "yahweh",
+    "yash technologies",
+    "zenith media",
+    "zensar",
+    "zensar technologies",
+    "ziniosedge",
+    "zs associates"
+  ],
+  "healthcare": [
+    "1mg",
+    "3y health",
+    "5c network",
+    "abbott",
+    "alcon",
+    "alexion",
+    "amgen",
+    "astrazeneca",
+    "athenahealth",
+    "axtria",
+    "ayu health",
+    "baxter",
+    "beckman coulter",
+    "becton dickinson",
+    "biocon",
+    "boston scientific",
+    "c-square",
+    "carl zeiss",
+    "certifyos",
+    "cigna",
+    "clinikk",
+    "cliniqally",
+    "cureskin",
+    "cytiva",
+    "dailyrounds",
+    "danaher",
+    "dexcom",
+    "docon",
+    "dozee",
+    "eclinical",
+    "elanco",
+    "eli lilly",
+    "elucidata",
+    "even healthcare",
+    "evernorth",
+    "ge healthcare",
+    "get well network",
+    "glaxosmithkline",
+    "gsk",
+    "healthedge",
+    "healthifyme",
+    "healthplix",
+    "innovaccer",
+    "intuitive surgical",
+    "lilly",
+    "mckesson",
+    "medgenome",
+    "medi assist",
+    "medibuddy",
+    "medtronic",
+    "merck",
+    "niramai",
+    "novartis",
+    "novo nordisk",
+    "optum",
+    "orange health",
+    "pfizer",
+    "philips",
+    "plum",
+    "practo",
+    "qure.ai",
+    "resmed",
+    "roche",
+    "sanofi",
+    "siemens healthineers",
+    "solventum",
+    "stryker",
+    "syngene",
+    "takeda",
+    "tata 1mg",
+    "teva",
+    "thermo fisher",
+    "ultrahuman",
+    "unitedhealth",
+    "veeva",
+    "viatris",
+    "waters corporation"
+  ],
+  "team_domain": {
+    "airwallex": "Fintech / Payments",
+    "astrazeneca": "Pharma / Life Sciences",
+    "coderabbit": "Developer Tools",
+    "cred": "Fintech",
+    "danaher": "Life Sciences / MedTech",
+    "dozee": "HealthTech / MedTech",
+    "eli lilly": "Pharma / Life Sciences",
+    "evernorth": "Healthcare / HealthTech",
+    "gameskraft": "Gaming",
+    "ge healthcare": "MedTech / HealthTech",
+    "groww": "Fintech",
+    "gsk": "Pharma / Life Sciences",
+    "juspay": "Fintech / Payments",
+    "merck kgaa": "Life Sciences / Pharma",
+    "optum": "Healthcare / HealthTech",
+    "philips": "MedTech / HealthTech",
+    "phonepe": "Fintech / Payments",
+    "razorpay": "Fintech / Payments",
+    "roche": "Healthcare / Diagnostics",
+    "scopely": "Gaming",
+    "solventum": "MedTech / Health Care",
+    "stripe": "Fintech / Payments",
+    "take-two": "Gaming",
+    "takeda": "Pharma / Life Sciences",
+    "thermo fisher": "Life Sciences / Biotech",
+    "veeva": "Life Sciences SaaS",
+    "zeta": "Fintech / Payments"
+  },
+  "aliases": {
+    "1mg": "tata 1mg",
+    "3m india": "3m",
+    "adci - karnataka": "amazon",
+    "airbus india": "airbus",
+    "alphabet": "google",
+    "amazon music": "amazon",
+    "amazon web services": "amazon",
+    "amazon web services aws": "amazon",
+    "amazon.com": "amazon",
+    "amex": "american express",
+    "appsforbharat": "firstprinciple appsforbharat",
+    "arista": "arista networks",
+    "ather": "ather energy",
+    "aws": "amazon",
+    "barracuda networks inc.": "barracuda",
+    "boeing india": "boeing",
+    "booking": "booking.com",
+    "cargill business services india": "cargill",
+    "cigna": "evernorth",
+    "cisco credit": "cisco",
+    "citi": "citibank",
+    "cleartap": "clevertap",
+    "cleartax": "clear",
+    "curefit": "cult.fit",
+    "facebook": "meta",
+    "fidelity": "fidelity investments",
+    "ge healthcare technologies": "ge healthcare",
+    "glaxosmithkline": "gsk",
+    "gsk plc": "gsk",
+    "hewlett packard": "hp inc",
+    "hewlett packard enterprise": "hpe",
+    "hotstar": "jiostar",
+    "ibm india pvt": "ibm",
+    "j.p. morgan": "jpmorgan chase",
+    "jp morgan": "jpmorgan chase",
+    "jp morgan and chase": "jpmorgan chase",
+    "jp morgan chase": "jpmorgan chase",
+    "jpmc": "jpmorgan chase",
+    "jpmorgan": "jpmorgan chase",
+    "juniper": "juniper networks",
+    "lilly": "eli lilly",
+    "meta platforms": "meta",
+    "netcore": "netcore unbxd",
+    "okta identity india": "okta",
+    "prime video": "amazon",
+    "prime video & amazon mgm studios": "amazon",
+    "superapp": "super.com",
+    "tesco bengaluru": "tesco",
+    "tesco polska": "tesco",
+    "the cigna group": "evernorth",
+    "traceable ai": "harness",
+    "uhg": "optum",
+    "unbxd": "netcore unbxd",
+    "unitedhealth group": "optum",
+    "volvo": "volvo group",
+    "walmart global tech": "walmart",
+    "walmart global tech india": "walmart",
+    "walmart labs": "walmart",
+    "waters": "waters corporation",
+    "zeiss": "carl zeiss"
+  },
+  "profiles": {
+    "3m": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Java",
+        "AWS",
+        "Azure"
+      ]
+    },
+    "3y health": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "HealthTech (HIPAA",
+        "HL7",
+        "FHIR)",
+        "Python",
+        "TypeScript (NestJS)",
+        "Temporal",
+        "PostgreSQL",
+        "AWS"
+      ]
+    },
+    "5c network": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "AI Radiology Diagnostics Platform",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "AWS"
+      ]
+    },
+    "ab inbev": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Java",
+        "Azure",
+        "Kubernetes"
+      ]
+    },
+    "abercrombie & fitch": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Omnichannel Retail E-Commerce GCC",
+        "Cloud",
+        "APIs",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "adobe": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–58 LPA",
+      "stacks": [
+        "Java",
+        "C++",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + CS Fundamentals + HLD"
+    },
+    "adyen": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Java",
+        "Python",
+        "Distributed Systems"
+      ]
+    },
+    "agco": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "AgTech",
+        "Precision Farming Software",
+        "Cloud",
+        "Python",
+        "Java"
+      ]
+    },
+    "aidash": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Climate",
+        "Satellite AI SaaS",
+        "Python",
+        "Distributed Data Pipelines",
+        "AWS"
+      ]
+    },
+    "aig": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Insurance",
+        "FinTech GCC",
+        "Cloud",
+        "Python",
+        "Java",
+        "Data Engineering"
+      ]
+    },
+    "aiprise": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–38 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "PostgreSQL",
+        "AWS"
+      ],
+      "style": "Practical Coding + Design"
+    },
+    "airbnb": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹50–85 LPA",
+      "stacks": [
+        "Java",
+        "Ruby",
+        "TypeScript"
+      ],
+      "style": "DSA + System Design + Cross-Func"
+    },
+    "airbus": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Java",
+        "AWS",
+        "Cloud"
+      ]
+    },
+    "airwallex": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–60 LPA",
+      "stacks": [
+        "Kotlin",
+        "Java",
+        "TypeScript",
+        "Node.js",
+        "Redis"
+      ],
+      "style": "DSA + System Design + Live Coding"
+    },
+    "aivar innovations": {
+      "comp_tier": "unverified_small",
+      "band": "₹16–28 LPA",
+      "stacks": [
+        "Go",
+        "Python",
+        "AWS"
+      ],
+      "style": "Startup Systems"
+    },
+    "alcon": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Cloud",
+        "Python",
+        "Java",
+        "MedTech"
+      ]
+    },
+    "alexion": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Rare Disease Pharma GCC (AstraZeneca unit)",
+        "Cloud Data",
+        "Python"
+      ]
+    },
+    "allen digital": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "EdTech Product",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Go",
+        "AWS"
+      ]
+    },
+    "alphasense": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "alphawave semi": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "High-Speed Connectivity Silicon",
+        "Firmware",
+        "C++",
+        "Python"
+      ]
+    },
+    "alshaya": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Retail Tech GCC",
+        "E-commerce",
+        "Cloud",
+        "Node.js",
+        "Java"
+      ]
+    },
+    "alstom": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Rail",
+        "Mobility Digital Systems",
+        "C++",
+        "Python",
+        "Cloud",
+        "Signaling Software"
+      ]
+    },
+    "altair engineering": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "HPC",
+        "Cloud Simulation",
+        "Python",
+        "C++",
+        "Data Platforms"
+      ]
+    },
+    "alteryx": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "Cloud Analytics",
+        "Distributed Systems"
+      ]
+    },
+    "amadeus": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Travel APIs",
+        "Distributed Systems",
+        "C++",
+        "Python",
+        "Cloud",
+        "Kubernetes"
+      ]
+    },
+    "amazon": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹42–70 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + LLD + LP + System Design"
+    },
+    "ambient.ai": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Backend",
+        "Distributed Systems",
+        "AI"
+      ]
+    },
+    "analog devices": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "C++",
+        "Cloud",
+        "AWS"
+      ]
+    },
+    "angel one": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Go",
+        "Python",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "ansys": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Simulation Software",
+        "C++",
+        "Python",
+        "Cloud HPC"
+      ]
+    },
+    "anthropic": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹55–95 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript"
+      ],
+      "style": "Practical Systems + ML/Backend"
+    },
+    "anyscale": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–65 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "Ray",
+        "Kubernetes"
+      ],
+      "style": "Distributed Systems + Coding"
+    },
+    "anz": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Banking GCC",
+        "Go",
+        "Node.js",
+        "Java",
+        "Kubernetes",
+        "GCP",
+        "AWS"
+      ]
+    },
+    "apna": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Jobs Platform Scale",
+        "Node.js",
+        "Python",
+        "Go",
+        "PostgreSQL",
+        "Redis",
+        "AWS"
+      ]
+    },
+    "apple": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–75 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Swift",
+        "Go"
+      ],
+      "style": "DSA + System Design + Domain"
+    },
+    "applied systems": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "TypeScript",
+        "C#",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "arcana": {
+      "comp_tier": "unverified_small",
+      "band": "₹18–30 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "PostgreSQL"
+      ],
+      "style": "Startup Backend"
+    },
+    "arista networks": {
+      "comp_tier": "tier1_40_plus",
+      "stacks": [
+        "Python",
+        "Go",
+        "C++",
+        "Distributed Systems",
+        "Cloud"
+      ]
+    },
+    "armorcode": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "AppSec SaaS",
+        "Python",
+        "Java",
+        "Cloud",
+        "Distributed Systems"
+      ]
+    },
+    "aryaka": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Unified SASE",
+        "Cloud Networking",
+        "Python",
+        "Go",
+        "C++",
+        "Kubernetes",
+        "Distributed Systems"
+      ]
+    },
+    "aspora": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Global P2P FinTech (formerly Vance)",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Payments"
+      ]
+    },
+    "astrazeneca": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–45 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "TypeScript",
+        "AWS",
+        "Docker"
+      ],
+      "style": "DSA + Cloud Backend + Healthcare"
+    },
+    "ather energy": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Connected EV Cloud",
+        "Telemetry",
+        "Node.js",
+        "Python",
+        "Go",
+        "IoT",
+        "AWS"
+      ]
+    },
+    "atlan": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Data Control Plane SaaS",
+        "Go",
+        "TypeScript",
+        "Node.js",
+        "Kubernetes",
+        "Distributed Systems"
+      ]
+    },
+    "atlassian": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹48–80 LPA",
+      "stacks": [
+        "Java",
+        "TypeScript",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + LLD + Code Craft + HLD"
+    },
+    "autodesk": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "AWS",
+        "React"
+      ],
+      "style": "DSA + System Design"
+    },
+    "avoca": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "TypeScript",
+        "Node.js",
+        "Python",
+        "AWS"
+      ],
+      "style": "Practical Full-Stack/Backend + Design"
+    },
+    "axtria": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Life Sciences SaaS + Consulting Hybrid",
+        "Python",
+        "Django",
+        "Flask",
+        "PySpark",
+        "AWS"
+      ]
+    },
+    "ayu health": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Hospital Network HealthTech (Series B)",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "bamboo rose": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Retail PLM & Supply Chain SaaS",
+        "Java",
+        "Cloud",
+        "APIs"
+      ]
+    },
+    "bath & body works": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Retail Digital",
+        "E-Commerce GCC (L Brands spin-off)",
+        "Cloud",
+        "APIs",
+        "Python",
+        "Node.js"
+      ]
+    },
+    "becton dickinson": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "MedTech",
+        "Healthcare GCC",
+        "Cloud",
+        "Python",
+        "C#",
+        "AWS",
+        "Azure"
+      ]
+    },
+    "belong": {
+      "comp_tier": "unverified_small",
+      "band": "₹18–32 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "AWS"
+      ],
+      "style": "Startup Coding + Design"
+    },
+    "biocon": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Biopharma & Bioinformatics IT",
+        "Python",
+        "Data",
+        "Digital"
+      ]
+    },
+    "bitgo": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "Go",
+        "Distributed Systems"
+      ]
+    },
+    "blackbuck": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Logistics",
+        "Trucking Platform (Listed)",
+        "Java",
+        "Python",
+        "Node.js",
+        "Microservices"
+      ]
+    },
+    "blackline": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Financial Close SaaS",
+        "Python",
+        "Go",
+        "Cloud",
+        "Automation"
+      ]
+    },
+    "blackstone": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "FinTech",
+        "Asset Mgmt Tech (BXTI)",
+        "Python",
+        "TypeScript",
+        "Cloud",
+        "Distributed Systems"
+      ]
+    },
+    "blue yonder": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Supply Chain SaaS",
+        "Python",
+        "Microservices",
+        "Azure",
+        "Kubernetes"
+      ]
+    },
+    "boeing": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Python",
+        "AWS",
+        "Cloud"
+      ]
+    },
+    "bolna": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Voice AI Agents",
+        "Python",
+        "Redis",
+        "AWS",
+        "Docker",
+        "Low-Latency Backend"
+      ]
+    },
+    "bonv": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Autonomous Aerial Mobility",
+        "Drones",
+        "C++",
+        "Python",
+        "ROS"
+      ]
+    },
+    "booking": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹38–62 LPA",
+      "stacks": [
+        "Java",
+        "Perl",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + HLD"
+    },
+    "bosch": {
+      "comp_tier": "mid_18_30",
+      "band": "₹18–32 LPA",
+      "stacks": [
+        "Python",
+        "FastAPI",
+        "Java",
+        "C++"
+      ],
+      "style": "Technical + System Design"
+    },
+    "bridgeline digital": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Search",
+        "MarTech SaaS",
+        ".NET",
+        "Node.js",
+        "Cloud"
+      ]
+    },
+    "bureau": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Node.js",
+        "Go",
+        "Python",
+        "Redis",
+        "AWS"
+      ],
+      "style": "DSA + API Design + HLD"
+    },
+    "buyhatke": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Consumer Price-Tracking",
+        "FinTech Product",
+        "Node.js",
+        "Python",
+        "Extensions"
+      ]
+    },
+    "c-square": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Pharma Supply Chain ERP Software (Reliance Retail)",
+        ".NET",
+        "Cloud"
+      ]
+    },
+    "cashfree": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Payments Infrastructure",
+        "Go",
+        "Java",
+        "Node.js",
+        "Python",
+        "Kafka",
+        "Redis",
+        "AWS"
+      ]
+    },
+    "caterpillar": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Industrial IoT",
+        "Digital Platforms",
+        "AWS",
+        "Python",
+        "Node.js",
+        "Microservices"
+      ]
+    },
+    "celonis": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Kubernetes",
+        "AWS"
+      ],
+      "style": "DSA + HLD"
+    },
+    "certifyos": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "TypeScript",
+        "Node.js",
+        "Kafka",
+        "Kubernetes",
+        "GCP"
+      ]
+    },
+    "cisco": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "C++",
+        "Node.js"
+      ],
+      "style": "DSA + Networking/Backend"
+    },
+    "claritypay": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "FinTech",
+        "Payments AI",
+        "Python",
+        "TypeScript",
+        "Cloud Infrastructure"
+      ]
+    },
+    "cleo": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Supply Chain Ecosystem Integration SaaS",
+        "APIs",
+        "Cloud",
+        "AI Automation"
+      ]
+    },
+    "clickhouse": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹38–65 LPA",
+      "stacks": [
+        "C++",
+        "Go",
+        "Python",
+        "ClickHouse"
+      ],
+      "style": "Systems + Coding"
+    },
+    "clinikk": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Primary Care HealthTech",
+        "InsurTech",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "cliniqally": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "HealthTech SaaS",
+        "Cloud",
+        "Web",
+        "Backend"
+      ]
+    },
+    "coderabbit": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–60 LPA",
+      "stacks": [
+        "TypeScript",
+        "Node.js",
+        "Python",
+        "Redis",
+        "AWS"
+      ],
+      "style": "Practical Coding + System Design"
+    },
+    "cognition": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–80 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "Node.js",
+        "Distributed Systems"
+      ],
+      "style": "Intense Practical Coding + Systems"
+    },
+    "coinbase": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–80 LPA",
+      "stacks": [
+        "Go",
+        "Ruby",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "Practical Coding + HLD"
+    },
+    "coinswitch": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "FinTech",
+        "Crypto",
+        "Go",
+        "Python",
+        "Node.js",
+        "Microservices",
+        "Kubernetes"
+      ]
+    },
+    "commonwealth bank": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Australian Banking GCC",
+        "AWS",
+        "Platform",
+        "SRE",
+        "Python",
+        "Go",
+        ".NET",
+        "Distributed Systems"
+      ]
+    },
+    "commvault": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "C++",
+        "Java",
+        "Python"
+      ],
+      "style": "DSA + Systems"
+    },
+    "confluent": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–65 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "contentstack": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "MongoDB",
+        "AWS"
+      ],
+      "style": "Practical Node.js + HLD"
+    },
+    "continental": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Automotive",
+        "Mobility Tech GCC",
+        "Data Platform",
+        "Scala",
+        "Python",
+        "DevOps",
+        "Cloud"
+      ]
+    },
+    "convertcart": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "E-commerce Conversion SaaS",
+        "Node.js",
+        "TypeScript",
+        "Python"
+      ]
+    },
+    "coram ai": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "AI Video",
+        "Edge Security Platform",
+        "Python",
+        "Go",
+        "AWS",
+        "Multi-TB Pipelines"
+      ]
+    },
+    "coupa": {
+      "comp_tier": "mid_18_30",
+      "band": "₹22–38 LPA",
+      "stacks": [
+        "Ruby",
+        "Java",
+        "React"
+      ],
+      "style": "Technical + Design"
+    },
+    "cred": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–65 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python",
+        "Node.js"
+      ],
+      "style": "Machine Coding + HLD"
+    },
+    "crimsonlogic": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Digital Trade",
+        "e-Gov SaaS",
+        "Java",
+        "Cloud",
+        "APIs"
+      ]
+    },
+    "crio": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Developer EdTech Platform",
+        "Node.js",
+        "Python",
+        "React",
+        "AWS"
+      ]
+    },
+    "csg": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "SaaS Billing",
+        "Cloud",
+        "Distributed Systems",
+        "Node.js",
+        "Java",
+        "AWS"
+      ]
+    },
+    "cubehq": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "GenAI SaaS",
+        "TypeScript",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "cureskin": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "AI Dermatology HealthTech",
+        "Python",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "cynlr": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Vision AI Robotics (Series A)",
+        "C++",
+        "Python",
+        "Distributed Edge"
+      ]
+    },
+    "d e shaw": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Python",
+        "C++",
+        "Java",
+        "Distributed Systems",
+        "Quant",
+        "FinTech"
+      ]
+    },
+    "dailyhunt": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Consumer Content",
+        "AdTech Scale",
+        "Java",
+        "Python",
+        "Go",
+        "Kafka",
+        "Redis"
+      ]
+    },
+    "dailyrounds": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Medical EdTech",
+        "HealthTech (Profitable)",
+        "Ruby",
+        "Python",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "danaher": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Python",
+        "C#",
+        "Node.js",
+        "AWS",
+        "React"
+      ],
+      "style": "DSA + System Design + MedTech"
+    },
+    "darwinbox": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Enterprise HR SaaS Unicorn",
+        "Node.js",
+        "TypeScript",
+        "MongoDB",
+        "Redis",
+        "AWS"
+      ]
+    },
+    "databricks": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹50–85 LPA",
+      "stacks": [
+        "Scala",
+        "Python",
+        "Go",
+        "C++"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "datadog": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–70 LPA",
+      "stacks": [
+        "Go",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "datatex": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Textile",
+        "Apparel ERP Product",
+        "Java",
+        "SQL",
+        "Cloud"
+      ]
+    },
+    "deepwatch": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Go",
+        "AWS",
+        "Security"
+      ]
+    },
+    "diageo": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Digital & Technology (D&T) GCC",
+        "Cloud",
+        "Python",
+        "Data Platforms",
+        "Azure"
+      ]
+    },
+    "digital harbor": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Identity",
+        "Risk Enterprise SaaS",
+        "Java",
+        "Python",
+        "AI"
+      ]
+    },
+    "docon": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "HealthTech EMR",
+        "E-Pharmacy (API Holdings)",
+        "Node.js",
+        "Python",
+        "Go",
+        "Microservices",
+        "AWS"
+      ]
+    },
+    "dolby": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Audio",
+        "Media Cloud & SDKs",
+        "C++",
+        "Python",
+        "Cloud Services",
+        "Distributed Systems"
+      ]
+    },
+    "dover": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Industrial Tech GCC",
+        "C++",
+        "JavaScript",
+        "Embedded Linux",
+        "Cloud"
+      ]
+    },
+    "dozee": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹22–38 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Go",
+        "PostgreSQL",
+        "HL7/FHIR"
+      ],
+      "style": "DSA + Backend Design + Healthcare IoT"
+    },
+    "dr martens": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Retail GCC (ERP",
+        "D365",
+        "Digital)",
+        "Cloud",
+        "Enterprise IT"
+      ]
+    },
+    "driveu": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Consumer Mobility Platform",
+        "Node.js",
+        "Python",
+        "AWS"
+      ]
+    },
+    "earnin": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–45 LPA",
+      "stacks": [
+        "Node.js",
+        "Python",
+        "Go",
+        "AWS"
+      ],
+      "style": "DSA + Platform Design"
+    },
+    "easebuzz": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Payments & Collections Stack",
+        "Python",
+        "Django",
+        "Node.js",
+        "PostgreSQL",
+        "AWS"
+      ]
+    },
+    "eclinical": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Clinical Data Cloud SaaS",
+        "Python",
+        "Spark",
+        "AWS",
+        "Distributed Data"
+      ]
+    },
+    "ecom express": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Logistics Tech",
+        "Python",
+        "Django",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "eightfold.ai": {
+      "comp_tier": "tier1_40_plus",
+      "stacks": [
+        "Python",
+        "Distributed Systems",
+        "AI",
+        "Cloud"
+      ]
+    },
+    "eka": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Commodity",
+        "Supply Chain SaaS",
+        "Java",
+        "Node.js",
+        "Cloud"
+      ]
+    },
+    "elanco": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Life Sciences",
+        "Animal Health GCC",
+        "Python",
+        "Azure",
+        "GCP",
+        "Cloud Automation"
+      ]
+    },
+    "elastic": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "TypeScript",
+        "Node.js"
+      ],
+      "style": "Practical Coding + Design"
+    },
+    "electrolux group": {
+      "comp_tier": "other_gcc",
+      "band": "₹18–30 LPA",
+      "stacks": [
+        "Python",
+        "Azure",
+        "Data Pipelines"
+      ],
+      "style": "Technical + Behavioral"
+    },
+    "eli lilly": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "Python",
+        "AWS",
+        "Azure",
+        "Data APIs",
+        "Veeva"
+      ],
+      "style": "Cloud Platform + Pharma Compliance"
+    },
+    "energy exemplar": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Python",
+        "C#",
+        "AWS",
+        "Distributed Systems"
+      ],
+      "style": "Practical Backend + System Design"
+    },
+    "enfusion": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "FinTech SaaS",
+        "TypeScript",
+        "React",
+        "Java",
+        "SQL",
+        "Cloud"
+      ]
+    },
+    "envestnet yodlee": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "FinTech Data Aggregation APIs",
+        "Java",
+        "Python",
+        "Microservices",
+        "Cloud"
+      ]
+    },
+    "epicor": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Cloud ERP Product",
+        "C#",
+        ".NET",
+        "Azure",
+        "Microservices",
+        "TypeScript"
+      ]
+    },
+    "ethos": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Go",
+        "TypeScript",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "even healthcare": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "TypeScript",
+        "Node.js",
+        "Python",
+        "PostgreSQL"
+      ],
+      "style": "Practical Backend + Product Sense"
+    },
+    "evernorth": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "AWS",
+        "Java",
+        "React"
+      ],
+      "style": "Backend + System Design + Health Tech"
+    },
+    "expedia": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–48 LPA",
+      "stacks": [
+        "Java",
+        "Kotlin",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "explorex": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Hospitality",
+        "F&B SaaS",
+        "Node.js",
+        "TypeScript",
+        "Full-Stack",
+        "Backend"
+      ]
+    },
+    "exxonmobil": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Energy",
+        "Industrial Tech GCC",
+        "Cloud",
+        "Python",
+        "Simulation",
+        "Enterprise IT"
+      ]
+    },
+    "fampay": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹22–36 LPA",
+      "stacks": [
+        "Python",
+        "Django",
+        "PostgreSQL",
+        "AWS"
+      ],
+      "style": "Practical Backend + Design"
+    },
+    "ferguson": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "B2B Supply",
+        "Commerce Tech GCC",
+        "Software Engineering",
+        "Data Analytics",
+        "Cloud"
+      ]
+    },
+    "fi money": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Neobank FinTech",
+        "Go",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Kubernetes",
+        "GCP"
+      ]
+    },
+    "fico": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Fraud & Credit Decisioning Cloud Platform",
+        "Distributed Systems",
+        "Java",
+        "Python",
+        "AI",
+        "Platform"
+      ]
+    },
+    "figma": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹50–85 LPA",
+      "stacks": [
+        "TypeScript",
+        "C++",
+        "Ruby",
+        "Python"
+      ],
+      "style": "Practical Coding + Design"
+    },
+    "finnable": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Digital Lending FinTech",
+        "Node.js",
+        "Python",
+        "Microservices",
+        "AWS"
+      ]
+    },
+    "fiorano": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "API Management",
+        "Open Banking",
+        "ESB",
+        "Distributed Messaging",
+        "Java",
+        "Node.js"
+      ]
+    },
+    "first advantage": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "HR",
+        "Identity Screening SaaS",
+        "Cloud APIs",
+        "Python",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "fis": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Core Banking & Payments FinTech",
+        "Python",
+        "FastAPI",
+        "Flask",
+        "Agentic AI",
+        "AWS",
+        "GCP",
+        "Azure"
+      ]
+    },
+    "five9": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–42 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Kubernetes",
+        "GCP"
+      ],
+      "style": "DSA + System Design"
+    },
+    "fivetran": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Go"
+      ],
+      "style": "DSA + Systems"
+    },
+    "flipkart": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹34–58 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python"
+      ],
+      "style": "Machine Coding + DSA + HLD"
+    },
+    "freshworks": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Java",
+        "Ruby",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "galaxeye": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "SpaceTech Multi-Sensor Satellites",
+        "Python",
+        "C++",
+        "Data Pipelines"
+      ]
+    },
+    "ge healthcare": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "C#"
+      ],
+      "style": "Technical + Design"
+    },
+    "general motors": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Connected Mobility",
+        "Cloud Backend",
+        "Python",
+        "Java",
+        "Kubernetes",
+        "AWS"
+      ]
+    },
+    "genesys": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹26–46 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "Java",
+        "AWS",
+        "DynamoDB"
+      ],
+      "style": "DSA + System Design + Cloud"
+    },
+    "get well network": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Kubernetes",
+        "FHIR",
+        "HL7"
+      ]
+    },
+    "giant eagle": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Retail Tech GCC",
+        "Software Engineering",
+        "Cloud",
+        "APIs",
+        "Node.js",
+        "Python",
+        "Java"
+      ]
+    },
+    "gitlab": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Ruby",
+        "Go",
+        "TypeScript"
+      ],
+      "style": "Async Practical + Design"
+    },
+    "glance": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–46 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "glean": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–80 LPA",
+      "stacks": [
+        "Go",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + Backend/Search HLD"
+    },
+    "globalfoundries": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Semiconductor Fab IT",
+        "Automation GCC",
+        "Python",
+        "Cloud",
+        "Data",
+        "Systems"
+      ]
+    },
+    "glomopay": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Cross-Border Payments FinTech",
+        "GCP",
+        "AWS",
+        "Redis",
+        "Terraform",
+        "Backend Infrastructure"
+      ]
+    },
+    "gojek": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "SuperApp Scale Distributed Systems",
+        "Go",
+        "Clojure",
+        "Ruby",
+        "Python",
+        "Kafka",
+        "Kubernetes"
+      ]
+    },
+    "goldman sachs": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–60 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "CoderPad DSA + HLD"
+    },
+    "google": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–75 LPA",
+      "stacks": [
+        "C++",
+        "Java",
+        "Go",
+        "Python"
+      ],
+      "style": "DSA + System Design + Googleyness"
+    },
+    "grab": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "TypeScript"
+      ],
+      "style": "DSA + HLD"
+    },
+    "groupon": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Marketplace Tech",
+        "Node.js",
+        "Java",
+        "Python",
+        "Microservices"
+      ]
+    },
+    "groww": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–50 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js"
+      ],
+      "style": "DSA + Machine Coding + HLD"
+    },
+    "gsk": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Python",
+        "AWS",
+        "Azure",
+        "React",
+        "Data APIs"
+      ],
+      "style": "Backend + Pharma Domain + Cloud"
+    },
+    "guidewire": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Cloud Platform",
+        "Kubernetes",
+        "AWS",
+        "Kafka",
+        "Java",
+        "TypeScript"
+      ]
+    },
+    "gupshup": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "Python",
+        "Kafka"
+      ]
+    },
+    "h&m": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Retail",
+        "E-Commerce Tech GCC",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Azure",
+        "Microservices"
+      ]
+    },
+    "hackerrank": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Developer Platform SaaS",
+        "Ruby",
+        "Node.js",
+        "Python",
+        "Go",
+        "Distributed Systems"
+      ]
+    },
+    "harman": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Connected Auto",
+        "Audio (Samsung subsidiary)",
+        "Cloud",
+        "Python",
+        "C++",
+        "Java"
+      ]
+    },
+    "harness": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "TypeScript"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "harvey": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–70 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "React",
+        "AWS"
+      ],
+      "style": "Coding + AI Systems"
+    },
+    "hasura": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "GraphQL Data APIs",
+        "TypeScript",
+        "Node.js",
+        "Go",
+        "Rust",
+        "PostgreSQL",
+        "Kubernetes"
+      ]
+    },
+    "headout": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Redis",
+        "AWS"
+      ],
+      "style": "Machine Coding + DSA + HLD"
+    },
+    "healthedge": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Healthcare Claims SaaS",
+        "Cloud",
+        "Microservices",
+        "Java",
+        "Python"
+      ]
+    },
+    "healthplix": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "PostgreSQL",
+        "AWS"
+      ],
+      "style": "Practical Backend + System Design"
+    },
+    "hensoldt": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Defense Sensor",
+        "Avionics Software",
+        "C++",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "hevo data": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "honeywell": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "C++"
+      ],
+      "style": "DSA + Technical"
+    },
+    "hpe": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Go",
+        "Python",
+        "C++",
+        "Java"
+      ],
+      "style": "DSA + Systems/Cloud"
+    },
+    "hsbc": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Global Banking GCC",
+        "Python",
+        "Java",
+        "Node.js",
+        "GCP",
+        "AWS",
+        "Kubernetes"
+      ]
+    },
+    "huawei": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Telecom",
+        "Cloud",
+        "Systems",
+        "C++",
+        "Go",
+        "Java",
+        "Python"
+      ]
+    },
+    "hubble money": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Consumer FinTech",
+        "Savings App",
+        "Node.js",
+        "TypeScript",
+        "AWS"
+      ]
+    },
+    "ibs": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Aviation",
+        "Travel",
+        "Cargo SaaS",
+        "Java",
+        "Python",
+        "Microservices",
+        "AWS"
+      ]
+    },
+    "icertis": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "C#",
+        "Python",
+        "TypeScript",
+        "Azure"
+      ]
+    },
+    "idrive": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Cloud Backup",
+        "Object Storage SaaS",
+        "Node.js",
+        "Express",
+        "MongoDB",
+        "Go",
+        "Python"
+      ]
+    },
+    "ikea": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "TypeScript",
+        "Node.js",
+        "GCP"
+      ]
+    },
+    "impact analytics": {
+      "comp_tier": "other_product",
+      "band": "₹20–32 LPA",
+      "stacks": [
+        "Python",
+        "FastAPI",
+        "Snowflake",
+        "GCP"
+      ],
+      "style": "Coding + Data/Backend"
+    },
+    "indmoney": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Go",
+        "AWS"
+      ]
+    },
+    "infor": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Industry Cloud ERP SaaS",
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "AWS",
+        "Microservices"
+      ]
+    },
+    "informatica": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Enterprise Cloud Data Management",
+        "Java",
+        "Python",
+        "Microservices",
+        "Kubernetes"
+      ]
+    },
+    "inmobi": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–46 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Scala",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "innovaccer": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "Python",
+        "Django",
+        "Node.js",
+        "AWS",
+        "Kubernetes"
+      ],
+      "style": "DSA + System Design + FHIR/Health Data"
+    },
+    "innoviti": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Enterprise POS Payments Tech",
+        "Java",
+        "Python",
+        "Microservices"
+      ]
+    },
+    "instafinancials": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Corporate Financial Intelligence SaaS",
+        "Python",
+        "SQL",
+        "APIs"
+      ]
+    },
+    "instawork": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–50 LPA",
+      "stacks": [
+        "Python",
+        "Django",
+        "TypeScript",
+        "Node.js"
+      ],
+      "style": "Practical Backend + DSA"
+    },
+    "intuit": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹38–60 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "Craft Demo + DSA + HLD"
+    },
+    "jaguar land rover": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Connected Vehicles",
+        "Cloud Platforms",
+        "Python",
+        "TypeScript",
+        "AWS",
+        "Azure"
+      ]
+    },
+    "jar": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Consumer FinTech",
+        "Savings",
+        "Node.js",
+        "TypeScript",
+        "Go",
+        "Java",
+        "AWS"
+      ]
+    },
+    "jfrog": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "TypeScript"
+      ],
+      "style": "DSA + Design"
+    },
+    "jpmorgan": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + System Design"
+    },
+    "juniper networks": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Go",
+        "Distributed Systems",
+        "Cloud"
+      ]
+    },
+    "juspay": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹25–48 LPA",
+      "stacks": [
+        "Haskell",
+        "PureScript",
+        "Rust",
+        "Node.js",
+        "Python"
+      ],
+      "style": "FP/DSA + Hackathon/Machine Coding"
+    },
+    "justdial": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Local Search Platform (Reliance Retail)",
+        "Node.js",
+        "PHP",
+        "Python",
+        "Search"
+      ]
+    },
+    "karat": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–40 LPA",
+      "stacks": [
+        "Ruby",
+        "TypeScript",
+        "React",
+        "AWS"
+      ],
+      "style": "Practical Backend + Design"
+    },
+    "karix": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "CPaaS",
+        "Enterprise Messaging APIs",
+        "Java",
+        "Node.js",
+        "Kafka",
+        "Redis"
+      ]
+    },
+    "kazam": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "EV Charging OS (Series B)",
+        "Node.js",
+        "Python",
+        "IoT",
+        "MQTT",
+        "AWS"
+      ]
+    },
+    "kennametal": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Industrial Manufacturing Tech",
+        "Enterprise IT"
+      ]
+    },
+    "khoros": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Customer Engagement SaaS",
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "AWS"
+      ]
+    },
+    "kong": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–50 LPA",
+      "stacks": [
+        "Go",
+        "Lua",
+        "TypeScript",
+        "Node.js"
+      ],
+      "style": "Practical Systems + Design"
+    },
+    "konovo": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "TypeScript",
+        "Node.js",
+        "Python",
+        "AI"
+      ]
+    },
+    "kore.ai": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Node.js",
+        "Python",
+        "Java",
+        "AI"
+      ]
+    },
+    "kraft heinz": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "CPG Digital",
+        "Data GCC",
+        "Python",
+        "Cloud Data Products",
+        "AI Engineering",
+        "Azure",
+        "AWS"
+      ]
+    },
+    "kreditbee": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Node.js",
+        "Python",
+        "Java",
+        "AWS"
+      ]
+    },
+    "kredx": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Supply Chain FinTech",
+        "Python",
+        "Node.js",
+        "Django",
+        "AWS"
+      ]
+    },
+    "kuku fm": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Audio Streaming Consumer Scale",
+        "Python",
+        "Django",
+        "Node.js",
+        "Redis",
+        "AWS"
+      ]
+    },
+    "landmark": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Omnichannel Retail E-commerce",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "AWS"
+      ]
+    },
+    "launchdarkly": {
+      "comp_tier": "tier1_40_plus",
+      "stacks": [
+        "Go",
+        "TypeScript",
+        "React",
+        "Distributed Systems"
+      ]
+    },
+    "lg soft": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "IoT",
+        "WebOS",
+        "AI",
+        "C++",
+        "Java",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "licious": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "D2C Supply Chain",
+        "E-commerce",
+        "Node.js",
+        "Python",
+        "Java",
+        "AWS"
+      ]
+    },
+    "livspace": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Home Interiors Commerce Unicorn",
+        "Node.js",
+        "Python",
+        "Java",
+        "AWS"
+      ]
+    },
+    "loco": {
+      "comp_tier": "unverified_small",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "Node.js",
+        "AWS"
+      ],
+      "style": "Startup Coding + HLD"
+    },
+    "maersk": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Global Logistics Tech GCC",
+        "Node.js",
+        "Python",
+        "Go",
+        "Java",
+        "Azure",
+        "GCP",
+        "Kubernetes"
+      ]
+    },
+    "manhattan associates": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Supply Chain Cloud SaaS",
+        "Microservices",
+        "Java",
+        "TypeScript",
+        "GCP",
+        "Kubernetes"
+      ]
+    },
+    "mastercard": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + Spring/API Design"
+    },
+    "mathworks": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "C++",
+        "JavaScript",
+        "TypeScript",
+        "Cloud Web Apps",
+        "Python"
+      ]
+    },
+    "mavenir": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Cloud-Native 5G",
+        "AI Platform",
+        "Python",
+        "C++",
+        "Kubernetes",
+        "Couchbase",
+        "Microservices"
+      ]
+    },
+    "mckesson": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Healthcare IT",
+        "Cloud",
+        "Automation",
+        "Python",
+        "Java"
+      ]
+    },
+    "medi assist": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "HealthTech",
+        "Health Benefits TPA Platform (Listed)",
+        "Node.js",
+        "Python",
+        "Java",
+        "Cloud"
+      ]
+    },
+    "mediatek": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Semiconductor",
+        "Embedded",
+        "AI",
+        "C++",
+        "Python"
+      ]
+    },
+    "medibuddy": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "Node.js",
+        "Python",
+        "Java",
+        "AWS",
+        "Redis"
+      ],
+      "style": "DSA + Backend Design"
+    },
+    "medtronic": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Python",
+        "Java",
+        "C++",
+        "AWS",
+        "Azure"
+      ],
+      "style": "DSA + MedTech Systems"
+    },
+    "meesho": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–56 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python"
+      ],
+      "style": "Machine Coding + DSA + HLD"
+    },
+    "merck kgaa": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Python",
+        "Java",
+        "AWS",
+        "Azure",
+        "TypeScript"
+      ],
+      "style": "Cloud Backend + Life Sciences"
+    },
+    "mesh pay": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Payments",
+        "Liquidity Orchestration FinTech",
+        "Backend",
+        "Infrastructure",
+        "Distributed Systems"
+      ]
+    },
+    "metricstream": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Enterprise GRC Cloud SaaS",
+        "Java",
+        "Python",
+        "Microservices",
+        "Kubernetes",
+        "AWS"
+      ]
+    },
+    "microsoft": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–65 LPA",
+      "stacks": [
+        "C#",
+        "TypeScript",
+        "Python",
+        "Java"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "mojro": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Logistics Planning SaaS",
+        "Python",
+        "Java",
+        "Optimization Algorithms"
+      ]
+    },
+    "moneyview": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Consumer Credit Unicorn",
+        "Java",
+        "Python",
+        "Node.js",
+        "AWS",
+        "Distributed Systems"
+      ]
+    },
+    "mongodb": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹38–62 LPA",
+      "stacks": [
+        "C++",
+        "Go",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + Systems/DB"
+    },
+    "moodys": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Risk Analytics & Financial Data GCC",
+        "Python",
+        "TypeScript",
+        "AWS",
+        "Microservices"
+      ]
+    },
+    "morgan stanley": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "C++"
+      ],
+      "style": "DSA + Design"
+    },
+    "motive": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Ruby",
+        "Go",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "Practical + HLD"
+    },
+    "msci": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Index",
+        "Portfolio Analytics FinTech GCC",
+        "Python",
+        "C#",
+        "Java",
+        "Azure",
+        "Distributed Systems"
+      ]
+    },
+    "mufg": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Japanese Banking GCC",
+        "Payments",
+        "Global Platforms",
+        "Java",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "n8n": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "TypeScript",
+        "Node.js",
+        "Vue.js"
+      ],
+      "style": "Practical TS/Node"
+    },
+    "nasdaq": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Capital Markets Trading Infrastructure",
+        "Distributed Systems",
+        "PostgreSQL",
+        "MySQL",
+        "Python",
+        "Java"
+      ]
+    },
+    "navan": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹28–50 LPA",
+      "stacks": [
+        "Java",
+        "Kotlin",
+        "TypeScript",
+        "Python",
+        "AWS"
+      ],
+      "style": "DSA + System Design + LLD"
+    },
+    "netscout": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Network Security",
+        "Observability",
+        "C++",
+        "Python",
+        "Cloud",
+        "Distributed Systems"
+      ]
+    },
+    "netskope": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–50 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "C++"
+      ],
+      "style": "DSA + Networking/Cloud"
+    },
+    "new relic": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–46 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "Node.js",
+        "Python"
+      ],
+      "style": "Practical + Design"
+    },
+    "nexla": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "FastAPI",
+        "SQL",
+        "Kafka",
+        "Redis"
+      ]
+    },
+    "nexteer automotive": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Automotive Embedded",
+        "ADAS",
+        "C",
+        "C++"
+      ]
+    },
+    "nike": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "DSA + System Design"
+    },
+    "nokia": {
+      "comp_tier": "mid_18_30",
+      "band": "₹18–32 LPA",
+      "stacks": [
+        "C++",
+        "Python",
+        "Go"
+      ],
+      "style": "Technical + Networking"
+    },
+    "noon": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Go",
+        "Node.js",
+        "Distributed Systems"
+      ]
+    },
+    "northern trust": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Asset Servicing BFSI GCC",
+        "Java",
+        "Python",
+        "Cloud",
+        "Microservices"
+      ]
+    },
+    "novartis": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Python",
+        "AWS",
+        "TypeScript",
+        "React"
+      ],
+      "style": "Backend + Life Sciences"
+    },
+    "novo nordisk": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Python",
+        "Azure",
+        "AWS",
+        "React",
+        "APIs"
+      ],
+      "style": "Backend + Clinical/Pharma Domain"
+    },
+    "nutanix": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–55 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "C++"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "nvidia": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–70 LPA",
+      "stacks": [
+        "C++",
+        "Python",
+        "CUDA",
+        "Go"
+      ],
+      "style": "Systems + DSA + Domain"
+    },
+    "nxp": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Semiconductor",
+        "Embedded",
+        "Systems R&D",
+        "C++",
+        "Python",
+        "Linux"
+      ]
+    },
+    "oben electric": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "EV Motorcycle Startup",
+        "Connected IoT",
+        "Embedded",
+        "Cloud"
+      ]
+    },
+    "observe.ai": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–46 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "AWS",
+        "Kafka"
+      ],
+      "style": "DSA + LLD/HLD"
+    },
+    "okta": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "Java",
+        "React"
+      ],
+      "style": "DSA + Practical Full Stack + HLD"
+    },
+    "ola electric": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "EV Software",
+        "Cloud Telemetry",
+        "Krutrim Ecosystem",
+        "Go",
+        "Python",
+        "Java",
+        "Node.js"
+      ]
+    },
+    "onetrust": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–40 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript",
+        "Azure"
+      ],
+      "style": "DSA + LLD"
+    },
+    "oolka": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Personal Finance AI Startup",
+        "Python",
+        "Node.js",
+        "TypeScript",
+        "Cloud"
+      ]
+    },
+    "open financial": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "SMB Neobanking",
+        "Embedded Finance Unicorn (Zwitch",
+        "OpenPe)",
+        "Node.js",
+        "Python",
+        "Go",
+        "AWS"
+      ]
+    },
+    "openai": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹55–95 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "Rust"
+      ],
+      "style": "Practical Systems + Design"
+    },
+    "opentext": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Enterprise Information Management Cloud",
+        "Java",
+        "Python",
+        "Go",
+        "Kubernetes",
+        "AWS"
+      ]
+    },
+    "optum": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "TypeScript",
+        "React",
+        "AWS",
+        "Kubernetes"
+      ],
+      "style": "DSA + Full-Stack/Backend + HLD"
+    },
+    "optym": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Logistics",
+        "Trucking Optimization SaaS",
+        "Cloud",
+        "Python",
+        "TypeScript",
+        ".NET",
+        "AWS"
+      ]
+    },
+    "oracle": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–50 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Go",
+        "C++"
+      ],
+      "style": "DSA + HLD"
+    },
+    "orange health": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "Node.js",
+        "PostgreSQL",
+        "Redis"
+      ],
+      "style": "Machine Coding + DSA + HLD"
+    },
+    "pagerduty": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Elixir",
+        "Go",
+        "Python",
+        "TypeScript"
+      ]
+    },
+    "payoneer": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "C#",
+        "Java",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + Design"
+    },
+    "paypal": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "paytm": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "payu": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Payments Gateway & Credit Scale",
+        "Java",
+        "Python",
+        "Node.js",
+        "Go",
+        "Kafka",
+        "AWS"
+      ]
+    },
+    "pepsico": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js",
+        "Azure"
+      ]
+    },
+    "perfios": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "FinTech Credit",
+        "Data Analytics SaaS",
+        "Python",
+        "Java",
+        "Node.js",
+        "AWS",
+        "Microservices"
+      ]
+    },
+    "philips": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–34 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "C#"
+      ],
+      "style": "Technical + Design"
+    },
+    "phonepe": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–60 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python"
+      ],
+      "style": "Machine Coding + DSA + HLD"
+    },
+    "pine labs": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Merchant Commerce & Payments Unicorn",
+        "Node.js",
+        "Python",
+        "Java",
+        "Go",
+        "AWS"
+      ]
+    },
+    "ping identity": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–45 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Node.js",
+        "AWS"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "plotpix": {
+      "comp_tier": "unverified_small",
+      "band": "₹14–25 LPA",
+      "stacks": [
+        "Node.js",
+        "MongoDB",
+        "React"
+      ],
+      "style": "Practical Full Stack"
+    },
+    "plum": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–42 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Go",
+        "PostgreSQL"
+      ],
+      "style": "Practical Backend + HLD"
+    },
+    "point72": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–70 LPA",
+      "stacks": [
+        "Python",
+        "C++",
+        "Java",
+        "AWS",
+        "Distributed Systems"
+      ],
+      "style": "DSA + Systems + Quant Domain"
+    },
+    "poppulo": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–40 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "React",
+        "Java"
+      ],
+      "style": "Practical Full Stack + Design"
+    },
+    "powerschool": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "EdTech SaaS",
+        "Cloud",
+        "Node.js",
+        "Python",
+        ".NET",
+        "AWS"
+      ]
+    },
+    "practo": {
+      "comp_tier": "mid_18_30",
+      "band": "₹20–35 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "MySQL",
+        "Redis",
+        "AWS"
+      ],
+      "style": "DSA + Backend Design"
+    },
+    "project44": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js",
+        "Kafka",
+        "AWS"
+      ],
+      "style": "DSA + Backend Design"
+    },
+    "pure storage": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–55 LPA",
+      "stacks": [
+        "C++",
+        "Go",
+        "Python"
+      ],
+      "style": "DSA + Systems"
+    },
+    "qnap": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "NAS Storage & Networking Software",
+        "Linux",
+        "C++",
+        "Python"
+      ]
+    },
+    "qualcomm": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "C++",
+        "C",
+        "Python"
+      ],
+      "style": "Systems + OS + DSA"
+    },
+    "quotient": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Retail Media",
+        "AdTech",
+        "Python",
+        "Java",
+        "Distributed Data",
+        "AWS"
+      ]
+    },
+    "qyrus": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "AI Test Automation SaaS",
+        "Java",
+        "Python",
+        "Node.js",
+        "Cloud"
+      ]
+    },
+    "radisys": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "5G",
+        "Telecom Cloud",
+        "C++",
+        "Python",
+        "Kubernetes"
+      ]
+    },
+    "rambus": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Semiconductor",
+        "Security IP R&D",
+        "C++",
+        "Verilog",
+        "Python"
+      ]
+    },
+    "rapido": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "High-Concurrency Mobility",
+        "Dispatch",
+        "Node.js",
+        "Go",
+        "Python",
+        "Kafka",
+        "Redis",
+        "Kubernetes"
+      ]
+    },
+    "razorpay": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–55 LPA",
+      "stacks": [
+        "Go",
+        "PHP",
+        "Node.js",
+        "Python"
+      ],
+      "style": "Machine Coding + DSA + HLD"
+    },
+    "reltio": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Enterprise Data",
+        "MDM Cloud Platform (SAP company)",
+        "Distributed Indexes",
+        "NoSQL",
+        "CI",
+        "CD",
+        "APIs"
+      ]
+    },
+    "remitly": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Global Remittance FinTech",
+        "Distributed Systems",
+        "Java",
+        "Python",
+        "TypeScript",
+        "AWS"
+      ]
+    },
+    "reverie": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Indic Language AI",
+        "NLP APIs (Jio subsidiary)",
+        "Python",
+        "Node.js",
+        "Cloud"
+      ]
+    },
+    "rippling": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–80 LPA",
+      "stacks": [
+        "Python",
+        "Django",
+        "TypeScript",
+        "React"
+      ],
+      "style": "DSA + Practical Backend + HLD"
+    },
+    "roche": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Python",
+        "FastAPI",
+        "Node.js",
+        "TypeScript",
+        "AWS"
+      ],
+      "style": "Full-Stack/Backend + GenAI + Diagnostics"
+    },
+    "rolls-royce": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Aerospace",
+        "Power Digital GCC",
+        "Python",
+        "Cloud",
+        "Data",
+        "Cybersecurity"
+      ]
+    },
+    "rox data": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Agentic AI Revenue Platform",
+        "Backend Platform",
+        "Distributed Infrastructure"
+      ]
+    },
+    "rubrik": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–75 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "C++",
+        "Python"
+      ],
+      "style": "DSA + Systems/HLD"
+    },
+    "rupeek": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "FinTech Gold-Lending Platform",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Microservices",
+        "AWS"
+      ]
+    },
+    "s&p": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Financial Data & AI Platforms",
+        "Python",
+        "AWS",
+        "Terraform",
+        "Distributed Systems"
+      ]
+    },
+    "sabre": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Python",
+        "GCP",
+        "Microservices"
+      ]
+    },
+    "salesforce": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹36–60 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "samsara": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–55 LPA",
+      "stacks": [
+        "Go",
+        "TypeScript",
+        "React",
+        "Python"
+      ],
+      "style": "Practical Coding + HLD"
+    },
+    "sandvine": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Network Intelligence",
+        "C++",
+        "Python",
+        "Cloud Analytics",
+        "Kubernetes"
+      ]
+    },
+    "sanofi": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "AWS",
+        "React"
+      ],
+      "style": "Cloud Backend + Pharma Domain"
+    },
+    "sap": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–44 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "DSA + System Design"
+    },
+    "sapiens": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "InsurTech SaaS",
+        "Java",
+        "Cloud",
+        "Microservices"
+      ]
+    },
+    "sarvam ai": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–48 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "Go"
+      ],
+      "style": "Practical Systems + AI Infra"
+    },
+    "scaler": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "EdTech Product",
+        "Ruby",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "AWS"
+      ]
+    },
+    "schneider electric": {
+      "comp_tier": "mid_18_30",
+      "band": "₹18–32 LPA",
+      "stacks": [
+        "Java",
+        "C#",
+        "Python",
+        "Node.js"
+      ],
+      "style": "Technical + Domain"
+    },
+    "scopely": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "React",
+        "Go"
+      ],
+      "style": "Practical Full Stack + HLD"
+    },
+    "sears holdings": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Retail Tech",
+        "Java",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "seconize": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Cybersecurity Risk SaaS",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "sellergeni": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "E-commerce Ad",
+        "Marketplace SaaS",
+        "Python",
+        "Node.js"
+      ]
+    },
+    "servicenow": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹35–55 LPA",
+      "stacks": [
+        "Java",
+        "JavaScript",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "setu": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "API Banking",
+        "Account Aggregator",
+        "ONDC",
+        "Go",
+        "Node.js",
+        "Python",
+        "PostgreSQL"
+      ]
+    },
+    "sharp": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Embedded",
+        "Firmware",
+        "Cloud Print",
+        "IoT",
+        "C++",
+        "Python"
+      ]
+    },
+    "shield": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Backend",
+        "Distributed Systems"
+      ]
+    },
+    "siemens healthineers": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–44 LPA",
+      "stacks": [
+        "C++",
+        "C#",
+        "Python",
+        "TypeScript",
+        "Azure"
+      ],
+      "style": "DSA + LLD + MedTech Imaging"
+    },
+    "sigfyn": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "WealthTech SaaS",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "simpl": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Checkout FinTech",
+        "Ruby",
+        "Go",
+        "Node.js",
+        "Python",
+        "Distributed Payments"
+      ]
+    },
+    "sirion": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "sita": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Aviation",
+        "Airport IT Platforms",
+        "Distributed Systems",
+        "Cloud",
+        "Java",
+        "Python"
+      ]
+    },
+    "sixt": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Go",
+        "Java",
+        "Node.js",
+        "TypeScript",
+        "Kubernetes",
+        "AWS"
+      ]
+    },
+    "smallest.ai": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "Kafka",
+        "Redis"
+      ]
+    },
+    "smartsheet": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Java",
+        "TypeScript",
+        "Node.js"
+      ],
+      "style": "DSA + LLD"
+    },
+    "snabbit": {
+      "comp_tier": "unverified_small",
+      "band": "₹18–30 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "React Native"
+      ],
+      "style": "Startup Full Stack"
+    },
+    "snapwiz": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "EdTech Assessment SaaS (Edulastic",
+        "GoGuardian)",
+        "Node.js",
+        "Java",
+        "AWS"
+      ]
+    },
+    "snowflake": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹45–80 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Go",
+        "C++",
+        "SQL"
+      ],
+      "style": "DSA + Distributed Systems + HLD"
+    },
+    "software ag": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Enterprise Integration",
+        "Java",
+        "Cloud APIs"
+      ]
+    },
+    "solarwinds": {
+      "comp_tier": "mid_18_30",
+      "band": "₹22–36 LPA",
+      "stacks": [
+        "Go",
+        "C#",
+        "TypeScript",
+        "Python"
+      ],
+      "style": "Technical + Design"
+    },
+    "solventum": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js",
+        "AWS",
+        "Azure"
+      ],
+      "style": "DSA + Backend + Healthcare Compliance"
+    },
+    "sonicwall": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Cloud Security",
+        "Networking",
+        "GenAI",
+        "C",
+        "C++"
+      ]
+    },
+    "sophos": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Cybersecurity Cloud",
+        "Python",
+        "Node.js",
+        "AWS",
+        "Distributed Systems"
+      ]
+    },
+    "span": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Clean-Energy",
+        "Distributed Grid IoT & Cloud Platform",
+        "Python",
+        "TypeScript",
+        "Cloud Backend"
+      ]
+    },
+    "spotdraft": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Python",
+        "Django",
+        "TypeScript",
+        "React",
+        "PostgreSQL"
+      ],
+      "style": "DSA + Practical Backend + HLD"
+    },
+    "sprinklr": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹30–52 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "Python",
+        "Redis",
+        "MongoDB"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "stable money": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Fixed-Income WealthTech",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "AWS"
+      ]
+    },
+    "stackbox": {
+      "comp_tier": "unverified_small",
+      "band": "₹16–28 LPA",
+      "stacks": [
+        "Node.js",
+        "PostgreSQL",
+        "AWS"
+      ],
+      "style": "Startup Backend"
+    },
+    "starburst": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–52 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript"
+      ],
+      "style": "DSA + Distributed Systems"
+    },
+    "stripe": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹55–90 LPA",
+      "stacks": [
+        "Ruby",
+        "Java",
+        "Go",
+        "TypeScript"
+      ],
+      "style": "Practical Coding + Debug + HLD"
+    },
+    "stryker": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–40 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Azure",
+        "React"
+      ],
+      "style": "DSA + MedTech Software"
+    },
+    "supabase": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "TypeScript",
+        "PostgreSQL",
+        "Go",
+        "Distributed Systems"
+      ]
+    },
+    "super.com": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Go",
+        "TypeScript",
+        "Backend"
+      ]
+    },
+    "swiggy": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–55 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "Node.js"
+      ],
+      "style": "Machine Coding + HLD + DSA"
+    },
+    "swiss re": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Reinsurance",
+        "FinTech Risk Tech",
+        "Python",
+        "Azure",
+        "Microservices",
+        "Data Engineering"
+      ]
+    },
+    "synapsewave": {
+      "comp_tier": "unverified_small",
+      "band": "₹16–26 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "AWS"
+      ],
+      "style": "Startup Backend"
+    },
+    "synchrony": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Consumer Financial Services GCC",
+        "Java",
+        "Python",
+        "Node.js",
+        "AWS",
+        "Kubernetes"
+      ]
+    },
+    "syngene": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Biopharma R&D",
+        "Computational Science IT",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "takeda": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹24–42 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "AWS",
+        "Data Platforms"
+      ],
+      "style": "Backend + System Design + Pharma Domain"
+    },
+    "talisma": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "CRM",
+        "Customer Engagement Product",
+        ".NET",
+        "Cloud",
+        "APIs"
+      ]
+    },
+    "tally": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "SMB Accounting",
+        "Cloud SaaS Leader",
+        "C++",
+        "Node.js",
+        "TypeScript",
+        "Cloud APIs",
+        "AWS"
+      ]
+    },
+    "target": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Kotlin",
+        "Node.js"
+      ],
+      "style": "DSA + System Design"
+    },
+    "tata 1mg": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–42 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "Node.js",
+        "Redis",
+        "AWS"
+      ],
+      "style": "DSA + Machine Coding + HLD"
+    },
+    "tecnotree": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Telecom OSS",
+        "BSS Product",
+        "Node.js",
+        "Java",
+        "Kubernetes"
+      ]
+    },
+    "tekion": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "Python",
+        "AWS",
+        "MongoDB"
+      ],
+      "style": "DSA + System Design + LLD"
+    },
+    "telstra": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Telecom GCC",
+        "Cloud Platforms",
+        "Node.js",
+        "Python",
+        "AWS",
+        "Kubernetes"
+      ]
+    },
+    "temporal": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹38–65 LPA",
+      "stacks": [
+        "Go",
+        "TypeScript",
+        "Python",
+        "Java"
+      ],
+      "style": "Practical Distributed Systems"
+    },
+    "teva": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Pharma",
+        "Healthcare GCC",
+        "Cloud",
+        "Data",
+        "Python",
+        "Digital Platforms"
+      ]
+    },
+    "the standard": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Insurance",
+        "Financial GCC",
+        "Cloud",
+        "Enterprise Engineering"
+      ]
+    },
+    "thermo fisher": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹25–44 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Java",
+        "AWS",
+        "Kubernetes"
+      ],
+      "style": "DSA + Cloud Microservices + Biotech"
+    },
+    "timken": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Industrial Engineering & Digital GCC",
+        "Cloud",
+        "Enterprise IT"
+      ]
+    },
+    "titan": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Omnichannel Retail",
+        "Wearables Tech (Tata Group)",
+        "Node.js",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "together ai": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹40–70 LPA",
+      "stacks": [
+        "Python",
+        "Go",
+        "TypeScript",
+        "Kubernetes",
+        "CUDA"
+      ],
+      "style": "DSA + Systems + Practical Coding"
+    },
+    "toshiba": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Storage",
+        "IoT",
+        "Cloud GCC",
+        "C++",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "trane": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Climate",
+        "IoT Digital GCC (Thermo King parent)",
+        "Cloud",
+        "Python",
+        "Azure",
+        "Embedded"
+      ]
+    },
+    "trendlyne": {
+      "comp_tier": "unverified_small",
+      "band": "₹16–28 LPA",
+      "stacks": [
+        "Python",
+        "Django",
+        "PostgreSQL",
+        "Redis"
+      ],
+      "style": "Practical Python Backend"
+    },
+    "truecaller": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–50 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Python",
+        "Node.js"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "twilio": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹32–54 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js",
+        "Go"
+      ],
+      "style": "Practical + System Design"
+    },
+    "uber": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹48–80 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + Machine Coding + HLD"
+    },
+    "udaan": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "B2B E-Commerce Scale",
+        "Java",
+        "Python",
+        "Node.js",
+        "Distributed Systems",
+        "Azure"
+      ]
+    },
+    "ultrahuman": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "HealthTech Wearables + Cloud Backend",
+        "Python",
+        "Go",
+        "Node.js",
+        "AWS"
+      ]
+    },
+    "unacademy": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "EdTech Consumer Scale",
+        "Python",
+        "Django",
+        "Go",
+        "Node.js",
+        "Kubernetes"
+      ]
+    },
+    "under armour": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Retail",
+        "Connected Fitness Tech GCC",
+        "Cloud",
+        "Python",
+        "Node.js",
+        "E-commerce"
+      ]
+    },
+    "unilever": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "CPG Tech",
+        "UniOps GCC",
+        "Cloud",
+        "Python",
+        "Data Platforms",
+        "Azure"
+      ]
+    },
+    "veeva": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "JavaScript",
+        "AWS",
+        "PostgreSQL"
+      ],
+      "style": "DSA + Backend + System Design"
+    },
+    "velocity": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "SMB FinTech",
+        "Cashflow",
+        "Node.js",
+        "TypeScript",
+        "Python",
+        "AWS"
+      ]
+    },
+    "verifone": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Global Payments Infrastructure",
+        "Kafka",
+        "Redis",
+        "Kubernetes",
+        "Distributed Systems",
+        "AWS"
+      ]
+    },
+    "viatris": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Pharma",
+        "Healthcare IT",
+        "Cloud",
+        "Data"
+      ]
+    },
+    "victorias secret": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Retail E-Commerce GCC (formerly L Brands)",
+        "Cloud",
+        "Microservices",
+        "Node.js",
+        "Python"
+      ]
+    },
+    "visa": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "Node.js"
+      ],
+      "style": "DSA + LLD + Domain"
+    },
+    "vodafone": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Telecom Cloud",
+        "Platform Engineering",
+        "Node.js",
+        "Python",
+        "Java",
+        "AWS"
+      ]
+    },
+    "volvo group": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Python",
+        "Azure",
+        "Cloud"
+      ]
+    },
+    "vonage": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹26–44 LPA",
+      "stacks": [
+        "Node.js",
+        "Python",
+        "Java",
+        "AWS",
+        "Kubernetes"
+      ],
+      "style": "Backend Coding + System Design"
+    },
+    "walmart": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–50 LPA",
+      "stacks": [
+        "Java",
+        "Node.js",
+        "Python"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "warner music": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Media",
+        "Streaming Rights Tech GCC",
+        "Cloud",
+        "Data",
+        "Python",
+        "TypeScript"
+      ]
+    },
+    "waters corporation": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "C#",
+        ".NET",
+        "Python",
+        "Cloud",
+        "AWS"
+      ]
+    },
+    "wayfair": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–50 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "PHP",
+        "TypeScript"
+      ],
+      "style": "DSA + LLD + HLD"
+    },
+    "xactly": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Enterprise Revenue SaaS",
+        "Java",
+        "Python",
+        "Cloud",
+        "Microservices"
+      ]
+    },
+    "xiaomi": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Android",
+        "IoT",
+        "Java",
+        "Python",
+        "Backend Services"
+      ]
+    },
+    "xperi": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Media",
+        "Audio",
+        "Connected Car Platform",
+        "C++",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "xylem": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Water Tech",
+        "IoT GCC",
+        "Cloud Infrastructure",
+        "Python",
+        "SAP",
+        "Networking"
+      ]
+    },
+    "yahoo": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "High-Scale Distributed Systems",
+        "Node.js",
+        "Java",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "yipitdata": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "Go",
+        "AWS",
+        "Kubernetes"
+      ]
+    },
+    "yokogawa": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "Industrial Automation Software",
+        "C#",
+        "Python",
+        "Cloud"
+      ]
+    },
+    "yulu": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "EV Micro-Mobility IoT",
+        "Node.js",
+        "Python",
+        "Go",
+        "AWS"
+      ]
+    },
+    "zapier": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–52 LPA",
+      "stacks": [
+        "Python",
+        "TypeScript",
+        "Node.js"
+      ],
+      "style": "Async Practical + Design"
+    },
+    "zebra technologies": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹24–42 LPA",
+      "stacks": [
+        "Node.js",
+        "TypeScript",
+        "DynamoDB",
+        "Python",
+        "AWS"
+      ],
+      "style": "DSA + Cloud Backend + HLD"
+    },
+    "zepto": {
+      "comp_tier": "tier1_35_plus",
+      "band": "₹30–55 LPA",
+      "stacks": [
+        "Go",
+        "Java",
+        "Node.js",
+        "Python",
+        "Redis",
+        "DynamoDB"
+      ],
+      "style": "DSA + Machine Coding + HLD"
+    },
+    "zerodha": {
+      "comp_tier": "tier1_35_plus",
+      "stacks": [
+        "Brokerage",
+        "Exchange Tech",
+        "Go",
+        "Python",
+        "PostgreSQL",
+        "Redis",
+        "Linux"
+      ]
+    },
+    "zeta": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹30–52 LPA",
+      "stacks": [
+        "Java",
+        "Go",
+        "Node.js"
+      ],
+      "style": "Machine Coding + HLD"
+    },
+    "zeta global": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "Python",
+        "Node.js",
+        "AWS",
+        "Redis",
+        "Kafka"
+      ],
+      "style": "DSA + Backend + System Design"
+    },
+    "zixflow": {
+      "comp_tier": "mid_18_30",
+      "stacks": [
+        "AI CRM & Workflow SaaS",
+        "Node.js",
+        "TypeScript"
+      ]
+    },
+    "zoho": {
+      "comp_tier": "strong_tier2_25_42",
+      "stacks": [
+        "Java",
+        "Python",
+        "JavaScript",
+        "Distributed Systems"
+      ]
+    },
+    "zscaler": {
+      "comp_tier": "strong_tier2_25_42",
+      "band": "₹28–48 LPA",
+      "stacks": [
+        "C++",
+        "Go",
+        "Python",
+        "Java"
+      ],
+      "style": "DSA + Systems"
+    },
+    "zuora": {
+      "comp_tier": "tier2_25_45",
+      "band": "₹26–45 LPA",
+      "stacks": [
+        "Java",
+        "Python",
+        "TypeScript",
+        "AWS",
+        "MySQL"
+      ],
+      "style": "DSA + LLD + System Design"
+    }
+  }
+}
