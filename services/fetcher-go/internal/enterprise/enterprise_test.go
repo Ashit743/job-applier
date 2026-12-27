@@ -29,7 +29,7 @@ func TestEnterpriseAdapters(t *testing.T) {
 		w.Write([]byte(`[{"id":99,"title":"Backend Engineer","applyUrl":"https://atlassian.icims.com/jobs/99","locations":["Bengaluru, India"],"overview":"<p>Build APIs</p>"}]`))
 	})
 	mux.HandleFunc("/api/pcsx/search", func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{"data":{"count":1,"positions":[{"id":123,"name":"SWE II","positionUrl":"/careers/job/123","standardizedLocations":["Bengaluru, India"]}]}}`))
+		w.Write([]byte(`{"data":{"count":1,"positions":[{"id":123,"atsJobId":456,"displayJobId":789,"name":"SWE II","positionUrl":"/careers/job/123","standardizedLocations":["Bengaluru, India"]}]}}`))
 	})
 	mux.HandleFunc("/api/pcsx/position_details", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"data":{"jobDescription":"<p>` + "Full Eightfold backend JD covering distributed Go systems, APIs, observability, and scale. " + `</p>"}}`))

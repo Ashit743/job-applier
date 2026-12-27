@@ -117,6 +117,14 @@ func setHTTPError(res *contracts.FetchBatchResult, host string, resp *http.Respo
 	res.Error = fmt.Sprintf("%s returned HTTP %d", host, code)
 }
 
+func rawIDString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	return strings.Trim(s, `"`)
+}
+
 func looksBengaluru(s string) bool {
 	low := strings.ToLower(s)
 	return strings.Contains(low, "bengaluru") || strings.Contains(low, "bangalore") || strings.Contains(low, "blr")
@@ -410,8 +418,8 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 	}
 	type efPos struct {
 		ID                 json.RawMessage `json:"id"`
-		ATSJobID           string          `json:"atsJobId"`
-		DisplayJobID       string          `json:"displayJobId"`
+		ATSJobID           json.RawMessage `json:"atsJobId"`
+		DisplayJobID       json.RawMessage `json:"displayJobId"`
 		Name               string          `json:"name"`
 		Department         string          `json:"department"`
 		PositionURL        string          `json:"positionUrl"`
@@ -550,9 +558,9 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 				detailsFetched++
 			}
 		}
-		extID := p.ATSJobID
+		extID := rawIDString(p.ATSJobID)
 		if extID == "" {
-			extID = p.DisplayJobID
+			extID = rawIDString(p.DisplayJobID)
 		}
 		if extID == "" {
 			extID = pid

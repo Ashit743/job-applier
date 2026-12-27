@@ -241,8 +241,8 @@ class TaskManager:
                 ks["errors"] += 1
             logs = self._state["logs"]
             logs.insert(0, entry)
-            if len(logs) > 200:
-                del logs[200:]
+            if len(logs) > 1000:
+                del logs[1000:]
 
     def record_external_step(self, entry: dict[str, Any], *, increment_done: bool = False) -> None:
         """Append a step entry from an external consumer (e.g. Kafka fetch.events / jobs.raw) if a task is running."""
@@ -253,8 +253,8 @@ class TaskManager:
                 self._state["done"] += 1
             logs = self._state["logs"]
             logs.insert(0, entry)
-            if len(logs) > 200:
-                del logs[200:]
+            if len(logs) > 1000:
+                del logs[1000:]
 
     def _record_step(self, task_id: str, entry: dict[str, Any], *, increment_done: bool = True) -> None:
         with self._lock:
@@ -264,8 +264,8 @@ class TaskManager:
                 self._state["done"] += 1
             logs = self._state["logs"]
             logs.insert(0, entry)
-            if len(logs) > 200:
-                del logs[200:]
+            if len(logs) > 1000:
+                del logs[1000:]
 
 
 task_manager = TaskManager()

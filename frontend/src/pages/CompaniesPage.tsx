@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import {
   Activity,
   Check,
@@ -195,15 +195,9 @@ export function CompaniesPage({
   const [queries, setQueries] = useState<SavedQueryItem[]>([]);
   const [syncRuns, setSyncRuns] = useState<SyncRunItem[]>([]);
   const [showSyncLog, setShowSyncLog] = useState(false);
-  const prevOdRunningRef = useRef(odRunning);
+  const [syncLogFilter, setSyncLogFilter] = useState<'all' | 'errors' | 'changes' | 'stages' | 'kafka'>('all');
+  const [syncLogSearch, setSyncLogSearch] = useState('');
   const runningQueryId = sync.runningKind === 'run_queries' ? 'all' : null;
-
-  useEffect(() => {
-    if (prevOdRunningRef.current && !odRunning) {
-      setShowSyncLog(false);
-    }
-    prevOdRunningRef.current = odRunning;
-  }, [odRunning]);
 
   // New query form
   const [qProvider, setQProvider] = useState<'serpapi_gjobs' | 'serpapi_workday' | 'jsearch'>('serpapi_workday');
@@ -569,8 +563,24 @@ export function CompaniesPage({
           const liveAi = nonKafkaLogs.filter((l) => l.stage === 'ai_verify' && l.status === 'ok').length;
           const kafkaBoards = ks?.boards ?? 0;
           const deletedCount = odPruneSummary?.deleted_total ?? odSummary?.deleted_total ?? 0;
+          const displayPhase =
+            !odRunning && odTask.status === 'completed' && liveErrCount > 0
+              ? `Completed with ${liveErrCount} warning/error(s)`
+              : odPhase;
           const barColor = odTask.status === 'failed' ? 'var(--danger)' : (liveErrCount > 0 && !odRunning ? 'var(--warning)' : (!odRunning ? 'var(--success)' : 'var(--primary)'));
-          const shownLogs = odErrorsOnly ? odStepLogs.filter((l) => l.status !== 'ok') : odStepLogs;
+          const qLower = syncLogSearch.trim().toLowerCase();
+          const effFilter = odErrorsOnly ? 'errors' : syncLogFilter;
+          const shownLogs = odStepLogs.filter((l) => {
+            if (effFilter === 'errors' && l.status === 'ok') return false;
+            if (effFilter === 'changes' && l.added === 0 && l.merged === 0 && l.expired === 0) return false;
+            if (effFilter === 'stages' && l.stage === 'kafka_ingest') return false;
+            if (effFilter === 'kafka' && l.stage !== 'kafka_ingest') return false;
+            if (qLower) {
+              const hay = `${l.label} ${l.stage} ${l.status} ${l.error || ''} ${l.note || ''}`.toLowerCase();
+              if (!hay.includes(qLower)) return false;
+            }
+            return true;
+          });
           const statusPrefix = odRunning
             ? (odTask.title ? `Running ${odTask.title}` : 'Syncing')
             : odTask.status === 'failed'
@@ -640,7 +650,7 @@ export function CompaniesPage({
                 <div style={{ marginTop: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                     <span>
-                      <strong>{odTask.title ? `${odTask.title} · ` : ''}{odPhase}</strong>
+                      <strong>{odTask.title ? `${odTask.title} · ` : ''}{displayPhase}</strong>
                       {odCurrentLabel && (
                         <span className="muted" style={{ marginLeft: 8 }}>
                           · Calling: <code>{odCurrentLabel}</code>
@@ -655,7 +665,7 @@ export function CompaniesPage({
                     <div style={{ width: `${pct}%`, height: '100%', background: barColor, borderRadius: 999, transition: 'width 0.25s ease' }} />
                   </div>
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, marginTop: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', minWidth: 0 }}>
                       <span>Fetched: <strong>{liveFetched}</strong></span>
                       <span style={{ color: 'var(--success)' }} title="New: First time this role was discovered and added to your database.">
                         +New: <strong>{liveAdded}</strong>
@@ -674,15 +684,45 @@ export function CompaniesPage({
                         Errors/Cooldown: <strong>{liveErrCount}</strong>
                       </span>
                     </div>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', color: 'var(--text-muted)' }}>
-                      <input type="checkbox" checked={odErrorsOnly} onChange={(e) => setOdErrorsOnly(e.target.checked)} />
-                      Show errors/warnings only
-                    </label>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8, alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {([
+                        ['all', `All (${odStepLogs.length})`],
+                        ['errors', `Errors/Warnings (${odStepLogs.filter((x) => x.status !== 'ok').length})`],
+                        ['changes', `+New/Merged (${odStepLogs.filter((x) => x.added > 0 || x.merged > 0 || x.expired > 0).length})`],
+                        ['stages', 'Pipeline Stages'],
+                        ['kafka', `Kafka (${odStepLogs.filter((x) => x.stage === 'kafka_ingest').length})`],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`btn btn-sm ${effFilter === key ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={() => {
+                            setOdErrorsOnly(key === 'errors');
+                            setSyncLogFilter(key);
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input
+                        type="search"
+                        value={syncLogSearch}
+                        onChange={(e) => setSyncLogSearch(e.target.value)}
+                        placeholder="Filter company, portal, error..."
+                        style={{ padding: '3px 8px', fontSize: 11.5, minWidth: 190, borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)' }}
+                      />
+                      <span className="muted tabular">Showing {shownLogs.length}/{odStepLogs.length}</span>
+                    </div>
                   </div>
                   <div
                     style={{
                       marginTop: 8,
-                      maxHeight: 210,
+                      maxHeight: 380,
                       overflowY: 'auto',
                       border: '1px solid var(--border)',
                       borderRadius: 8,
@@ -693,22 +733,22 @@ export function CompaniesPage({
                   >
                     {shownLogs.length === 0 ? (
                       <div className="muted" style={{ padding: '4px 0' }}>
-                        {odRunning ? 'Waiting for first API call response...' : 'No errors or warnings in this run.'}
+                        {odRunning ? 'Waiting for matching log entries...' : 'No log entries match this filter.'}
                       </div>
                     ) : (
                       shownLogs.map((l, i) => (
                         <div
-                          key={`${l.stage}-${l.index}-${i}`}
+                          key={`${l.stage}-${l.label}-${l.index}-${i}`}
                           style={{
                             display: 'flex',
                             justifyContent: 'space-between',
                             gap: 8,
-                            padding: '3px 0',
+                            padding: '4px 0',
                             borderBottom: i === shownLogs.length - 1 ? 'none' : '1px solid var(--border)',
                             alignItems: 'baseline',
                           }}
                         >
-                          <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>
                             <span
                               className="badge"
                               style={{
@@ -721,6 +761,7 @@ export function CompaniesPage({
                             >
                               {l.status.toUpperCase()}
                             </span>
+                            <span className="muted" style={{ fontSize: 10.5, marginRight: 6 }}>[{l.stage}]</span>
                             <strong>{l.label}</strong>
                             {l.error && (
                               <span style={{ color: 'var(--danger)', marginLeft: 6 }}>— {l.error}</span>
@@ -728,14 +769,18 @@ export function CompaniesPage({
                             {!l.error && l.note && (
                               <span className="muted" style={{ marginLeft: 6 }}>— {l.note}</span>
                             )}
-                            {!l.error && !l.note && l.stage.startsWith('fetch_') && (
+                            {!l.error && (l.stage.startsWith('fetch_') || l.stage === 'kafka_ingest') && (
                               <span className="muted" style={{ marginLeft: 6 }}>
-                                fetched {l.fetched} · +{l.added} new · {l.merged} merged · {l.filtered_out} filtered
+                                {l.note ? '· ' : ''}fetched {l.fetched} ·{' '}
+                                <span style={{ color: l.added > 0 ? 'var(--success)' : undefined, fontWeight: l.added > 0 ? 600 : undefined }}>
+                                  +{l.added} new
+                                </span>{' '}
+                                · {l.merged} merged · {l.filtered_out} filtered
                                 {l.expired > 0 ? ` · ${l.expired} closed` : ''}
                               </span>
                             )}
                           </div>
-                          <span className="muted" style={{ flexShrink: 0 }}>{l.duration_ms}ms</span>
+                          <span className="muted tabular" style={{ flexShrink: 0 }}>{l.duration_ms}ms</span>
                         </div>
                       ))
                     )}
@@ -754,15 +799,24 @@ export function CompaniesPage({
 
                   {odSummary && (
                     <div className="muted" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-                      Summary: <strong>{odSummary.ats_boards_synced}</strong> ATS + <strong>{odSummary.enterprise_portals_synced || 0}</strong> Tier-1 GCC portals + <strong>{odSummary.queries_run}</strong> queries ·
-                      fetched <strong>{odSummary.fetched}</strong> ·{' '}
-                      <strong style={{ color: 'var(--success)' }} title="First time discovered and added to your database.">+{odSummary.added} new</strong> ·{' '}
+                      Summary: {kafkaBoards > 0 ? (
+                        <><strong>{kafkaBoards}</strong> Kafka board(s)/portal(s) + </>
+                      ) : (
+                        <><strong>{odSummary.ats_boards_synced}</strong> ATS + <strong>{odSummary.enterprise_portals_synced || 0}</strong> Tier-1 GCC portals + </>
+                      )}
+                      <strong>{odSummary.queries_run}</strong> queries ·
+                      fetched <strong>{kafkaBoards > 0 ? liveFetched : odSummary.fetched}</strong> ·{' '}
+                      <strong style={{ color: 'var(--success)' }} title="First time discovered and added to your database.">
+                        +{kafkaBoards > 0 ? liveAdded : odSummary.added} new
+                      </strong> ·{' '}
                       <span title="Matched an existing role (deduplicated) and refreshed its timestamp / attached any better JD or direct ATS link without creating a duplicate.">
-                        <strong>{odSummary.merged}</strong> merged
-                      </span>{' '}· {odSummary.filtered_out} filtered ·{' '}
+                        <strong>{kafkaBoards > 0 ? liveMerged : odSummary.merged}</strong> merged
+                      </span>{' '}· {kafkaBoards > 0 ? liveFiltered : odSummary.filtered_out} filtered ·{' '}
                       <strong style={{ color: 'var(--danger)' }}>{odSummary.deleted_total} deleted</strong> ·{' '}
                       <strong>{odSummary.ai_verified || 0}</strong> AI-verified ({odSummary.ai_flagged_mismatch || 0} flagged mismatch) ·{' '}
-                      <strong>{odSummary.errors.length}</strong> error(s).
+                      <strong style={{ color: liveErrCount > 0 ? 'var(--danger)' : undefined }}>
+                        {kafkaBoards > 0 ? liveErrCount : odSummary.errors.length}
+                      </strong> error(s).
                       <div style={{ fontSize: 11.5, marginTop: 4 }}>
                         <strong>New</strong> = first time discovered and added · <strong>Merged</strong> = matched an existing role and refreshed/upgraded it without creating a duplicate.
                       </div>
