@@ -34,7 +34,8 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
   (cd "$FRONTEND_DIR" && npm install)
 fi
 
-FETCH_BACKEND="$(printf '%s' "${FETCH_BACKEND:-python}" | tr '[:upper:]' '[:lower:]')"
+MODE_ARG="${1:-}"
+FETCH_BACKEND="$(printf '%s' "${MODE_ARG:-${FETCH_BACKEND:-python}}" | tr '[:upper:]' '[:lower:]')"
 GO_FETCHER_URL="${GO_FETCHER_URL:-http://127.0.0.1:8090}"
 KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:19092}"
 KAFKA_GROUP_ID="${KAFKA_GROUP_ID:-fetcher-go-workers}"
@@ -56,29 +57,55 @@ esac
 
 if [ "$FETCH_BACKEND" = "go_http" ] || [ "$FETCH_BACKEND" = "go_kafka" ]; then
   if [ ! -x "$FETCHER_BIN" ]; then
-    echo "ERROR: FETCH_BACKEND=$FETCH_BACKEND requires Go binary at $FETCHER_BIN." >&2
-    echo "Build it via: cd services/fetcher-go && go build -o bin/fetcher ./cmd/fetcher" >&2
-    exit 1
+    if ! command -v go >/dev/null 2>&1; then
+      echo "ERROR: FETCH_BACKEND=$FETCH_BACKEND requires Go binary at $FETCHER_BIN, and 'go' was not found in PATH." >&2
+      exit 1
+    fi
+    echo "Building Go Fetcher binary at $FETCHER_BIN ..."
+    mkdir -p "$(dirname "$FETCHER_BIN")"
+    (cd "$FETCHER_DIR" && go build -o "$FETCHER_BIN" ./cmd/fetcher)
   fi
   if [ "$FETCH_BACKEND" = "go_kafka" ]; then
     FIRST_BROKER="${KAFKA_BROKERS%%,*}"
     FIRST_BROKER="$(printf '%s' "$FIRST_BROKER" | xargs)"
-    if ! "$VENV_PY" - "$FIRST_BROKER" <<'PY'
+    check_broker() {
+      "$VENV_PY" - "$FIRST_BROKER" <<'PY'
 import socket, sys
 broker = sys.argv[1]
 host, _, port_s = broker.rpartition(":")
 host = host or broker
 port = int(port_s) if port_s.isdigit() else 19092
 try:
-    with socket.create_connection((host, port), timeout=2):
+    with socket.create_connection((host, port), timeout=1.5):
         pass
 except OSError:
     sys.exit(1)
 PY
-    then
-      echo "ERROR: FETCH_BACKEND=go_kafka requires Redpanda/Kafka reachable at $FIRST_BROKER." >&2
-      echo "Start it via: docker compose --profile events up -d" >&2
-      exit 1
+    }
+    if ! check_broker; then
+      if ! command -v docker >/dev/null 2>&1; then
+        echo "ERROR: FETCH_BACKEND=go_kafka needs Redpanda at $FIRST_BROKER, and 'docker' was not found in PATH." >&2
+        exit 1
+      fi
+      if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+        echo "ERROR: Docker daemon is not running. Start Docker Desktop, then re-run ./start.sh go_kafka." >&2
+        exit 1
+      fi
+      echo "0a/4 Starting Redpanda + Console via Docker Compose ..."
+      (cd "$ROOT" && docker compose --profile events up -d)
+      KAFKA_OK=0
+      for _ in $(seq 1 30); do
+        if check_broker; then
+          KAFKA_OK=1
+          break
+        fi
+        sleep 1
+      done
+      if [ "$KAFKA_OK" -ne 1 ]; then
+        echo "ERROR: Redpanda did not become reachable at $FIRST_BROKER within 30s." >&2
+        exit 1
+      fi
+      echo "    Redpanda is UP! (Console: http://127.0.0.1:8080)"
     fi
   fi
 
@@ -91,16 +118,22 @@ PY
   GO_PID=$!
   echo "$GO_PID" >"$ROOT/.fetcher.pid"
 
+  GO_PROBE="/healthz"
+  GO_EXPECT='"status":"ok"'
+  if [ "$FETCH_BACKEND" = "go_kafka" ]; then
+    GO_PROBE="/readyz"
+    GO_EXPECT='"status":"ready"'
+  fi
   GO_OK=0
   for _ in $(seq 1 15); do
-    if curl -sf "${GO_FETCHER_URL%/}/healthz" | grep -q '"status":"ok"'; then
+    if curl -sf "${GO_FETCHER_URL%/}${GO_PROBE}" | grep -q "$GO_EXPECT"; then
       GO_OK=1
       break
     fi
     sleep 1
   done
   if [ "$GO_OK" -ne 1 ]; then
-    echo "ERROR: Go Fetcher Worker failed to respond on $GO_FETCHER_URL/healthz within 15s. Log tail:" >&2
+    echo "ERROR: Go Fetcher Worker failed to respond ready on ${GO_FETCHER_URL%/}${GO_PROBE} within 15s. Log tail:" >&2
     tail -n 30 "$GO_LOG" >&2 || true
     kill "$GO_PID" 2>/dev/null || true
     rm -f "$ROOT/.fetcher.pid"
@@ -111,7 +144,8 @@ fi
 
 echo "1/3 Starting FastAPI backend (FETCH_BACKEND=$FETCH_BACKEND) on http://127.0.0.1:8000 ..."
 if [ "$FETCH_BACKEND" = "go_kafka" ]; then
-  (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_PY_GROUP_ID="$KAFKA_PY_GROUP_ID" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+  # Omit --reload in go_kafka mode so watcher restarts cannot spawn duplicate Kafka consumers.
+  (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_PY_GROUP_ID="$KAFKA_PY_GROUP_ID" "$VENV_PY" -m uvicorn app.main:app --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
 else
   (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
 fi

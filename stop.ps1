@@ -1,3 +1,7 @@
+param(
+    [switch]$KeepDocker
+)
+
 $ErrorActionPreference = "SilentlyContinue"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -30,3 +34,22 @@ foreach ($port in @(8090, 8000, 5173)) {
     }
 }
 Write-Host "Stopped RoleSignal servers on ports 8090, 8000, and 5173." -ForegroundColor Green
+
+if (-not $KeepDocker) {
+    $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
+    if ($dockerCmd) {
+        $null = & $dockerCmd.Source info --format '{{.ServerVersion}}' 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $runningIds = & $dockerCmd.Source ps -a --filter "name=rolesignal-redpanda" -q 2>$null
+            if ($runningIds) {
+                Write-Host "Stopping Redpanda + Console Docker containers (volumes kept)..." -ForegroundColor Cyan
+                Push-Location $root
+                try {
+                    & $dockerCmd.Source compose --profile events down
+                } finally {
+                    Pop-Location
+                }
+            }
+        }
+    }
+}

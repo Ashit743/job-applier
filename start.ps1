@@ -1,3 +1,9 @@
+param(
+    [ValidateSet("", "python", "go_http", "go_kafka")]
+    [string]$Mode = "",
+    [switch]$NoBrowser
+)
+
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $backendDir = Join-Path $root "backend"
@@ -48,7 +54,7 @@ if (-not (Test-Path (Join-Path $frontendDir "node_modules"))) {
     Pop-Location
 }
 
-$fetchBackend = if ($env:FETCH_BACKEND) { $env:FETCH_BACKEND.Trim().ToLower() } else { "python" }
+$fetchBackend = if ($Mode) { $Mode.Trim().ToLower() } elseif ($env:FETCH_BACKEND) { $env:FETCH_BACKEND.Trim().ToLower() } else { "python" }
 $goFetcherUrl = if ($env:GO_FETCHER_URL) { $env:GO_FETCHER_URL.Trim() } else { "http://127.0.0.1:8090" }
 $kafkaBrokers = if ($env:KAFKA_BROKERS) { $env:KAFKA_BROKERS.Trim() } else { "127.0.0.1:19092" }
 $kafkaGroupId = if ($env:KAFKA_GROUP_ID) { $env:KAFKA_GROUP_ID.Trim() } else { "fetcher-go-workers" }
@@ -56,33 +62,73 @@ $kafkaPyGroupId = if ($env:KAFKA_PY_GROUP_ID) { $env:KAFKA_PY_GROUP_ID.Trim() } 
 $fetcherDir = Join-Path $root "services\fetcher-go"
 $fetcherBin = if ($isUnix) { Join-Path $fetcherDir "bin/fetcher" } else { Join-Path $fetcherDir "bin\fetcher.exe" }
 
+function Test-TcpPort([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs = 1500) {
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $ar = $client.BeginConnect($TargetHost, $TargetPort, $null, $null)
+        $connected = $ar.AsyncWaitHandle.WaitOne($TimeoutMs, $false) -and $client.Connected
+        if ($connected) { $client.EndConnect($ar) }
+        $client.Close()
+        return $connected
+    } catch {
+        return $false
+    }
+}
+
 if ($fetchBackend -notin @("python", "go_http", "go_kafka")) {
     throw "Invalid FETCH_BACKEND='$fetchBackend'. Expected: python, go_http, or go_kafka."
 }
 
 if ($fetchBackend -in @("go_http", "go_kafka")) {
     if (-not (Test-Path $fetcherBin)) {
-        throw "FETCH_BACKEND=$fetchBackend requires Go binary at $fetcherBin. Build it via: cd services\fetcher-go; go build -o bin\fetcher.exe .\cmd\fetcher"
+        $goCmd = Get-Command go -ErrorAction SilentlyContinue
+        if (-not $goCmd) {
+            throw "FETCH_BACKEND=$fetchBackend requires Go binary at $fetcherBin, and 'go' was not found in PATH."
+        }
+        Write-Host "Building Go Fetcher binary at $fetcherBin ..." -ForegroundColor Cyan
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fetcherBin) | Out-Null
+        Push-Location $fetcherDir
+        try {
+            & $goCmd.Source build -o $fetcherBin ./cmd/fetcher
+            if ($LASTEXITCODE -ne 0) { throw "Go build failed with exit code $LASTEXITCODE." }
+        } finally {
+            Pop-Location
+        }
     }
     if ($fetchBackend -eq "go_kafka") {
         $firstBroker = ($kafkaBrokers -split ",")[0].Trim()
         $parts = $firstBroker -split ":"
         $bHost = $parts[0]
         $bPort = if ($parts.Length -ge 2) { [int]$parts[1] } else { 19092 }
-        $tcpOk = $false
-        try {
-            $client = New-Object System.Net.Sockets.TcpClient
-            $ar = $client.BeginConnect($bHost, $bPort, $null, $null)
-            if ($ar.AsyncWaitHandle.WaitOne(2000, $false) -and $client.Connected) {
-                $client.EndConnect($ar)
-                $tcpOk = $true
+        if (-not (Test-TcpPort -TargetHost $bHost -TargetPort $bPort)) {
+            $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
+            if (-not $dockerCmd) {
+                throw "FETCH_BACKEND=go_kafka needs Redpanda at $firstBroker, and 'docker' was not found in PATH."
             }
-            $client.Close()
-        } catch {
-            $tcpOk = $false
-        }
-        if (-not $tcpOk) {
-            throw "FETCH_BACKEND=go_kafka requires Redpanda/Kafka reachable at $firstBroker. Start it via: docker compose --profile events up -d"
+            $null = & $dockerCmd.Source info --format '{{.ServerVersion}}' 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Docker daemon is not running. Start Docker Desktop, then re-run .\start.ps1 -Mode go_kafka."
+            }
+            Write-Host "0a/4 Starting Redpanda + Console via Docker Compose ..." -ForegroundColor Cyan
+            Push-Location $root
+            try {
+                & $dockerCmd.Source compose --profile events up -d
+                if ($LASTEXITCODE -ne 0) { throw "docker compose --profile events up -d failed (exit $LASTEXITCODE)." }
+            } finally {
+                Pop-Location
+            }
+            $kafkaUp = $false
+            for ($i = 0; $i -lt 30; $i++) {
+                if (Test-TcpPort -TargetHost $bHost -TargetPort $bPort) {
+                    $kafkaUp = $true
+                    break
+                }
+                Start-Sleep -Seconds 1
+            }
+            if (-not $kafkaUp) {
+                throw "Redpanda did not become reachable at $firstBroker within 30 seconds."
+            }
+            Write-Host "    Redpanda is UP! (Console: http://127.0.0.1:8080)" -ForegroundColor Green
         }
     }
 
@@ -112,11 +158,13 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
         $env:KAFKA_GROUP_ID = $prevKafkaGroup
     }
 
+    $goProbePath = if ($fetchBackend -eq "go_kafka") { "/readyz" } else { "/healthz" }
+    $goExpectedStatus = if ($fetchBackend -eq "go_kafka") { "ready" } else { "ok" }
     $goReady = $false
     for ($i = 0; $i -lt 15; $i++) {
         try {
-            $gh = Invoke-RestMethod -Uri "$goFetcherUrl/healthz" -TimeoutSec 2
-            if ($gh.status -eq "ok") {
+            $gh = Invoke-RestMethod -Uri "$($goFetcherUrl.TrimEnd('/'))$goProbePath" -TimeoutSec 2
+            if ($gh.status -eq $goExpectedStatus) {
                 $goReady = $true
                 break
             }
@@ -126,7 +174,7 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
         Start-Sleep -Seconds 1
     }
     if (-not $goReady) {
-        throw "Go Fetcher Worker did not respond on $goFetcherUrl/healthz within 15 seconds."
+        throw "Go Fetcher Worker did not report '$goExpectedStatus' on $goFetcherUrl$goProbePath within 15 seconds."
     }
     Write-Host "    Go Fetcher is UP!" -ForegroundColor Green
 }
@@ -207,13 +255,17 @@ for ($i = 0; $i -lt 25; $i++) {
 }
 
 if ($frontendReady) {
-    Write-Host "3/3 Opening http://127.0.0.1:5173 ..." -ForegroundColor Green
-    if ($runningOnMac) {
-        Start-Process "open" -ArgumentList "http://127.0.0.1:5173"
-    } elseif ($runningOnLinux) {
-        Start-Process "xdg-open" -ArgumentList "http://127.0.0.1:5173"
+    if (-not $NoBrowser) {
+        Write-Host "3/3 Opening http://127.0.0.1:5173 ..." -ForegroundColor Green
+        if ($runningOnMac) {
+            Start-Process "open" -ArgumentList "http://127.0.0.1:5173"
+        } elseif ($runningOnLinux) {
+            Start-Process "xdg-open" -ArgumentList "http://127.0.0.1:5173"
+        } else {
+            Start-Process "http://127.0.0.1:5173"
+        }
     } else {
-        Start-Process "http://127.0.0.1:5173"
+        Write-Host "3/3 Frontend ready at http://127.0.0.1:5173" -ForegroundColor Green
     }
 } else {
     Write-Host "Frontend is still starting; open http://127.0.0.1:5173 once Vite prints Ready." -ForegroundColor Yellow
