@@ -8,13 +8,16 @@ from .database import checkpoint_sqlite_wal, engine, get_session, init_db
 from .routers import analytics, applications, companies, config, contacts, jobs, profile, sourcing
 from .seed import ensure_baseline_rows, load_demo_data
 from .services.aggregators import ensure_default_saved_queries
+from .services.alert_resolver import passive_register_ats_board
 from .services.app_config import sync_runtime_overrides
 from .services.gmail_sync import warmup_gmail_session
+from .services.ingestion import register_post_ingest_ats_hook
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    register_post_ingest_ats_hook(passive_register_ats_board)
     with Session(engine) as session:
         ensure_baseline_rows(session)
         ensure_default_saved_queries(session)

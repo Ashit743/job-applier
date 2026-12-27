@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 from ..config import ALLOWED_RESUME_EXTENSIONS, MAX_RESUME_BYTES, RESUMES_DIR
 from ..database import get_session
 from ..models import AnswerBankItem, Job, Profile, ResumeVariant, utcnow
+from ..serializers import profile_to_read, resume_to_read
 from ..schemas import (
     AnswerBankCreate,
     AnswerBankRead,
@@ -23,64 +24,6 @@ from ..services.company_intel import normalize_comp_tier
 from ..services.scoring import score_job
 
 router = APIRouter(prefix="/api", tags=["vault"])
-
-
-def _safe_json_list(raw: str) -> list[str]:
-    try:
-        data = json.loads(raw or "[]")
-        return [str(x) for x in data] if isinstance(data, list) else []
-    except json.JSONDecodeError:
-        return []
-
-
-def profile_to_read(profile: Profile) -> ProfileRead:
-    return ProfileRead(
-        id=profile.id or 1,
-        full_name=profile.full_name,
-        email=profile.email,
-        phone=profile.phone,
-        location=profile.location,
-        headline=profile.headline,
-        summary=profile.summary,
-        linkedin_url=profile.linkedin_url,
-        github_url=profile.github_url,
-        portfolio_url=profile.portfolio_url,
-        other_url=profile.other_url,
-        current_company=profile.current_company,
-        current_title=profile.current_title,
-        years_experience=profile.years_experience,
-        work_authorization=profile.work_authorization,
-        requires_sponsorship=profile.requires_sponsorship,
-        notice_period=profile.notice_period,
-        willing_to_relocate=profile.willing_to_relocate,
-        preferred_locations=_safe_json_list(profile.preferred_locations_json),
-        target_roles=_safe_json_list(profile.target_roles_json),
-        skills=_safe_json_list(profile.skills_json),
-        blocked_companies=_safe_json_list(profile.blocked_companies_json),
-        work_modes=_safe_json_list(profile.work_modes_json),
-        salary_min=profile.salary_min,
-        salary_currency=profile.salary_currency,
-        gender=profile.gender,
-        ethnicity=profile.ethnicity,
-        veteran_status=profile.veteran_status,
-        disability_status=profile.disability_status,
-        updated_at=profile.updated_at,
-    )
-
-
-def resume_to_read(rv: ResumeVariant) -> ResumeVariantRead:
-    has_file = bool(rv.stored_name and (RESUMES_DIR / rv.stored_name).exists())
-    return ResumeVariantRead(
-        id=rv.id,  # type: ignore[arg-type]
-        name=rv.name,
-        role_focus=rv.role_focus,
-        file_name=rv.file_name,
-        file_size=rv.file_size,
-        has_file=has_file,
-        notes=rv.notes,
-        is_default=rv.is_default,
-        created_at=rv.created_at,
-    )
 
 
 @router.get("/profile", response_model=ProfileRead)

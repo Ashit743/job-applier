@@ -25,6 +25,7 @@ from .ingestion import (
     ensure_public_http_url,
     ingest_postings,
     is_domain_in_cooldown,
+    notify_discovered_ats_url,
     record_sync_run,
     trip_domain_cooldown,
 )
@@ -490,9 +491,8 @@ def _fetch_jsearch(
             continue
         if session is not None and discovered_ats_urls:
             try:
-                from .alert_resolver import passive_register_ats_board
                 for au in discovered_ats_urls[:3]:
-                    passive_register_ats_board(session, au, str(item.get("employer_name") or ""))
+                    notify_discovered_ats_url(session, au, str(item.get("employer_name") or ""))
             except Exception:
                 pass
         loc = (item.get("job_location") or "").strip() or ", ".join(

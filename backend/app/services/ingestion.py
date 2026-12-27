@@ -5,7 +5,7 @@ import logging
 import socket
 
 logger = logging.getLogger(__name__)
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import urlsplit
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -23,6 +23,27 @@ MAX_RAW_EVENTS_PER_REASON = {
     "missing_fields": 5,
 }
 DEFAULT_MAX_RAW_EVENTS_PER_REASON = 5
+
+PostIngestAtsHook = Callable[[Session, str, str, Optional[Profile]], Optional[Company]]
+_POST_INGEST_ATS_HOOK: Optional[PostIngestAtsHook] = None
+
+
+def register_post_ingest_ats_hook(hook: Optional[PostIngestAtsHook]) -> None:
+    """Register the callback invoked when ingestion or aggregators discover an official ATS URL."""
+    global _POST_INGEST_ATS_HOOK
+    _POST_INGEST_ATS_HOOK = hook
+
+
+def notify_discovered_ats_url(
+    session: Session,
+    url: str,
+    company_name: str,
+    profile: Optional[Profile] = None,
+) -> Optional[Company]:
+    """Invoke the registered post-ingest ATS registration hook, if configured."""
+    if _POST_INGEST_ATS_HOOK is None:
+        return None
+    return _POST_INGEST_ATS_HOOK(session, url, company_name, profile)
 
 APPLY_KIND_RANK = {
     "direct_ats": 3,
@@ -596,8 +617,7 @@ def ingest_postings(
             )
             if source_label in {"gmail_alert", "serpapi_gjobs", "serpapi_workday", "jsearch", "jsonld_sitemap", "sitemap_jsonld"}:
                 try:
-                    from .alert_resolver import passive_register_ats_board
-                    passive_register_ats_board(session, canon_apply, raw.company_name, profile)
+                    notify_discovered_ats_url(session, canon_apply, raw.company_name, profile)
                 except Exception:
                     pass
             if new_source or changed:
@@ -746,8 +766,7 @@ def ingest_postings(
         )
         if source_label in {"gmail_alert", "serpapi_gjobs", "serpapi_workday", "jsearch", "jsonld_sitemap", "sitemap_jsonld"}:
             try:
-                from .alert_resolver import passive_register_ats_board
-                p_co = passive_register_ats_board(session, canon_apply, raw.company_name, profile)
+                p_co = notify_discovered_ats_url(session, canon_apply, raw.company_name, profile)
                 if p_co and job.company_id is None:
                     job.company_id = p_co.id
                     session.add(job)

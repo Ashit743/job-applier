@@ -9,7 +9,7 @@ from ..config import RESUMES_DIR, SNAPSHOTS_DIR
 from ..database import get_session
 from ..models import Application, Job, ResumeVariant, TimelineEvent, utcnow
 from ..schemas import ApplicationRead, ApplicationUpsert
-from .jobs import app_to_read
+from ..serializers import app_to_read
 
 router = APIRouter(prefix="/api/jobs", tags=["applications"])
 

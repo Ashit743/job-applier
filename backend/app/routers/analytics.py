@@ -8,9 +8,8 @@ from sqlmodel import Session, select
 from ..database import get_session
 from ..models import AnswerBankItem, Application, Job, Profile, ResumeVariant, SyncRun, VALID_ATS_TYPES, VALID_JOB_STATUSES
 from ..schemas import AnswerBankRead, AutofillPayload
+from ..serializers import job_to_read, profile_to_read, resume_to_read
 from ..services.tailoring import get_llm_status
-from .jobs import job_to_read
-from .profile import profile_to_read, resume_to_read
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
