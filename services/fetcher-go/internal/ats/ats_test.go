@@ -15,9 +15,13 @@ func newTestClient(srvURL string) *Client {
 	c := New(
 		WithHTTPClient(&http.Client{Timeout: 5 * time.Second}),
 		WithEndpoints(Endpoints{
-			GreenhouseBase: srvURL,
-			LeverBase:      srvURL,
-			AshbyBase:      srvURL,
+			GreenhouseBase:      srvURL,
+			LeverBase:           srvURL,
+			AshbyBase:           srvURL,
+			SmartRecruitersBase: srvURL,
+			WorkableBase:        srvURL,
+			RecruiteeHostFmt:    srvURL,
+			RipplingBase:        srvURL,
 		}),
 	)
 	c.skipSafe = true // unit-test-only flag for local httptest.NewServer
@@ -120,10 +124,69 @@ func TestFetchGreenhouseLeverAshby(t *testing.T) {
 	}
 }
 
+func TestFetchSmartRecruitersWorkableRecruiteeRippling(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/companies/srco/postings", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") == "0" {
+			w.Write([]byte(`{"totalFound": 2, "content": [{"id":"sr1","name":"Backend SWE","releasedDate":"2026-12-20T00:00:00Z","location":{"city":"Bengaluru","country":"IN","hybrid":true}}]}`))
+			return
+		}
+		w.Write([]byte(`{"totalFound": 2, "content": [{"id":"sr2","name":"NYC Role","location":{"city":"New York","country":"US"}}]}`))
+	})
+	mux.HandleFunc("/v1/companies/srco/postings/sr1", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"postingUrl":"https://jobs.smartrecruiters.com/srco/sr1","applyUrl":"https://jobs.smartrecruiters.com/srco/sr1/apply","jobAd":{"sections":{"jobDescription":{"text":"<p>Go services</p>"}}}}`))
+	})
+	mux.HandleFunc("/api/v1/widget/accounts/wkco", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"jobs":[{"shortcode":"WK1","title":"API Engineer","city":"Bengaluru","country":"India","telecommuting":true,"url":"https://apply.workable.com/wkco/j/WK1","description":"<p>Node & Go</p>","published_on":"2026-12-22"}]}`))
+	})
+	mux.HandleFunc("/api/offers/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"offers":[{"id":77,"title":"Platform Engineer","city":"Bengaluru","country":"India","careers_url":"https://rc.recruitee.com/o/plat","description":"<p>Kafka</p>","requirements":"<p>3+ years</p>","hybrid":true,"salary":{"currency":"INR","min":3000000,"max":4200000},"published_at":"2026-12-21T12:00:00Z"}]}`))
+	})
+	mux.HandleFunc("/platform/api/ats/v1/board/ripco/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`[{"uuid":"u-1","name":"SDE II Backend","url":"https://ats.rippling.com/ripco/jobs/u-1","workLocation":{"label":"Bengaluru, India"}},{"uuid":"u-2","name":"SF Eng","workLocation":{"label":"San Francisco, CA"}}]`))
+	})
+	mux.HandleFunc("/platform/api/ats/v1/board/ripco/jobs/u-1", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"createdOn":"2026-12-24T00:00:00Z","description":{"role":"<p>Distributed APIs</p>","company":"<p>RipCo</p>"}}`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := newTestClient(srv.URL)
+
+	sr := client.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "c-sr", TargetType: contracts.TargetATSBoard, SourceName: "smartrecruiters", CompanyName: "SRCo", Slug: "srco", MaxPages: 5,
+	})
+	if sr.Status != contracts.StatusOK || len(sr.Postings) != 2 || sr.Postings[0].JDRaw != "Go services" {
+		t.Fatalf("smartrecruiters failed: %+v", sr)
+	}
+
+	wk := client.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "c-wk", TargetType: contracts.TargetATSBoard, SourceName: "workable", CompanyName: "WKCo", Slug: "wkco",
+	})
+	if wk.Status != contracts.StatusOK || len(wk.Postings) != 1 || wk.Postings[0].WorkMode != "remote" {
+		t.Fatalf("workable failed: %+v", wk)
+	}
+
+	rc := client.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "c-rc", TargetType: contracts.TargetATSBoard, SourceName: "recruitee", CompanyName: "RCCo", Slug: "rc",
+	})
+	if rc.Status != contracts.StatusOK || len(rc.Postings) != 1 || rc.Postings[0].SalaryText != "INR 3000000-4200000" {
+		t.Fatalf("recruitee failed: %+v", rc)
+	}
+
+	rp := client.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "c-rp", TargetType: contracts.TargetEnterprisePortal, SourceName: "rippling_ats", CompanyName: "RipCo", Slug: "ripco",
+	})
+	if rp.Status != contracts.StatusOK || len(rp.Postings) != 1 || rp.Postings[0].JDRaw != "Distributed APIs\n\nRipCo" {
+		t.Fatalf("rippling failed: %+v", rp)
+	}
+}
+
 func TestCooldown429AndInvalidSlug(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		w.Header().Set("Retry-After", "7200")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
@@ -143,12 +206,12 @@ func TestCooldown429AndInvalidSlug(t *testing.T) {
 		t.Fatalf("expected cooldown with 0 hits, got status=%s hits=%d", cd.Status, hits.Load())
 	}
 
-	// 2. HTTP 429 reports StatusRateLimited + CooldownCode=429
+	// 2. HTTP 429 reports StatusRateLimited + CooldownCode=429 + Retry-After -> 2h
 	rl := client.Fetch(context.Background(), contracts.FetchTarget{
 		CommandID: "c-rl", TargetType: contracts.TargetATSBoard, SourceName: "greenhouse", CompanyName: "HotCo", Slug: "hotco",
 	})
-	if rl.Status != contracts.StatusRateLimited || rl.CooldownCode == nil || *rl.CooldownCode != 429 {
-		t.Fatalf("expected 429 rate limited, got %+v", rl)
+	if rl.Status != contracts.StatusRateLimited || rl.CooldownCode == nil || *rl.CooldownCode != 429 || rl.CooldownHours != 2 {
+		t.Fatalf("expected 429 rate limited (2h), got %+v", rl)
 	}
 
 	// 3. Invalid slug rejected before HTTP

@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Callable, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
+import uuid
 
 import httpx
 
-from ..contracts import FetchBatchRequest, FetchBatchResult
+from ..contracts import FetchBatchRequest, FetchBatchResult, FetchTarget
+from .ats_sync import ATS_HOSTS
+from .ingestion import RawJobPosting, RejectionCollector
 
 logger = logging.getLogger(__name__)
 
@@ -119,3 +122,129 @@ def build_sync_dispatcher(
     if selected == "go_kafka":
         return GoKafkaSyncDispatcher()
     return py_disp
+
+
+def ats_snaps_to_request(
+    run_id: str,
+    ats_snaps: list[dict[str, Any]],
+    cooldown_map: dict[str, str],
+) -> FetchBatchRequest:
+    """Convert Python ATS board snapshots into a stateless contracts/v1 FetchBatchRequest."""
+    targets: list[FetchTarget] = []
+    for snap in ats_snaps:
+        ats_type = str(snap.get("ats_type") or "").lower().strip()
+        slug = str(snap.get("board_slug") or "").strip()
+        host = ATS_HOSTS.get(ats_type, f"{slug}.recruitee.com" if ats_type == "recruitee" and slug else "")
+        targets.append(
+            FetchTarget(
+                command_id=f"ats-{snap.get('id')}-{uuid.uuid4().hex[:8]}",
+                target_type="ats_board",
+                source_name=ats_type,
+                company_name=str(snap.get("name") or ""),
+                host=host,
+                slug=slug,
+                active_cooldowns=dict(cooldown_map),
+            )
+        )
+    return FetchBatchRequest(
+        command_id=f"batch-{uuid.uuid4().hex[:10]}",
+        run_id=run_id,
+        targets=targets,
+    )
+
+
+def result_to_ats_batch(snap: dict[str, Any], result: FetchBatchResult) -> dict[str, Any]:
+    """Convert a Go FetchBatchResult back into apply_company_board_batch()'s expected dict shape."""
+    ats_type = str(snap.get("ats_type") or result.source_name).lower()
+    comp_name = str(snap.get("name") or result.company_name)
+    collector = RejectionCollector(ats_type, comp_name)
+    rows = [
+        {
+            "external_id": p.external_id,
+            "title": p.title,
+            "location": p.location,
+            "url": p.source_url or p.apply_url,
+            "apply_url": p.apply_url,
+            "jd_raw": p.jd_raw,
+            "salary_text": p.salary_text,
+            "work_mode": p.work_mode,
+            "date_posted": p.date_posted,
+        }
+        for p in result.postings
+    ]
+    err_health = "error"
+    http_status = result.cooldown_code
+    if result.error_type == "rate_limited_429":
+        err_health = "rate_limited"
+        http_status = 429
+    elif result.error_type == "blocked_403":
+        err_health = "blocked"
+        http_status = 403
+    elif result.error_type == "slug_404":
+        err_health = "not_found"
+        http_status = 404
+    return {
+        "company_id": snap.get("id"),
+        "company_name": comp_name,
+        "ats_type": ats_type,
+        "host": result.host,
+        "status": result.status,
+        "rows": rows,
+        "pre_filtered": 0,
+        "all_live_ids": None,
+        "collector": collector,
+        "duration_ms": result.duration_ms,
+        "error": result.error or None,
+        "http_status": http_status,
+        "err_health": err_health,
+        "cooldown_code": result.cooldown_code,
+        "cooldown_msg": result.error or "",
+    }
+
+
+def result_to_enterprise_batch(portal: dict[str, Any], result: FetchBatchResult) -> dict[str, Any]:
+    """Convert a Go FetchBatchResult back into apply_enterprise_portal_batch()'s expected dict shape."""
+    postings = [
+        RawJobPosting(
+            source_name=p.source_name,
+            sub_source=p.sub_source,
+            external_id=p.external_id,
+            company_name=p.company_name,
+            title=p.title,
+            location=p.location,
+            work_mode=p.work_mode,
+            apply_url=p.apply_url,
+            source_url=p.source_url,
+            salary_text=p.salary_text,
+            jd_raw=p.jd_raw,
+            ats_type=p.ats_type,
+            date_posted=p.date_posted,
+            valid_through=p.valid_through,
+            primary_apply_kind=p.primary_apply_kind,
+            location_confidence=p.location_confidence,
+        )
+        for p in result.postings
+    ]
+    new_sm_meta = None
+    if portal.get("sitemap_url") and (result.new_etag or result.new_last_modified):
+        new_sm_meta = {
+            "url": str(portal["sitemap_url"]),
+            "etag": result.new_etag,
+            "last_modified": result.new_last_modified,
+        }
+    return {
+        "portal": portal["key"],
+        "company_name": portal["company_name"],
+        "host": result.host or portal["host"],
+        "label": portal.get("label") or portal["company_name"],
+        "status": result.status,
+        "postings": postings,
+        "raw_fetched": result.raw_fetched,
+        "new_sitemap_meta": new_sm_meta,
+        "collector": RejectionCollector(portal["key"], portal["company_name"]),
+        "duration_ms": result.duration_ms,
+        "error": result.error or None,
+        "error_type": result.error_type,
+        "cooldown_code": result.cooldown_code,
+        "cooldown_hours": result.cooldown_hours,
+    }

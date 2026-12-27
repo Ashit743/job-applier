@@ -1,4 +1,5 @@
-// Package ats fetches public unauthenticated ATS JSON feeds (Greenhouse, Lever, Ashby).
+// Package ats fetches public unauthenticated ATS JSON feeds:
+// Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, and Rippling.
 // All network calls pass through limiter.Limiter and safenet.SafeGet.
 package ats
 
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +23,7 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
-const maxBodyBytes = 12 << 20 // 12 MB safety cap per ATS board response
+const MaxBodyBytes = 12 << 20 // 12 MB safety cap per HTTP response
 
 var (
 	slugRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}$`)
@@ -29,7 +31,7 @@ var (
 	htmlTagRe  = regexp.MustCompile(`<[^>]+>`)
 	multiNLRe  = regexp.MustCompile(`\n{3,}`)
 
-	// ErrUnsupportedATS is returned when target.SourceName has no registered adapter yet.
+	// ErrUnsupportedATS is returned when target.SourceName has no registered adapter.
 	ErrUnsupportedATS = errors.New("ats: unsupported source_name")
 	// ErrInvalidSlug rejects path-traversal or malformed board slugs before building URLs.
 	ErrInvalidSlug = errors.New("ats: invalid board slug")
@@ -42,16 +44,24 @@ type Fetcher interface {
 
 // Endpoints lets tests redirect requests to local httptest.NewServer instances.
 type Endpoints struct {
-	GreenhouseBase string
-	LeverBase      string
-	AshbyBase      string
+	GreenhouseBase      string
+	LeverBase           string
+	AshbyBase           string
+	SmartRecruitersBase string
+	WorkableBase        string
+	RecruiteeHostFmt    string // e.g. "https://%s.recruitee.com"
+	RipplingBase        string
 }
 
 func defaultEndpoints() Endpoints {
 	return Endpoints{
-		GreenhouseBase: "https://boards-api.greenhouse.io",
-		LeverBase:      "https://api.lever.co",
-		AshbyBase:      "https://api.ashbyhq.com",
+		GreenhouseBase:      "https://boards-api.greenhouse.io",
+		LeverBase:           "https://api.lever.co",
+		AshbyBase:           "https://api.ashbyhq.com",
+		SmartRecruitersBase: "https://api.smartrecruiters.com",
+		WorkableBase:        "https://apply.workable.com",
+		RecruiteeHostFmt:    "https://%s.recruitee.com",
+		RipplingBase:        "https://api.rippling.com",
 	}
 }
 
@@ -93,6 +103,18 @@ func WithEndpoints(ep Endpoints) Option {
 		if ep.AshbyBase != "" {
 			a.endpoints.AshbyBase = strings.TrimRight(ep.AshbyBase, "/")
 		}
+		if ep.SmartRecruitersBase != "" {
+			a.endpoints.SmartRecruitersBase = strings.TrimRight(ep.SmartRecruitersBase, "/")
+		}
+		if ep.WorkableBase != "" {
+			a.endpoints.WorkableBase = strings.TrimRight(ep.WorkableBase, "/")
+		}
+		if ep.RecruiteeHostFmt != "" {
+			a.endpoints.RecruiteeHostFmt = ep.RecruiteeHostFmt
+		}
+		if ep.RipplingBase != "" {
+			a.endpoints.RipplingBase = strings.TrimRight(ep.RipplingBase, "/")
+		}
 	}
 }
 
@@ -121,7 +143,8 @@ func StripHTML(raw string) string {
 	return strings.TrimSpace(text)
 }
 
-func inferWorkMode(location, jd string) string {
+// InferWorkMode derives remote/hybrid/onsite/unknown from location and JD text.
+func InferWorkMode(location, jd string) string {
 	hay := strings.ToLower(location + " " + jd)
 	switch {
 	case strings.Contains(hay, "hybrid"):
@@ -135,13 +158,23 @@ func inferWorkMode(location, jd string) string {
 	}
 }
 
-func parseISOTime(raw string) *time.Time {
+// ParseFlexibleTime parses RFC3339, ISO date, and common English portal date formats into UTC.
+func ParseFlexibleTime(raw string) *time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if dt, err := time.Parse(layout, s); err == nil {
+	sNorm := strings.Replace(s, "+0000", "+00:00", 1)
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+		"January 2, 2006",
+		"Jan 2, 2006",
+	}
+	for _, layout := range layouts {
+		if dt, err := time.Parse(layout, sNorm); err == nil {
 			utc := dt.UTC()
 			return &utc
 		}
@@ -149,7 +182,23 @@ func parseISOTime(raw string) *time.Time {
 	return nil
 }
 
-// flexID accepts JSON numbers or strings (Greenhouse emits integer job IDs).
+// CooldownHoursFromHeader converts Retry-After seconds into clamped [1, 24] cooldown hours.
+func CooldownHoursFromHeader(retryAfter string) int {
+	secs, err := strconv.Atoi(strings.TrimSpace(retryAfter))
+	if err != nil || secs <= 0 {
+		return 6
+	}
+	hours := (secs + 3599) / 3600
+	if hours < 1 {
+		return 1
+	}
+	if hours > 24 {
+		return 24
+	}
+	return hours
+}
+
+// flexID accepts JSON numbers or strings (Greenhouse/Recruitee emit integer job IDs).
 func flexID(raw json.RawMessage) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -160,6 +209,41 @@ func flexID(raw json.RawMessage) string {
 		return s
 	}
 	return string(trimmed)
+}
+
+func (c *Client) doGet(ctx context.Context, rawURL string) (*http.Response, error) {
+	if c.skipSafe {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "JobApplierLocal/1.0")
+		return c.httpClient.Do(req)
+	}
+	return safenet.SafeGet(ctx, c.httpClient, rawURL, "", nil)
+}
+
+func applyHTTPError(res *contracts.FetchBatchResult, host string, resp *http.Response) {
+	code := resp.StatusCode
+	switch code {
+	case http.StatusTooManyRequests:
+		res.Status = contracts.StatusRateLimited
+		res.ErrorType = "rate_limited_429"
+		res.CooldownCode = &code
+		res.CooldownHours = CooldownHoursFromHeader(resp.Header.Get("Retry-After"))
+	case http.StatusForbidden:
+		res.Status = contracts.StatusError
+		res.ErrorType = "blocked_403"
+		res.CooldownCode = &code
+		res.CooldownHours = CooldownHoursFromHeader(resp.Header.Get("Retry-After"))
+	case http.StatusNotFound, http.StatusGone:
+		res.Status = contracts.StatusError
+		res.ErrorType = "slug_404"
+	default:
+		res.Status = contracts.StatusError
+		res.ErrorType = "http_error"
+	}
+	res.Error = fmt.Sprintf("%s returned HTTP %d", host, code)
 }
 
 func (c *Client) targetURL(target contracts.FetchTarget) (apiURL, host string, err error) {
@@ -175,6 +259,18 @@ func (c *Client) targetURL(target contracts.FetchTarget) (apiURL, host string, e
 		apiURL = fmt.Sprintf("%s/v0/postings/%s?mode=json", c.endpoints.LeverBase, escSlug)
 	case "ashby":
 		apiURL = fmt.Sprintf("%s/posting-api/job-board/%s?includeCompensation=true", c.endpoints.AshbyBase, escSlug)
+	case "smartrecruiters":
+		apiURL = fmt.Sprintf("%s/v1/companies/%s/postings?offset=0&limit=100", c.endpoints.SmartRecruitersBase, escSlug)
+	case "workable":
+		apiURL = fmt.Sprintf("%s/api/v1/widget/accounts/%s", c.endpoints.WorkableBase, escSlug)
+	case "recruitee":
+		base := c.endpoints.RecruiteeHostFmt
+		if strings.Contains(base, "%s") {
+			base = fmt.Sprintf(base, escSlug)
+		}
+		apiURL = strings.TrimRight(base, "/") + "/api/offers/"
+	case "rippling_ats":
+		apiURL = fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs", c.endpoints.RipplingBase, escSlug)
 	default:
 		return "", "", fmt.Errorf("%w: %q", ErrUnsupportedATS, target.SourceName)
 	}
@@ -185,7 +281,7 @@ func (c *Client) targetURL(target contracts.FetchTarget) (apiURL, host string, e
 	return apiURL, host, nil
 }
 
-// Fetch executes one FetchTarget (Greenhouse, Lever, or Ashby) and returns a FetchBatchResult.
+// Fetch executes one public ATS FetchTarget and returns a FetchBatchResult.
 func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contracts.FetchBatchResult {
 	start := time.Now()
 	src := strings.ToLower(strings.TrimSpace(target.SourceName))
@@ -228,21 +324,18 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 	}
 	defer release()
 
-	var resp *http.Response
-	if c.skipSafe {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
-		if reqErr != nil {
-			res.Status = contracts.StatusError
-			res.ErrorType = "request_error"
-			res.Error = reqErr.Error()
-			res.DurationMS = int(time.Since(start).Milliseconds())
-			return res
-		}
-		req.Header.Set("User-Agent", "JobApplierLocal/1.0")
-		resp, err = c.httpClient.Do(req)
-	} else {
-		resp, err = safenet.SafeGet(ctx, c.httpClient, apiURL, "", nil)
+	switch src {
+	case "smartrecruiters":
+		c.fetchSmartRecruiters(ctx, target, host, &res)
+		res.DurationMS = int(time.Since(start).Milliseconds())
+		return res
+	case "rippling_ats":
+		c.fetchRippling(ctx, target, host, &res)
+		res.DurationMS = int(time.Since(start).Milliseconds())
+		return res
 	}
+
+	resp, err := c.doGet(ctx, apiURL)
 	if err != nil {
 		res.Status = contracts.StatusError
 		res.ErrorType = "network_error"
@@ -252,36 +345,13 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
-		code := resp.StatusCode
-		res.CooldownCode = &code
-		if resp.StatusCode == http.StatusTooManyRequests {
-			res.Status = contracts.StatusRateLimited
-			res.ErrorType = "rate_limited_429"
-		} else {
-			res.Status = contracts.StatusError
-			res.ErrorType = "blocked_403"
-		}
-		res.Error = fmt.Sprintf("%s returned HTTP %d", host, resp.StatusCode)
-		res.DurationMS = int(time.Since(start).Milliseconds())
-		return res
-	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-		res.Status = contracts.StatusError
-		res.ErrorType = "slug_404"
-		res.Error = fmt.Sprintf("%s returned HTTP %d", host, resp.StatusCode)
-		res.DurationMS = int(time.Since(start).Milliseconds())
-		return res
-	}
 	if resp.StatusCode != http.StatusOK {
-		res.Status = contracts.StatusError
-		res.ErrorType = "http_error"
-		res.Error = fmt.Sprintf("%s returned HTTP %d", host, resp.StatusCode)
+		applyHTTPError(&res, host, resp)
 		res.DurationMS = int(time.Since(start).Milliseconds())
 		return res
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes))
 	if err != nil {
 		res.Status = contracts.StatusError
 		res.ErrorType = "read_error"
@@ -298,6 +368,10 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 		postings, err = parseLever(body, target)
 	case "ashby":
 		postings, err = parseAshby(body, target)
+	case "workable":
+		postings, err = parseWorkable(body, target)
+	case "recruitee":
+		postings, err = parseRecruitee(body, target)
 	}
 	if err != nil {
 		res.Status = contracts.StatusError
@@ -313,7 +387,7 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 	return res
 }
 
-// --- Provider JSON parsers (minimal structs capture only needed fields) ---
+// --- Single-request parsers ---
 
 type greenhouseResp struct {
 	Jobs []struct {
@@ -353,12 +427,12 @@ func parseGreenhouse(body []byte, target contracts.FetchTarget) ([]contracts.Raw
 			CompanyName:      target.CompanyName,
 			Title:            strings.TrimSpace(j.Title),
 			Location:         loc,
-			WorkMode:         inferWorkMode(loc, jd),
+			WorkMode:         InferWorkMode(loc, jd),
 			ApplyURL:         j.AbsoluteURL,
 			SourceURL:        j.AbsoluteURL,
 			JDRaw:            jd,
 			ATSType:          "greenhouse",
-			DatePosted:       parseISOTime(ts),
+			DatePosted:       ParseFlexibleTime(ts),
 			PrimaryApplyKind: "direct_ats",
 		})
 	}
@@ -412,9 +486,8 @@ func parseLever(body []byte, target contracts.FetchTarget) ([]contracts.RawPosti
 		wp := strings.ToLower(strings.TrimSpace(j.WorkplaceType))
 		workMode := wp
 		if workMode != "remote" && workMode != "hybrid" && workMode != "onsite" {
-			workMode = inferWorkMode(loc, jd)
+			workMode = InferWorkMode(loc, jd)
 		}
-
 		applyURL := j.ApplyURL
 		if applyURL == "" {
 			applyURL = j.HostedURL
@@ -492,7 +565,7 @@ func parseAshby(body []byte, target contracts.FetchTarget) ([]contracts.RawPosti
 		if applyURL == "" {
 			applyURL = j.JobURL
 		}
-		workMode := inferWorkMode(loc, jd)
+		workMode := InferWorkMode(loc, jd)
 		if j.IsRemote {
 			workMode = "remote"
 		}
@@ -510,9 +583,451 @@ func parseAshby(body []byte, target contracts.FetchTarget) ([]contracts.RawPosti
 			SalaryText:       strings.TrimSpace(j.Compensation.TierSummary),
 			JDRaw:            jd,
 			ATSType:          "ashby",
-			DatePosted:       parseISOTime(j.PublishedAt),
+			DatePosted:       ParseFlexibleTime(j.PublishedAt),
 			PrimaryApplyKind: "direct_ats",
 		})
 	}
 	return out, nil
+}
+
+type workableResp struct {
+	Jobs []struct {
+		Shortcode      string `json:"shortcode"`
+		Title          string `json:"title"`
+		City           string `json:"city"`
+		State          string `json:"state"`
+		Country        string `json:"country"`
+		Telecommuting  bool   `json:"telecommuting"`
+		URL            string `json:"url"`
+		ApplicationURL string `json:"application_url"`
+		Description    string `json:"description"`
+		PublishedOn    string `json:"published_on"`
+	} `json:"jobs"`
+}
+
+func parseWorkable(body []byte, target contracts.FetchTarget) ([]contracts.RawPosting, error) {
+	var payload workableResp
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]contracts.RawPosting, 0, len(payload.Jobs))
+	for _, j := range payload.Jobs {
+		if j.URL == "" {
+			continue
+		}
+		parts := make([]string, 0, 3)
+		for _, p := range []string{j.City, j.State, j.Country} {
+			if s := strings.TrimSpace(p); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		loc := strings.Join(parts, ", ")
+		if j.Telecommuting {
+			if loc != "" {
+				loc += " (Remote)"
+			} else {
+				loc = "Remote"
+			}
+		}
+		applyURL := j.ApplicationURL
+		if applyURL == "" {
+			applyURL = j.URL
+		}
+		workMode := InferWorkMode(loc, "")
+		if j.Telecommuting {
+			workMode = "remote"
+		}
+		out = append(out, contracts.RawPosting{
+			SchemaVersion:    contracts.Version,
+			CommandID:        target.CommandID,
+			SourceName:       "workable",
+			ExternalID:       strings.TrimSpace(j.Shortcode),
+			CompanyName:      target.CompanyName,
+			Title:            strings.TrimSpace(j.Title),
+			Location:         loc,
+			WorkMode:         workMode,
+			ApplyURL:         applyURL,
+			SourceURL:        j.URL,
+			JDRaw:            StripHTML(j.Description),
+			ATSType:          "workable",
+			DatePosted:       ParseFlexibleTime(j.PublishedOn),
+			PrimaryApplyKind: "direct_ats",
+		})
+	}
+	return out, nil
+}
+
+type recruiteeResp struct {
+	Offers []struct {
+		ID              json.RawMessage `json:"id"`
+		Title           string          `json:"title"`
+		Location        string          `json:"location"`
+		City            string          `json:"city"`
+		Country         string          `json:"country"`
+		CareersURL      string          `json:"careers_url"`
+		CareersApplyURL string          `json:"careers_apply_url"`
+		Description     string          `json:"description"`
+		Requirements    string          `json:"requirements"`
+		Remote          bool            `json:"remote"`
+		Hybrid          bool            `json:"hybrid"`
+		PublishedAt     string          `json:"published_at"`
+		CreatedAt       string          `json:"created_at"`
+		Salary          struct {
+			Currency string          `json:"currency"`
+			Min      json.RawMessage `json:"min"`
+			Max      json.RawMessage `json:"max"`
+		} `json:"salary"`
+	} `json:"offers"`
+}
+
+func parseRecruitee(body []byte, target contracts.FetchTarget) ([]contracts.RawPosting, error) {
+	var payload recruiteeResp
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]contracts.RawPosting, 0, len(payload.Offers))
+	for _, j := range payload.Offers {
+		if j.CareersURL == "" {
+			continue
+		}
+		loc := strings.TrimSpace(j.Location)
+		if loc == "" {
+			parts := make([]string, 0, 2)
+			for _, p := range []string{j.City, j.Country} {
+				if s := strings.TrimSpace(p); s != "" {
+					parts = append(parts, s)
+				}
+			}
+			loc = strings.Join(parts, ", ")
+		}
+		jdParts := make([]string, 0, 2)
+		if p := StripHTML(j.Description); p != "" {
+			jdParts = append(jdParts, p)
+		}
+		if p := StripHTML(j.Requirements); p != "" {
+			jdParts = append(jdParts, p)
+		}
+		jd := strings.Join(jdParts, "\n\n")
+		salary := ""
+		mn, mx := flexID(j.Salary.Min), flexID(j.Salary.Max)
+		if mn != "" || mx != "" {
+			salary = strings.TrimSpace(fmt.Sprintf("%s %s-%s", j.Salary.Currency, mn, mx))
+		}
+		workMode := InferWorkMode(loc, jd)
+		if j.Remote {
+			workMode = "remote"
+		} else if j.Hybrid {
+			workMode = "hybrid"
+		}
+		applyURL := j.CareersApplyURL
+		if applyURL == "" {
+			applyURL = j.CareersURL
+		}
+		ts := j.PublishedAt
+		if ts == "" {
+			ts = j.CreatedAt
+		}
+		out = append(out, contracts.RawPosting{
+			SchemaVersion:    contracts.Version,
+			CommandID:        target.CommandID,
+			SourceName:       "recruitee",
+			ExternalID:       flexID(j.ID),
+			CompanyName:      target.CompanyName,
+			Title:            strings.TrimSpace(j.Title),
+			Location:         loc,
+			WorkMode:         workMode,
+			ApplyURL:         applyURL,
+			SourceURL:        j.CareersURL,
+			SalaryText:       salary,
+			JDRaw:            jd,
+			ATSType:          "recruitee",
+			DatePosted:       ParseFlexibleTime(ts),
+			PrimaryApplyKind: "direct_ats",
+		})
+	}
+	return out, nil
+}
+
+// --- Paginated / detail-fetching ATS providers ---
+
+type srListResp struct {
+	TotalFound int `json:"totalFound"`
+	Content    []struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		ReleasedDate string `json:"releasedDate"`
+		Location     struct {
+			FullLocation string `json:"fullLocation"`
+			City         string `json:"city"`
+			Region       string `json:"region"`
+			Country      string `json:"country"`
+			Remote       bool   `json:"remote"`
+			Hybrid       bool   `json:"hybrid"`
+		} `json:"location"`
+	} `json:"content"`
+}
+
+type srDetailResp struct {
+	PostingURL string `json:"postingUrl"`
+	ApplyURL   string `json:"applyUrl"`
+	JobAd      struct {
+		Sections map[string]struct {
+			Text string `json:"text"`
+		} `json:"sections"`
+	} `json:"jobAd"`
+}
+
+func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.FetchTarget, host string, res *contracts.FetchBatchResult) {
+	escSlug := url.PathEscape(strings.TrimSpace(target.Slug))
+	maxPages := target.MaxPages
+	if maxPages <= 0 || maxPages > 25 {
+		maxPages = 25
+	}
+	const limit = 100
+	offset := 0
+	totalFound := 0
+	detailsFetched := 0
+	const maxDetails = 20
+
+	for page := 0; page < maxPages; page++ {
+		if ctx.Err() != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "cancelled"
+			res.Error = ctx.Err().Error()
+			return
+		}
+		pageURL := fmt.Sprintf("%s/v1/companies/%s/postings?offset=%d&limit=%d", c.endpoints.SmartRecruitersBase, escSlug, offset, limit)
+		resp, err := c.doGet(ctx, pageURL)
+		if err != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "network_error"
+			res.Error = err.Error()
+			return
+		}
+		if resp.StatusCode != http.StatusOK {
+			applyHTTPError(res, host, resp)
+			resp.Body.Close()
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes))
+		resp.Body.Close()
+		if err != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "read_error"
+			res.Error = err.Error()
+			return
+		}
+		var payload srListResp
+		if err := json.Unmarshal(body, &payload); err != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "parse_error"
+			res.Error = err.Error()
+			return
+		}
+		if payload.TotalFound > 0 {
+			totalFound = payload.TotalFound
+		}
+		if len(payload.Content) == 0 {
+			break
+		}
+		for _, raw := range payload.Content {
+			loc := strings.TrimSpace(raw.Location.FullLocation)
+			if loc == "" {
+				parts := make([]string, 0, 3)
+				for _, p := range []string{raw.Location.City, raw.Location.Region, raw.Location.Country} {
+					if s := strings.TrimSpace(p); s != "" {
+						parts = append(parts, s)
+					}
+				}
+				loc = strings.Join(parts, ", ")
+			}
+			jobURL := fmt.Sprintf("https://jobs.smartrecruiters.com/%s/%s", target.Slug, raw.ID)
+			applyURL := jobURL
+			jd := ""
+			locLow := strings.ToLower(loc)
+			wantsDetail := strings.Contains(locLow, "bengaluru") || strings.Contains(locLow, "bangalore") || strings.Contains(locLow, "blr")
+			if raw.ID != "" && wantsDetail && detailsFetched < maxDetails {
+				detURL := fmt.Sprintf("%s/v1/companies/%s/postings/%s", c.endpoints.SmartRecruitersBase, escSlug, url.PathEscape(raw.ID))
+				if dr, derr := c.doGet(ctx, detURL); derr == nil {
+					if dr.StatusCode == http.StatusOK {
+						if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
+							var det srDetailResp
+							if json.Unmarshal(db, &det) == nil {
+								if det.PostingURL != "" {
+									jobURL = det.PostingURL
+								}
+								if det.ApplyURL != "" {
+									applyURL = det.ApplyURL
+								}
+								var secParts []string
+								for _, k := range []string{"companyDescription", "jobDescription", "qualifications", "additionalInformation"} {
+									if s := StripHTML(det.JobAd.Sections[k].Text); s != "" {
+										secParts = append(secParts, s)
+									}
+								}
+								jd = strings.Join(secParts, "\n\n")
+							}
+						}
+					}
+					dr.Body.Close()
+					detailsFetched++
+				}
+			}
+			workMode := InferWorkMode(loc, jd)
+			if raw.Location.Remote {
+				workMode = "remote"
+			} else if raw.Location.Hybrid {
+				workMode = "hybrid"
+			}
+			res.Postings = append(res.Postings, contracts.RawPosting{
+				SchemaVersion:    contracts.Version,
+				CommandID:        target.CommandID,
+				SourceName:       "smartrecruiters",
+				ExternalID:       raw.ID,
+				CompanyName:      target.CompanyName,
+				Title:            strings.TrimSpace(raw.Name),
+				Location:         loc,
+				WorkMode:         workMode,
+				ApplyURL:         applyURL,
+				SourceURL:        jobURL,
+				JDRaw:            jd,
+				ATSType:          "smartrecruiters",
+				DatePosted:       ParseFlexibleTime(raw.ReleasedDate),
+				PrimaryApplyKind: "direct_ats",
+			})
+		}
+		offset += len(payload.Content)
+		res.RawFetched = offset
+		if (totalFound > 0 && offset >= totalFound) || (totalFound == 0 && len(payload.Content) < limit) {
+			break
+		}
+	}
+}
+
+type ripplingJob struct {
+	UUID         string          `json:"uuid"`
+	Name         string          `json:"name"`
+	URL          string          `json:"url"`
+	WorkLocation json.RawMessage `json:"workLocation"`
+}
+
+func ripplingLocation(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var obj struct {
+		Label string `json:"label"`
+	}
+	if json.Unmarshal(trimmed, &obj) == nil && obj.Label != "" {
+		return obj.Label
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s
+	}
+	return ""
+}
+
+func (c *Client) fetchRippling(ctx context.Context, target contracts.FetchTarget, host string, res *contracts.FetchBatchResult) {
+	escSlug := url.PathEscape(strings.TrimSpace(target.Slug))
+	listURL := fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs", c.endpoints.RipplingBase, escSlug)
+	resp, err := c.doGet(ctx, listURL)
+	if err != nil {
+		res.Status = contracts.StatusError
+		res.ErrorType = "network_error"
+		res.Error = err.Error()
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		applyHTTPError(res, host, resp)
+		resp.Body.Close()
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes))
+	resp.Body.Close()
+	if err != nil {
+		res.Status = contracts.StatusError
+		res.ErrorType = "read_error"
+		res.Error = err.Error()
+		return
+	}
+	var rows []ripplingJob
+	if err := json.Unmarshal(body, &rows); err != nil {
+		res.Status = contracts.StatusError
+		res.ErrorType = "parse_error"
+		res.Error = err.Error()
+		return
+	}
+	res.RawFetched = len(rows)
+	detailsFetched := 0
+	const maxDetails = 20
+	for _, j := range rows {
+		loc := strings.TrimSpace(ripplingLocation(j.WorkLocation))
+		locLow := strings.ToLower(loc)
+		if locLow != "" && !strings.Contains(locLow, "bengaluru") && !strings.Contains(locLow, "bangalore") && !strings.Contains(locLow, "blr") && !strings.Contains(locLow, "india") {
+			continue
+		}
+		applyURL := strings.TrimSpace(j.URL)
+		if applyURL == "" {
+			applyURL = fmt.Sprintf("https://ats.rippling.com/%s/jobs/%s", target.Slug, j.UUID)
+		}
+		jd := fmt.Sprintf("Official %s careers listing.", target.CompanyName)
+		var posted *time.Time
+		if j.UUID != "" && detailsFetched < maxDetails {
+			detURL := fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs/%s", c.endpoints.RipplingBase, escSlug, url.PathEscape(j.UUID))
+			if dr, derr := c.doGet(ctx, detURL); derr == nil {
+				if dr.StatusCode == http.StatusOK {
+					if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
+						var dd struct {
+							CreatedOn   string          `json:"createdOn"`
+							Description json.RawMessage `json:"description"`
+						}
+						if json.Unmarshal(db, &dd) == nil {
+							posted = ParseFlexibleTime(dd.CreatedOn)
+							var descObj struct {
+								Role    string `json:"role"`
+								Company string `json:"company"`
+							}
+							if json.Unmarshal(dd.Description, &descObj) == nil && (descObj.Role != "" || descObj.Company != "") {
+								var parts []string
+								if p := StripHTML(descObj.Role); p != "" {
+									parts = append(parts, p)
+								}
+								if p := StripHTML(descObj.Company); p != "" {
+									parts = append(parts, p)
+								}
+								if len(parts) > 0 {
+									jd = strings.Join(parts, "\n\n")
+								}
+							} else {
+								var descStr string
+								if json.Unmarshal(dd.Description, &descStr) == nil && descStr != "" {
+									jd = StripHTML(descStr)
+								}
+							}
+						}
+					}
+				}
+				dr.Body.Close()
+				detailsFetched++
+			}
+		}
+		res.Postings = append(res.Postings, contracts.RawPosting{
+			SchemaVersion:    contracts.Version,
+			CommandID:        target.CommandID,
+			SourceName:       "rippling_ats",
+			ExternalID:       j.UUID,
+			CompanyName:      target.CompanyName,
+			Title:            strings.TrimSpace(j.Name),
+			Location:         loc,
+			WorkMode:         InferWorkMode(loc, jd),
+			ApplyURL:         applyURL,
+			SourceURL:        applyURL,
+			JDRaw:            jd,
+			ATSType:          "custom",
+			DatePosted:       posted,
+			PrimaryApplyKind: "direct_ats",
+		})
+	}
 }

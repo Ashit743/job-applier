@@ -58,6 +58,7 @@ from .http_utils import HostRateLimiter, create_async_http_client
 from .ingestion import prune_noop_sync_runs, prune_raw_ingestion_events, record_sync_run
 from .jd_enricher import enrich_thin_jobs
 from .scoring import ENG_TITLE_KEYWORDS, is_bad_apply_domain, is_go_role, is_hard_mismatch_jd, score_job
+from .sync_dispatcher import ats_snaps_to_request, build_sync_dispatcher, get_fetch_backend, result_to_ats_batch
 
 DEFAULT_ENG_TITLE_KEYWORDS = list(ENG_TITLE_KEYWORDS)
 
@@ -456,6 +457,21 @@ def iter_on_demand_sync_events(
 
     if ats_snaps:
         def _run_ats_lane() -> None:
+            if get_fetch_backend() == "go_http":
+                try:
+                    req = ats_snaps_to_request(f"sync-{int(time.time())}", ats_snaps, cooldown_map)
+                    go_disp = build_sync_dispatcher("go_http")
+                    results = go_disp.fetch_batch(req)
+                    for snap, res in zip(ats_snaps, results):
+                        result_q.put(("ats", (snap, result_to_ats_batch(snap, res))))
+                    return
+                except Exception as exc:
+                    allow_fb = os.getenv("GO_FETCHER_FALLBACK", "true").strip().lower() not in ("0", "false", "no")
+                    if not allow_fb:
+                        for snap in ats_snaps:
+                            result_q.put(("ats", (snap, {"company_id": snap["id"], "company_name": snap["name"], "ats_type": snap["ats_type"], "status": "error", "error": f"go_http failed: {exc}"})))
+                        return
+
             async def _go() -> None:
                 limiter = HostRateLimiter(global_limit=14, default_per_host=2)
                 async with create_async_http_client(timeout=25.0) as client:
