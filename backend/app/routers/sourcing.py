@@ -1380,6 +1380,7 @@ def stream_task_events(
     """Browser EventSource-compatible SSE feed for sync + Gemini task state (polling stays supported)."""
 
     def _digest(snap: dict[str, Any]) -> tuple[Any, ...]:
+        ks = snap.get("kafka_stats") or {}
         return (
             snap.get("task_id"),
             snap.get("status"),
@@ -1388,6 +1389,10 @@ def stream_task_events(
             snap.get("phase"),
             snap.get("current_label"),
             len(snap.get("logs") or []),
+            ks.get("boards", 0),
+            ks.get("fetched", 0),
+            ks.get("added", 0),
+            ks.get("errors", 0),
             snap.get("error"),
         )
 

@@ -282,7 +282,8 @@ func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worke
 		Logger:     logger,
 	}
 
-	logger.Info("kafka consumer started", "brokers", brokers, "group", groupID, "topic", TopicSyncRequested)
+	logger.Info("kafka consumer started", "brokers", brokers, "group", groupID, "topic", TopicSyncRequested, "max_workers", 14)
+	const maxConcurrentRecords = 14
 	for {
 		fetches := cl.PollFetches(ctx)
 		if ctx.Err() != nil {
@@ -294,15 +295,57 @@ func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worke
 				logger.Warn("kafka fetch error", "topic", e.Topic, "partition", e.Partition, "error", e.Err)
 			}
 		}
+		var recs []*kgo.Record
 		iter := fetches.RecordIter()
 		for !iter.Done() {
-			rec := iter.Next()
-			if err := proc.ProcessRecord(ctx, string(rec.Key), rec.Value); err != nil {
-				logger.Error("failed publishing result; withholding offset commit", "topic", rec.Topic, "offset", rec.Offset, "error", err)
+			recs = append(recs, iter.Next())
+		}
+		if len(recs) == 0 {
+			continue
+		}
+
+		// Execute fetched records concurrently (bounded to 14; limiter enforces per-host + Eightfold jitter).
+		outcomes := make([]error, len(recs))
+		sem := make(chan struct{}, maxConcurrentRecords)
+		var wg sync.WaitGroup
+		for i, rec := range recs {
+			wg.Add(1)
+			go func(idx int, r *kgo.Record) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					outcomes[idx] = ctx.Err()
+					return
+				}
+				outcomes[idx] = proc.ProcessRecord(ctx, string(r.Key), r.Value)
+			}(i, rec)
+		}
+		wg.Wait()
+
+		// Commit only the contiguous error-free prefix per partition so failed offsets are never skipped.
+		type partKey struct {
+			topic     string
+			partition int32
+		}
+		blocked := make(map[partKey]bool)
+		var toCommit []*kgo.Record
+		for i, rec := range recs {
+			pk := partKey{topic: rec.Topic, partition: rec.Partition}
+			if blocked[pk] {
 				continue
 			}
-			if err := cl.CommitRecords(ctx, rec); err != nil {
-				logger.Warn("offset commit failed", "topic", rec.Topic, "offset", rec.Offset, "error", err)
+			if outcomes[i] != nil {
+				logger.Error("failed publishing result; withholding offset commit", "topic", rec.Topic, "partition", rec.Partition, "offset", rec.Offset, "error", outcomes[i])
+				blocked[pk] = true
+				continue
+			}
+			toCommit = append(toCommit, rec)
+		}
+		if len(toCommit) > 0 {
+			if err := cl.CommitRecords(ctx, toCommit...); err != nil {
+				logger.Warn("offset commit failed", "count", len(toCommit), "error", err)
 			}
 		}
 	}

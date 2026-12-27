@@ -148,7 +148,10 @@ def test_kafka_result_processor_commits_only_on_safe_outcomes() -> None:
     assert len(dlq.messages) == 1
     assert dlq.messages[0][0] == TOPIC_JOBS_DLQ
 
-    # 5) Valid fetch.events health message -> returns True
+    # 5) Valid fetch.events health message -> returns True and does NOT duplicate into task_manager.logs
+    tm.start_task(kind="on_demand_sync", title="t", worker=lambda _ctx: {})
+    assert proc.handle_message(topic=TOPIC_JOBS_RAW, key="acmego", value=raw_bytes) is True  # dup
+    logs_before = len(tm.get_snapshot()["logs"])
     evt = FetchHealthEvent(
         event_id="evt-1",
         run_id="run-1",
@@ -166,6 +169,7 @@ def test_kafka_result_processor_commits_only_on_safe_outcomes() -> None:
         key="run-1",
         value=evt.model_dump_json().encode("utf-8"),
     ) is True
+    assert len(tm.get_snapshot()["logs"]) == logs_before
 
 
 def test_lifespan_skips_kafka_consumer_when_python_mode(monkeypatch) -> None:

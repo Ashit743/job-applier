@@ -23,7 +23,7 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
-const MaxBodyBytes = 12 << 20 // 12 MB safety cap per HTTP response
+const MaxBodyBytes = 32 << 20 // 32 MB safety cap per HTTP response (OpenAI Ashby JSON is ~15 MB)
 
 var (
 	slugRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}$`)

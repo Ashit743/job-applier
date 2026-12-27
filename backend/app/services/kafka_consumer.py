@@ -139,25 +139,37 @@ class KafkaResultProcessor:
                 res = applied_summary.get("result")
                 st = applied_summary.get("stats") or {}
                 if isinstance(res, FetchBatchResult):
-                    self.task_mgr.record_external_step({
-                        "stage": "kafka_ingest",
-                        "index": 0,
-                        "total": 0,
-                        "label": f"jobs.raw · {res.source_name} · {res.company_name}",
-                        "status": "error" if st.get("error") else "ok",
-                        "fetched": int(st.get("fetched") or res.raw_fetched or 0),
-                        "added": int(st.get("added") or 0),
-                        "merged": int(st.get("merged") or 0),
-                        "filtered_out": int(st.get("filtered_out") or 0),
-                        "expired": int(st.get("expired") or 0),
-                        "duration_ms": int(res.duration_ms or 0),
-                        "error": st.get("error") or (res.error or None),
-                    })
+                    err_val = st.get("error") or (res.error or None)
+                    fetched_n = int(st.get("fetched") or res.raw_fetched or 0)
+                    added_n = int(st.get("added") or 0)
+                    merged_n = int(st.get("merged") or 0)
+                    filtered_n = int(st.get("filtered_out") or 0)
+                    self.task_mgr.record_kafka_ingest(
+                        {
+                            "stage": "kafka_ingest",
+                            "index": 0,
+                            "total": 0,
+                            "label": f"jobs.raw · {res.source_name} · {res.company_name}",
+                            "status": "error" if err_val else "ok",
+                            "fetched": fetched_n,
+                            "added": added_n,
+                            "merged": merged_n,
+                            "filtered_out": filtered_n,
+                            "expired": int(st.get("expired") or 0),
+                            "duration_ms": int(res.duration_ms or 0),
+                            "error": err_val,
+                        },
+                        fetched=fetched_n,
+                        added=added_n,
+                        merged=merged_n,
+                        filtered_out=filtered_n,
+                        is_error=bool(err_val),
+                    )
             return outcome in ("processed", "duplicate", "dlq")
 
         if topic == TOPIC_FETCH_EVENTS:
             try:
-                evt = FetchHealthEvent.model_validate(json.loads(value.decode("utf-8")))
+                _ = FetchHealthEvent.model_validate(json.loads(value.decode("utf-8")))
             except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
                 if self.dlq_producer is not None:
                     publish_dlq_envelope(
@@ -170,22 +182,8 @@ class KafkaResultProcessor:
                     return True
                 logger.warning("Dropping malformed fetch.events message (no DLQ producer): %s", exc)
                 return True
-
-            if self.task_mgr is not None:
-                self.task_mgr.record_external_step({
-                    "stage": f"kafka_{evt.stage}",
-                    "index": 0,
-                    "total": 0,
-                    "label": f"fetch.events · {evt.label or evt.host or evt.stage}",
-                    "status": evt.status,
-                    "fetched": int(evt.fetched or 0),
-                    "added": 0,
-                    "merged": 0,
-                    "filtered_out": 0,
-                    "expired": 0,
-                    "duration_ms": int(evt.duration_ms or 0),
-                    "note": evt.message or None,
-                })
+            # Intentionally validated & acked without duplicating into task_manager.logs
+            # (jobs.raw already records the authoritative per-board entry with DB stats).
             return True
 
         logger.debug("Ignoring message from unexpected topic %r", topic)

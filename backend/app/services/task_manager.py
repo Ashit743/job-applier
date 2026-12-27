@@ -48,6 +48,10 @@ class TaskContext:
         self._manager._update(self.task_id, summary=summary)
 
 
+def _empty_kafka_stats() -> dict[str, int]:
+    return {"boards": 0, "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "errors": 0}
+
+
 class TaskManager:
     """In-memory single-flight background task runner surviving tab switches & browser refreshes."""
 
@@ -63,6 +67,7 @@ class TaskManager:
             "total": 0,
             "current_label": "",
             "logs": [],
+            "kafka_stats": _empty_kafka_stats(),
             "summary": None,
             "error": "",
             "started_at": None,
@@ -75,6 +80,7 @@ class TaskManager:
             return {
                 **self._state,
                 "logs": list(self._state["logs"]),
+                "kafka_stats": dict(self._state.get("kafka_stats") or _empty_kafka_stats()),
             }
 
     def is_running(self) -> bool:
@@ -101,6 +107,7 @@ class TaskManager:
                     "total": 0,
                     "current_label": "",
                     "logs": [],
+                    "kafka_stats": _empty_kafka_stats(),
                     "summary": None,
                     "error": "",
                     "started_at": None,
@@ -131,6 +138,7 @@ class TaskManager:
                 "total": 0,
                 "current_label": "",
                 "logs": [],
+                "kafka_stats": _empty_kafka_stats(),
                 "summary": None,
                 "error": "",
                 "started_at": _utc_iso(),
@@ -208,6 +216,33 @@ class TaskManager:
                 self._state["current_label"] = current_label
             if summary is not None:
                 self._state["summary"] = summary
+
+    def record_kafka_ingest(
+        self,
+        entry: dict[str, Any],
+        *,
+        fetched: int = 0,
+        added: int = 0,
+        merged: int = 0,
+        filtered_out: int = 0,
+        is_error: bool = False,
+    ) -> None:
+        """Accumulate unbounded Kafka ingestion totals even after the 200-entry UI log rolls over."""
+        with self._lock:
+            if self._state["task_id"] is None:
+                return
+            ks = self._state.setdefault("kafka_stats", _empty_kafka_stats())
+            ks["boards"] += 1
+            ks["fetched"] += max(0, int(fetched))
+            ks["added"] += max(0, int(added))
+            ks["merged"] += max(0, int(merged))
+            ks["filtered_out"] += max(0, int(filtered_out))
+            if is_error:
+                ks["errors"] += 1
+            logs = self._state["logs"]
+            logs.insert(0, entry)
+            if len(logs) > 200:
+                del logs[200:]
 
     def record_external_step(self, entry: dict[str, Any], *, increment_done: bool = False) -> None:
         """Append a step entry from an external consumer (e.g. Kafka fetch.events / jobs.raw) if a task is running."""

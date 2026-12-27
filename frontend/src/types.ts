@@ -708,6 +708,14 @@ export interface BackendTaskStatus {
   total: number;
   current_label: string;
   logs: SyncStepLog[];
+  kafka_stats?: {
+    boards: number;
+    fetched: number;
+    added: number;
+    merged: number;
+    filtered_out: number;
+    errors: number;
+  };
   summary: Record<string, unknown> | null;
   error: string;
   started_at: string | null;

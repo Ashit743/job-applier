@@ -558,12 +558,16 @@ export function CompaniesPage({
 
         {(odRunning || odStepLogs.length > 0 || odTask.status !== 'idle' || odPruneSummary || odSummary) && (() => {
           const pct = odTotalCount > 0 ? Math.min(100, Math.round((odDoneCount / odTotalCount) * 100)) : (odRunning ? 8 : 100);
-          const liveErrCount = odStepLogs.filter((l) => l.status === 'error' || l.status === 'cooldown').length;
-          const liveFetched = odStepLogs.reduce((s, l) => s + (l.stage.startsWith('fetch_') ? l.fetched : 0), 0);
-          const liveAdded = odSummary?.added ?? odStepLogs.reduce((s, l) => s + l.added, 0);
-          const liveMerged = odStepLogs.reduce((s, l) => s + l.merged, 0);
-          const liveFiltered = odStepLogs.reduce((s, l) => s + l.filtered_out, 0);
-          const liveAi = odStepLogs.filter((l) => l.stage === 'ai_verify' && l.status === 'ok').length;
+          const ks = odTask.kafka_stats;
+          const nonKafkaLogs = odStepLogs.filter((l) => l.stage !== 'kafka_ingest');
+          const logErrCount = nonKafkaLogs.filter((l) => l.status === 'error' || l.status === 'cooldown').length;
+          const liveErrCount = logErrCount + (ks?.errors ?? 0);
+          const liveFetched = nonKafkaLogs.reduce((s, l) => s + (l.stage.startsWith('fetch_') ? l.fetched : 0), 0) + (ks?.fetched ?? 0);
+          const liveAdded = (odSummary?.added ?? nonKafkaLogs.reduce((s, l) => s + l.added, 0)) + (ks?.added ?? 0);
+          const liveMerged = nonKafkaLogs.reduce((s, l) => s + l.merged, 0) + (ks?.merged ?? 0);
+          const liveFiltered = nonKafkaLogs.reduce((s, l) => s + l.filtered_out, 0) + (ks?.filtered_out ?? 0);
+          const liveAi = nonKafkaLogs.filter((l) => l.stage === 'ai_verify' && l.status === 'ok').length;
+          const kafkaBoards = ks?.boards ?? 0;
           const deletedCount = odPruneSummary?.deleted_total ?? odSummary?.deleted_total ?? 0;
           const barColor = odTask.status === 'failed' ? 'var(--danger)' : (liveErrCount > 0 && !odRunning ? 'var(--warning)' : (!odRunning ? 'var(--success)' : 'var(--primary)'));
           const shownLogs = odErrorsOnly ? odStepLogs.filter((l) => l.status !== 'ok') : odStepLogs;
@@ -661,6 +665,11 @@ export function CompaniesPage({
                       </span>
                       <span>Filtered: <strong>{liveFiltered}</strong></span>
                       <span>AI Verified: <strong>{liveAi}</strong></span>
+                      {kafkaBoards > 0 && (
+                        <span title="Boards/portals consumed asynchronously from Redpanda jobs.raw">
+                          Kafka Boards: <strong>{kafkaBoards}</strong>
+                        </span>
+                      )}
                       <span style={{ color: liveErrCount > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
                         Errors/Cooldown: <strong>{liveErrCount}</strong>
                       </span>
