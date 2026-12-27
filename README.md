@@ -2,9 +2,8 @@
 
 A local-first **Job Discovery, Data Enrichment & Application Tracker** powered by **FastAPI + SQLite WAL + React/TypeScript**, with an **optional Go Fetcher Worker + Redpanda (Kafka)** event-driven backend (**Architecture v2**).
 
-> **Product Mode vs Systems Lab:**
-> - **Daily Job Search (`python` / `go_http`)** — fast, zero-Docker local app (`python` default, `go_http` for fastest syncs).
-> - **Systems Lab (`go_kafka`)** — opt-in Redpanda/Kafka durability, transactional outbox, DLQ, and scatter-gather practice (`uvicorn` runs without `--reload`).
+> **Default Runtime Stack (`go_kafka` — no silent Python fallback):**
+> Running `.\start.ps1` (Windows) or `./start.sh` (macOS/Linux) launches the **full stack automatically**: Redpanda (`:19092`) + Console (`:8080`) + Go Fetcher Worker (`:8090`, `/readyz`) + FastAPI Core (`:8000`, no `--reload`) + Vite Frontend (`:5173`). `.\stop.ps1` / `./stop.sh` tears everything back down (volumes kept; pass `-KeepDocker` / `--keep-docker` to leave Redpanda up).
 
 > **Architecture Docs:** [Architecture v2 — v1 → v2 Design, Diagrams & ADRs](./docs/ARCHITECTURE_V2.md) · [Phase 2 Kafka Runbook & Chaos Labs](./docs/PHASE2_RUNBOOK.md) · [Historical Handoff Notes](./HANDOFF.md)
 
@@ -14,7 +13,7 @@ A local-first **Job Discovery, Data Enrichment & Application Tracker** powered b
 - **320+ direct official free sources** — `270+` watched ATS boards (`Greenhouse`, `Lever`, `Ashby`, `SmartRecruiters`, `Workable`, `Recruitee`) + **`52` official enterprise portals** (`Amazon`, `Atlassian`, `Rippling`, `Microsoft`, `PayPal`, `Morgan Stanley`, `NVIDIA`, `Qualcomm`, `Cisco`, `Adobe`, `GE HealthCare`, `Mastercard`, `HPE`, `Philips`, `JPMorgan Chase`, `Oracle`, `Honeywell`, `Nokia`, Sitemap JSON-LD portals, and more).
 - **Zero scraping** — never scrapes LinkedIn, Naukri, Indeed, Instahyre, Wellfound, or Cutshort, and never polls `*.myworkdayjobs.com` directly.
 - **Deep enrichment & Gemini verification** — full-JD enrichment (`404` detection, ETag/`304` sitemap caching), comp bands, notice-period flags, interview styles, **Go Track** segregation, Kanban + Table views, Application Snapshots, Tailoring Studio, and **Gemini Flash-Lite** JD verification paced at `<=11 RPM`.
-- **Three runtime modes via `FETCH_BACKEND`** — stay in pure **Python** (default), offload fetching directly to **Go over HTTP** (`go_http`), or run the full **Go + Redpanda/Kafka** scatter-gather pipeline (`go_kafka`) with transactional outbox, idempotency, and Dead Letter Queue (`jobs.dlq`).
+- **Full event-driven `go_kafka` stack by default** — **Redpanda/Kafka** scatter-gather pipeline with transactional outbox, idempotency, Dead Letter Queue (`jobs.dlq`), fail-loud errors, and **zero automatic fallback to Python**.
 
 ---
 

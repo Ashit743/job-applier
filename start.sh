@@ -34,8 +34,7 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
   (cd "$FRONTEND_DIR" && npm install)
 fi
 
-MODE_ARG="${1:-}"
-FETCH_BACKEND="$(printf '%s' "${MODE_ARG:-${FETCH_BACKEND:-python}}" | tr '[:upper:]' '[:lower:]')"
+FETCH_BACKEND="$(printf '%s' "${FETCH_BACKEND:-go_kafka}" | tr '[:upper:]' '[:lower:]')"
 GO_FETCHER_URL="${GO_FETCHER_URL:-http://127.0.0.1:8090}"
 KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:19092}"
 KAFKA_GROUP_ID="${KAFKA_GROUP_ID:-fetcher-go-workers}"
@@ -47,13 +46,10 @@ GO_LOG="$ROOT/.fetcher.log"
 BE_LOG="$ROOT/.backend.log"
 FE_LOG="$ROOT/.frontend.log"
 
-case "$FETCH_BACKEND" in
-  python|go_http|go_kafka) ;;
-  *)
-    echo "ERROR: Invalid FETCH_BACKEND='$FETCH_BACKEND'. Expected: python, go_http, or go_kafka." >&2
-    exit 1
-    ;;
-esac
+if [ "$FETCH_BACKEND" != "go_kafka" ]; then
+  echo "ERROR: RoleSignal runs the full go_kafka stack only (no standalone python/go_http fallback). Got FETCH_BACKEND='$FETCH_BACKEND'." >&2
+  exit 1
+fi
 
 if [ "$FETCH_BACKEND" = "go_http" ] || [ "$FETCH_BACKEND" = "go_kafka" ]; then
   if [ ! -x "$FETCHER_BIN" ]; then
@@ -88,7 +84,7 @@ PY
         exit 1
       fi
       if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
-        echo "ERROR: Docker daemon is not running. Start Docker Desktop, then re-run ./start.sh go_kafka." >&2
+        echo "ERROR: Docker daemon is not running. Start Docker Desktop, then re-run ./start.sh." >&2
         exit 1
       fi
       echo "0a/4 Starting Redpanda + Console via Docker Compose ..."

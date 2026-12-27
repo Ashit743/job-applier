@@ -1,4 +1,4 @@
-"""Pluggable fetch-dispatch seam (FETCH_BACKEND=python|go_http|go_kafka)."""
+"""Pluggable fetch-dispatch seam (default: full go_kafka stack; no silent Python fallback)."""
 from __future__ import annotations
 
 import logging
@@ -18,11 +18,10 @@ FetchBackend = Literal["python", "go_http", "go_kafka"]
 
 
 def get_fetch_backend() -> FetchBackend:
-    raw = os.getenv("FETCH_BACKEND", "python").strip().lower()
-    if raw in ("python", "go_http", "go_kafka"):
+    raw = os.getenv("FETCH_BACKEND", "go_kafka").strip().lower()
+    if raw in ("go_kafka", "go_http", "python"):
         return raw  # type: ignore[return-value]
-    logger.warning("Unknown FETCH_BACKEND=%r; defaulting to 'python'", raw)
-    return "python"
+    raise ValueError(f"Unsupported FETCH_BACKEND={raw!r}. Expected 'go_kafka' (default).")
 
 
 class SyncDispatcher(Protocol):
@@ -170,16 +169,17 @@ def build_sync_dispatcher(
     selected = (backend or get_fetch_backend()).strip().lower()
     py_disp = PythonSyncDispatcher(runner=python_runner)
     if selected == "go_http":
-        # No silent fallback to Python by default; opt in explicitly via GO_FETCHER_FALLBACK=true.
-        allow_fallback = os.getenv("GO_FETCHER_FALLBACK", "false").strip().lower() in ("1", "true", "yes")
+        # Strictly fail loudly — never fall back to Python automatically.
         return GoHttpSyncDispatcher(
             base_url=go_base_url,
-            fallback=py_disp if (allow_fallback and python_runner is not None) else None,
+            fallback=None,
             transport=go_transport,
         )
     if selected == "go_kafka":
         return GoKafkaSyncDispatcher(session=session, producer=kafka_producer)
-    return py_disp
+    if selected == "python":
+        return py_disp
+    raise ValueError(f"Unsupported fetch backend {selected!r}.")
 
 
 def ats_snaps_to_request(

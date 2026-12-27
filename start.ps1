@@ -1,6 +1,4 @@
 param(
-    [ValidateSet("", "python", "go_http", "go_kafka")]
-    [string]$Mode = "",
     [switch]$NoBrowser
 )
 
@@ -54,7 +52,7 @@ if (-not (Test-Path (Join-Path $frontendDir "node_modules"))) {
     Pop-Location
 }
 
-$fetchBackend = if ($Mode) { $Mode.Trim().ToLower() } elseif ($env:FETCH_BACKEND) { $env:FETCH_BACKEND.Trim().ToLower() } else { "python" }
+$fetchBackend = if ($env:FETCH_BACKEND) { $env:FETCH_BACKEND.Trim().ToLower() } else { "go_kafka" }
 $goFetcherUrl = if ($env:GO_FETCHER_URL) { $env:GO_FETCHER_URL.Trim() } else { "http://127.0.0.1:8090" }
 $kafkaBrokers = if ($env:KAFKA_BROKERS) { $env:KAFKA_BROKERS.Trim() } else { "127.0.0.1:19092" }
 $kafkaGroupId = if ($env:KAFKA_GROUP_ID) { $env:KAFKA_GROUP_ID.Trim() } else { "fetcher-go-workers" }
@@ -75,8 +73,8 @@ function Test-TcpPort([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs = 1
     }
 }
 
-if ($fetchBackend -notin @("python", "go_http", "go_kafka")) {
-    throw "Invalid FETCH_BACKEND='$fetchBackend'. Expected: python, go_http, or go_kafka."
+if ($fetchBackend -ne "go_kafka") {
+    throw "RoleSignal runs the full go_kafka stack only (no standalone python/go_http fallback). Got FETCH_BACKEND='$fetchBackend'."
 }
 
 if ($fetchBackend -in @("go_http", "go_kafka")) {
@@ -107,7 +105,7 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
             }
             $null = & $dockerCmd.Source info --format '{{.ServerVersion}}' 2>$null
             if ($LASTEXITCODE -ne 0) {
-                throw "Docker daemon is not running. Start Docker Desktop, then re-run .\start.ps1 -Mode go_kafka."
+                throw "Docker daemon is not running. Start Docker Desktop, then re-run .\start.ps1."
             }
             Write-Host "0a/4 Starting Redpanda + Console via Docker Compose ..." -ForegroundColor Cyan
             Push-Location $root
