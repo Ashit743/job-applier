@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import importlib.util
 import inspect
 import logging
 import random
+import threading
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -32,6 +33,22 @@ EIGHTFOLD_HOSTS: tuple[str, ...] = (
     "jobs.kraftheinz.com",
 )
 
+# Single source of truth matching enterprise_sync.get_enterprise_portals() Eightfold PCSX entries.
+EIGHTFOLD_PORTAL_DOMAINS: tuple[tuple[str, str], ...] = (
+    ("apply.careers.microsoft.com", "microsoft.com"),
+    ("paypal.eightfold.ai", "paypal.com"),
+    ("morganstanley.eightfold.ai", "morganstanley.com"),
+    ("nvidia.eightfold.ai", "nvidia.com"),
+    ("careers.qualcomm.com", "qualcomm.com"),
+    ("app.eightfold.ai", "eightfold.ai"),
+    ("dolby.eightfold.ai", "dolby.com"),
+    ("jobs.kraftheinz.com", "kraftheinz.com"),
+    ("vodafone.eightfold.ai", "vodafone.com"),
+    ("dexcom.eightfold.ai", "dexcom.com"),
+    ("astrazeneca.eightfold.ai", "astrazeneca.com"),
+    ("eaton.eightfold.ai", "eaton.com"),
+)
+
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
 RETRYABLE_HTTP_STATUSES = (429, 502, 503, 504)
@@ -46,6 +63,70 @@ def is_eightfold_host(host_or_url: str) -> bool:
     if not host:
         return False
     return any(host == pat or host.endswith(f".{pat}") for pat in EIGHTFOLD_HOSTS)
+
+
+def eightfold_portal_target(apply_url: str, company_name: str = "") -> tuple[str, str] | None:
+    """Resolve an Eightfold posting URL to (base_url, pcsx_domain) from the shared registry."""
+    host = (urlsplit((apply_url or "").strip()).hostname or "").lower()
+    if not host:
+        return None
+    for pat, domain in EIGHTFOLD_PORTAL_DOMAINS:
+        if host == pat or host.endswith(f".{pat}"):
+            if pat == "app.eightfold.ai" and "qualitrol" in (company_name or "").strip().lower():
+                return f"https://{pat}", "ralliant.com"
+            return f"https://{pat}", domain
+    return None
+
+
+class SyncHostPacer:
+    """Thread-safe per-host jitter pacer for sync Eightfold calls (mirrors HostRateLimiter)."""
+
+    def __init__(
+        self,
+        *,
+        eightfold_pace_range: tuple[float, float] = (2.5, 4.5),
+        sleep_fn: Callable[[float], None] = time.sleep,
+        clock_fn: Callable[[], float] = time.monotonic,
+        rand_fn: Callable[[float, float], float] = random.uniform,
+    ) -> None:
+        self.eightfold_pace_range = eightfold_pace_range
+        self._sleep_fn = sleep_fn
+        self._clock_fn = clock_fn
+        self._rand_fn = rand_fn
+        self._meta_lock = threading.Lock()
+        self._host_locks: dict[str, threading.Lock] = {}
+        self._last_done: dict[str, float] = {}
+
+    def _get_host_lock(self, host: str) -> threading.Lock:
+        with self._meta_lock:
+            lock = self._host_locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                self._host_locks[host] = lock
+            return lock
+
+    @contextmanager
+    def acquire(self, host_or_url: str) -> Iterator[None]:
+        raw = (host_or_url or "").strip().lower()
+        host = (urlsplit(raw).hostname if "://" in raw else raw).split("/", 1)[0].split(":", 1)[0]
+        if not host or not is_eightfold_host(host):
+            yield
+            return
+        h_lock = self._get_host_lock(host)
+        with h_lock:
+            last = self._last_done.get(host)
+            if last is not None:
+                target_gap = self._rand_fn(*self.eightfold_pace_range)
+                remaining = target_gap - (self._clock_fn() - last)
+                if remaining > 0:
+                    self._sleep_fn(remaining)
+            try:
+                yield
+            finally:
+                self._last_done[host] = self._clock_fn()
+
+
+SYNC_EIGHTFOLD_PACER = SyncHostPacer()
 
 
 def parse_retry_after_seconds(value: str | None) -> float | None:

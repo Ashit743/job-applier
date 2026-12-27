@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from ..models import Job, Profile, ResumeVariant
+from .gemini_sourcing import acquire_gemini_slot
 from .scoring import SKILL_ALIASES, _contains_phrase, _load_list, _matches_skill
 
 STOPWORDS = {
@@ -154,6 +155,9 @@ def _call_llm_tailor(
             "missing_jd_keywords_do_not_claim": missing,
         },
     })
+
+    if provider == "gemini" and not acquire_gemini_slot():
+        return None
 
     try:
         with httpx.Client(timeout=30.0) as client:

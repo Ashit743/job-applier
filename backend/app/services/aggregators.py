@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from typing import Any
 import httpx
@@ -17,10 +18,11 @@ from ..models import Profile, SavedQuery, SyncRun, utcnow
 from .app_config import PersonalConfig, get_personal_config, get_setting, load_jsearch_quota, save_jsearch_quota, set_setting
 from .scoring import evaluate_location_match, is_bad_apply_domain, is_hard_mismatch_title, matches_eng_title
 from .ats import detect_ats_type, infer_work_mode
-from .http_utils import http_request_with_retry
+from .http_utils import NEVER_FETCH_HOSTS, http_request_with_retry, safe_http_get
 from .ingestion import (
     RawJobPosting,
     RejectionCollector,
+    ensure_public_http_url,
     ingest_postings,
     is_domain_in_cooldown,
     record_sync_run,
@@ -40,6 +42,7 @@ def _monthly_run_count(session: Session, source_name: str) -> int:
     return len(rows)
 
 
+_SERPAPI_QUOTA_LOCK = threading.Lock()
 _SERPAPI_QUOTA_CACHE: dict[str, Any] = {"fetched_at": 0.0, "used": None, "limit": 250, "reset_at": None}
 
 
@@ -49,25 +52,40 @@ def _get_real_serpapi_quota(session: Session) -> tuple[int, int]:
     if not key:
         return _monthly_run_count(session, "serpapi_gjobs"), 250
     now_ts = time.monotonic()
-    if _SERPAPI_QUOTA_CACHE["used"] is not None and (now_ts - _SERPAPI_QUOTA_CACHE["fetched_at"]) < 60:
-        return int(_SERPAPI_QUOTA_CACHE["used"]), int(_SERPAPI_QUOTA_CACHE["limit"])
+    with _SERPAPI_QUOTA_LOCK:
+        if _SERPAPI_QUOTA_CACHE["used"] is not None and (now_ts - _SERPAPI_QUOTA_CACHE["fetched_at"]) < 60:
+            return int(_SERPAPI_QUOTA_CACHE["used"]), int(_SERPAPI_QUOTA_CACHE["limit"])
+    if is_domain_in_cooldown(session, "serpapi.com"):
+        return _monthly_run_count(session, "serpapi_gjobs"), 250
     try:
-        r = httpx.get("https://serpapi.com/account.json", params={"api_key": key}, timeout=6.0)
+        with httpx.Client(timeout=6.0, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
+            r = safe_http_get(
+                client,
+                "https://serpapi.com/account.json",
+                max_redirects=2,
+                blocked_hosts=NEVER_FETCH_HOSTS,
+                url_validator=ensure_public_http_url,
+                params={"api_key": key},
+            )
         if r.status_code == 200:
             d = r.json()
             used = int(d.get("this_month_usage") or 0)
             limit = int(d.get("searches_per_month") or 250)
             renewal = str(d.get("plan_renewal_date") or "").strip() or None
-            _SERPAPI_QUOTA_CACHE["fetched_at"] = now_ts
-            _SERPAPI_QUOTA_CACHE["used"] = used
-            _SERPAPI_QUOTA_CACHE["limit"] = limit
-            _SERPAPI_QUOTA_CACHE["reset_at"] = renewal
+            with _SERPAPI_QUOTA_LOCK:
+                _SERPAPI_QUOTA_CACHE["fetched_at"] = now_ts
+                _SERPAPI_QUOTA_CACHE["used"] = used
+                _SERPAPI_QUOTA_CACHE["limit"] = limit
+                _SERPAPI_QUOTA_CACHE["reset_at"] = renewal
             return used, limit
-    except httpx.HTTPError as exc:
+        if r.status_code in (429, 403):
+            trip_domain_cooldown(session, "serpapi.com", status_code=r.status_code, hours=6, reason=f"HTTP {r.status_code}")
+    except (httpx.HTTPError, ValueError) as exc:
         logger.warning("SerpApi quota lookup failed; falling back to local count", extra={"source": "serpapi", "error": str(exc)})
     return _monthly_run_count(session, "serpapi_gjobs"), 250
 
 
+_JSEARCH_QUOTA_LOCK = threading.Lock()
 _JSEARCH_QUOTA_CACHE: dict[str, Any] = {"used": None, "limit": 200, "remaining": None, "reset_at": None, "reset_seconds": None, "updated_at": None}
 
 
@@ -109,18 +127,22 @@ def _record_jsearch_headers(resp: httpx.Response, session: Session | None = None
         return
     try:
         rem_i = max(0, int(float(rem)))
-        lim_i = max(1, int(float(lim))) if lim is not None else int(_JSEARCH_QUOTA_CACHE.get("limit") or 200)
+    except ValueError:
+        return
+    with _JSEARCH_QUOTA_LOCK:
+        try:
+            lim_i = max(1, int(float(lim))) if lim is not None else int(_JSEARCH_QUOTA_CACHE.get("limit") or 200)
+        except ValueError:
+            return
         if lim_i < rem_i:
             lim_i = rem_i
         used_i = max(0, lim_i - rem_i)
-    except ValueError:
-        return
-    _JSEARCH_QUOTA_CACHE["limit"] = lim_i
-    _JSEARCH_QUOTA_CACHE["used"] = used_i
-    _JSEARCH_QUOTA_CACHE["remaining"] = rem_i
-    _JSEARCH_QUOTA_CACHE["reset_at"] = reset_at
-    _JSEARCH_QUOTA_CACHE["reset_seconds"] = reset_secs
-    _JSEARCH_QUOTA_CACHE["updated_at"] = utcnow().isoformat()
+        _JSEARCH_QUOTA_CACHE["limit"] = lim_i
+        _JSEARCH_QUOTA_CACHE["used"] = used_i
+        _JSEARCH_QUOTA_CACHE["remaining"] = rem_i
+        _JSEARCH_QUOTA_CACHE["reset_at"] = reset_at
+        _JSEARCH_QUOTA_CACHE["reset_seconds"] = reset_secs
+        _JSEARCH_QUOTA_CACHE["updated_at"] = utcnow().isoformat()
     if session is not None:
         save_jsearch_quota(session, used=used_i, limit=lim_i, remaining=rem_i, reset_at=reset_at, reset_seconds=reset_secs)
 
@@ -179,21 +201,25 @@ def get_aggregator_status(session: Session, *, cfg: PersonalConfig | None = None
     pcfg = cfg if cfg is not None else get_personal_config(session)
     serp_key = bool(os.getenv("SERPAPI_API_KEY", "").strip())
     serp_used, serp_limit = _get_real_serpapi_quota(session)
-    serp_source = "serpapi_account" if (serp_key and _SERPAPI_QUOTA_CACHE["used"] is not None) else "local_runs_estimate"
-    serp_reset_at = _SERPAPI_QUOTA_CACHE.get("reset_at") if serp_source == "serpapi_account" else None
+    with _SERPAPI_QUOTA_LOCK:
+        serp_snap = dict(_SERPAPI_QUOTA_CACHE)
+    serp_source = "serpapi_account" if (serp_key and serp_snap["used"] is not None) else "local_runs_estimate"
+    serp_reset_at = serp_snap.get("reset_at") if serp_source == "serpapi_account" else None
     serp_days_left = _days_until_reset(serp_reset_at) if serp_reset_at else None
 
     persisted_js = load_jsearch_quota(session)
+    with _JSEARCH_QUOTA_LOCK:
+        js_snap = dict(_JSEARCH_QUOTA_CACHE)
     if persisted_js:
         jsearch_limit = int(persisted_js.get("limit") or pcfg.jsearch_monthly_limit)
         jsearch_used = int(persisted_js.get("used") or 0)
         jsearch_source = "rapidapi_headers"
         jsearch_updated_at = persisted_js.get("updated_at")
-    elif _JSEARCH_QUOTA_CACHE["used"] is not None:
-        jsearch_limit = int(_JSEARCH_QUOTA_CACHE["limit"] or pcfg.jsearch_monthly_limit)
-        jsearch_used = int(_JSEARCH_QUOTA_CACHE["used"])
+    elif js_snap["used"] is not None:
+        jsearch_limit = int(js_snap["limit"] or pcfg.jsearch_monthly_limit)
+        jsearch_used = int(js_snap["used"])
         jsearch_source = "rapidapi_headers"
-        jsearch_updated_at = _JSEARCH_QUOTA_CACHE.get("updated_at")
+        jsearch_updated_at = js_snap.get("updated_at")
     else:
         jsearch_limit = int(pcfg.jsearch_monthly_limit)
         jsearch_used = _monthly_run_count(session, "jsearch")
@@ -1051,14 +1077,16 @@ def apply_jsearch_auto_paced_batch(
     """Single serialized SQLite writer transaction for auto-paced JSearch results + quota header persistence."""
     if batch.get("skipped"):
         return {"skipped": True, "reason": batch.get("reason", ""), "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "queries_run": 0, "credits_planned": 0, "errors": []}
-    if _JSEARCH_QUOTA_CACHE.get("used") is not None and _JSEARCH_QUOTA_CACHE.get("remaining") is not None:
+    with _JSEARCH_QUOTA_LOCK:
+        js_snap = dict(_JSEARCH_QUOTA_CACHE)
+    if js_snap.get("used") is not None and js_snap.get("remaining") is not None:
         save_jsearch_quota(
             session,
-            used=int(_JSEARCH_QUOTA_CACHE["used"]),
-            limit=int(_JSEARCH_QUOTA_CACHE["limit"] or 200),
-            remaining=int(_JSEARCH_QUOTA_CACHE["remaining"]),
-            reset_at=_JSEARCH_QUOTA_CACHE.get("reset_at"),
-            reset_seconds=_JSEARCH_QUOTA_CACHE.get("reset_seconds"),
+            used=int(js_snap["used"]),
+            limit=int(js_snap["limit"] or 200),
+            remaining=int(js_snap["remaining"]),
+            reset_at=js_snap.get("reset_at"),
+            reset_seconds=js_snap.get("reset_seconds"),
         )
     if batch.get("cooldown_code") in (429, 403):
         trip_domain_cooldown(session, "jsearch.p.rapidapi.com", status_code=int(batch["cooldown_code"]), hours=6, reason=f"HTTP {batch['cooldown_code']}")
