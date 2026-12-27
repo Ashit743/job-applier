@@ -16,7 +16,6 @@ backend/data/snapshots/
 *.db-wal
 *.db-shm
 *.sqlite3
-!backend/data/job_applier.db
 
 # Node / Frontend
 frontend/node_modules/
