@@ -46,6 +46,7 @@ def get_llm_status() -> dict[str, Any]:
         configured = bool(api_key)
     return {
         "configured": configured,
+        "mode": "llm" if configured else "template",
         "provider": provider if configured else "grounded_local",
         "model": model or ("" if not configured else "default"),
         "ollama_base_url": ollama_url if provider == "ollama" else "",
@@ -272,7 +273,9 @@ def generate_tailoring_pack(
     yrs = f"{profile.years_experience:g}" if profile and profile.years_experience else ""
     notice = (profile.notice_period if profile and profile.notice_period else "").strip()
 
-    focus_skills = ", ".join(matched[:6]) if matched else "Node.js, TypeScript, distributed systems, and cloud reliability"
+    profile_skills = _load_list(profile.skills_json) if profile else []
+    fallback_skills = ", ".join(profile_skills[:6]) if profile_skills else "backend systems and production reliability"
+    focus_skills = ", ".join(matched[:6]) if matched else fallback_skills
     summary_parts = [
         f"{cur_title} with {yrs + ' years ' if yrs else ''}of backend engineering experience"
         + (f" at {cur_co}" if cur_co else "")
@@ -310,7 +313,7 @@ def generate_tailoring_pack(
 
     return {
         "job_id": job.id,
-        "mode": "grounded_local",
+        "mode": "template",
         "provider": "grounded_local",
         "tailored_summary": tailored_summary,
         "cover_letter": cover_letter,

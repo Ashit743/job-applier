@@ -79,24 +79,66 @@ class TaskManager:
         self._kafka_done_ids: set[str] = set()
         self._kafka_error_labels: list[str] = []
 
+    def _copy_state_locked(self) -> dict[str, Any]:
+        return {
+            **self._state,
+            "logs": list(self._state["logs"]),
+            "kafka_stats": dict(self._state.get("kafka_stats") or _empty_kafka_stats()),
+        }
+
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return {
-                **self._state,
-                "logs": list(self._state["logs"]),
-                "kafka_stats": dict(self._state.get("kafka_stats") or _empty_kafka_stats()),
-            }
+            return self._copy_state_locked()
 
     def is_running(self) -> bool:
         with self._lock:
             return self._state["status"] == "running"
+
+    def acquire_stream_slot(self, *, kind: str, title: str, initial_phase: str = "Streaming...") -> str:
+        """Reserve single-flight lock for a synchronous SSE endpoint (prevents double sync)."""
+        with self._lock:
+            if self._state["status"] == "running":
+                raise TaskBusyError(self._copy_state_locked())
+            task_id = uuid.uuid4().hex[:12]
+            self._state = {
+                "task_id": task_id,
+                "kind": kind,
+                "title": title,
+                "status": "running",
+                "phase": initial_phase,
+                "done": 0,
+                "total": 0,
+                "current_label": "",
+                "logs": [],
+                "kafka_stats": _empty_kafka_stats(),
+                "kafka_run_id": "",
+                "kafka_expected": 0,
+                "summary": None,
+                "error": "",
+                "started_at": _utc_iso(),
+                "finished_at": None,
+                "cancel_requested": False,
+            }
+            self._kafka_done_ids = set()
+            self._kafka_error_labels = []
+            return task_id
+
+    def release_stream_slot(self, task_id: str, *, status: str = "completed", phase: str = "Completed", error: str = "") -> None:
+        with self._lock:
+            if self._state["task_id"] != task_id:
+                return
+            self._state["status"] = status
+            self._state["phase"] = phase
+            self._state["error"] = error[:400] if error else ""
+            self._state["current_label"] = ""
+            self._state["finished_at"] = _utc_iso()
 
     def request_cancel(self) -> dict[str, Any]:
         with self._lock:
             if self._state["status"] == "running":
                 self._state["cancel_requested"] = True
                 self._state["phase"] = "Cancelling after current step..."
-            return {**self._state, "logs": list(self._state["logs"])}
+            return self._copy_state_locked()
 
     def clear_finished(self) -> dict[str, Any]:
         with self._lock:
@@ -122,7 +164,7 @@ class TaskManager:
                 }
                 self._kafka_done_ids = set()
                 self._kafka_error_labels = []
-            return {**self._state, "logs": list(self._state["logs"])}
+            return self._copy_state_locked()
 
     def start_task(
         self,
@@ -134,7 +176,7 @@ class TaskManager:
     ) -> dict[str, Any]:
         with self._lock:
             if self._state["status"] == "running":
-                raise TaskBusyError({**self._state, "logs": list(self._state["logs"])})
+                raise TaskBusyError(self._copy_state_locked())
             task_id = uuid.uuid4().hex[:12]
             self._state = {
                 "task_id": task_id,
@@ -279,10 +321,10 @@ class TaskManager:
             if self._state["task_id"] is None:
                 return
             active_run = str(self._state.get("kafka_run_id") or "")
-            if active_run and run_id != active_run:
-                # Stale message from an earlier run; ignore for active UI/progress counters.
+            if not active_run or run_id != active_run:
+                # Ignore stale/unscoped messages when no matching Kafka run is active.
                 return
-            if active_run and command_id:
+            if command_id:
                 if command_id in self._kafka_done_ids:
                     return
                 self._kafka_done_ids.add(command_id)
@@ -299,10 +341,10 @@ class TaskManager:
             if increment_done and self._state["status"] == "running":
                 self._state["done"] += 1
                 exp = int(self._state.get("kafka_expected") or 0)
-                if active_run and exp > 0:
+                if exp > 0:
                     done_k = len(self._kafka_done_ids)
                     self._state["current_label"] = f"{entry.get('label') or 'kafka'} ({done_k}/{exp})"
-                    self._state["phase"] = f"Stage 1/3 · Go + Kafka fetching ({done_k}/{exp} boards ingested)"
+                    self._state["phase"] = f"Stage 1/6 · Go + Kafka fetching ({done_k}/{exp} boards ingested)"
             logs = self._state["logs"]
             logs.insert(0, entry)
             if len(logs) > 1000:

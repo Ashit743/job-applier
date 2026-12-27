@@ -210,7 +210,7 @@ def http_request_with_retry(
 
 
 def is_blocked_board_host(url: str, blocked_hosts: tuple[str, ...] = NEVER_FETCH_HOSTS) -> bool:
-    host = (urlsplit(url).hostname or "").lower()
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
     if not host:
         return True
     for pat in blocked_hosts:

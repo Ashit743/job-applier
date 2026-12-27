@@ -2,6 +2,10 @@
 
 A local-first **Job Discovery, Data Enrichment & Application Tracker** powered by **FastAPI + SQLite WAL + React/TypeScript**, with an **optional Go Fetcher Worker + Redpanda (Kafka)** event-driven backend (**Architecture v2**).
 
+> **Product Mode vs Systems Lab:**
+> - **Daily Job Search (`python` / `go_http`)** — fast, zero-Docker local app (`python` default, `go_http` for fastest syncs).
+> - **Systems Lab (`go_kafka`)** — opt-in Redpanda/Kafka durability, transactional outbox, DLQ, and scatter-gather practice (`uvicorn` runs without `--reload`).
+
 > **Architecture Docs:** [Architecture v2 — v1 → v2 Design, Diagrams & ADRs](./docs/ARCHITECTURE_V2.md) · [Phase 2 Kafka Runbook & Chaos Labs](./docs/PHASE2_RUNBOOK.md) · [Historical Handoff Notes](./HANDOFF.md)
 
 ## Key Highlights

@@ -1,13 +1,16 @@
 import csv
 import io
 import json
-from datetime import timedelta, timezone
+import shutil
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from sqlmodel import Session, select
 
-from ..database import get_session
+from ..config import RESUMES_DIR, SNAPSHOTS_DIR
+from ..database import DB_WRITE_LOCK, get_session
 from ..models import Application, Company, Contact, Job, JobSource, Profile, ResumeVariant, TimelineEvent, utcnow
 from ..serializers import app_to_read, job_to_read, parse_json_dict as _parse_json_dict
 from ..schemas import (
@@ -15,6 +18,8 @@ from ..schemas import (
     AlertImportRequest,
     AlertImportResponse,
     ApplicationRead,
+    BulkApplyRequest,
+    BulkApplyResponse,
     BulkStatusUpdate,
     ContactRead,
     JobCreate,
@@ -620,68 +625,168 @@ def bulk_update_status(
     return {"updated": updated}
 
 
+def _parse_follow_up_date(raw: Optional[str]) -> Optional[datetime]:
+    val = (raw or "").strip()
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid follow_up_date '{val}': expected ISO date or datetime.") from exc
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+@router.post("/bulk-apply", response_model=BulkApplyResponse)
+def bulk_apply_jobs(
+    payload: BulkApplyRequest, session: Session = Depends(get_session)
+) -> BulkApplyResponse:
+    """Mark multiple jobs applied in one atomic SQLite transaction with immutable resume snapshots."""
+    follow_up_dt = _parse_follow_up_date(payload.follow_up_date)
+    rv: Optional[ResumeVariant] = None
+    if payload.resume_id is not None:
+        rv = session.get(ResumeVariant, payload.resume_id)
+        if not rv:
+            raise HTTPException(status_code=404, detail="Selected resume variant not found")
+    else:
+        rv = _get_default_resume_variant(session)
+
+    # Deduplicate job IDs while preserving caller order.
+    unique_ids: list[int] = list(dict.fromkeys(payload.job_ids))
+    now = utcnow()
+    note_text = (payload.notes or "").strip()
+    updated = 0
+    failed: list[int] = []
+    skipped: list[int] = []
+
+    with DB_WRITE_LOCK:
+        for jid in unique_ids:
+            job = session.get(Job, jid)
+            if not job:
+                failed.append(jid)
+                continue
+            if job.status == "applied":
+                skipped.append(jid)
+                continue
+
+            prev = job.status
+            job.status = "applied"
+            job.skip_reason = ""
+            job.applied_at = job.applied_at or now
+            if follow_up_dt is not None:
+                job.follow_up_at = follow_up_dt
+            if note_text:
+                job.notes = f"{job.notes}\n{note_text}".strip() if (job.notes or "").strip() else note_text
+            job.updated_at = now
+
+            app_row = session.exec(select(Application).where(Application.job_id == jid)).first()
+            if not app_row:
+                app_row = Application(job_id=jid)
+
+            if rv is not None and (
+                payload.resume_id is not None or app_row.resume_variant_id is None
+            ) and app_row.resume_variant_id != rv.id:
+                app_row.resume_variant_id = rv.id
+                app_row.resume_snapshot_name = rv.file_name or rv.name
+                if rv.stored_name:
+                    src = (RESUMES_DIR / rv.stored_name).resolve()
+                    if RESUMES_DIR.resolve() in src.parents and src.exists():
+                        SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+                        snap_name = f"job{jid}_{uuid4().hex[:10]}{src.suffix}"
+                        shutil.copy2(src, SNAPSHOTS_DIR / snap_name)
+                        app_row.resume_snapshot_stored = snap_name
+
+            app_row.applied_at = app_row.applied_at or job.applied_at
+            if follow_up_dt is not None:
+                app_row.follow_up_at = follow_up_dt
+            if not app_row.source_snapshot:
+                app_row.source_snapshot = job.source or ""
+            if note_text:
+                app_row.notes = f"{app_row.notes}\n{note_text}".strip() if (app_row.notes or "").strip() else note_text
+            app_row.applied_hour_ist = _to_utc_dt(app_row.applied_at).astimezone(_IST_TZ).hour
+            app_row.updated_at = now
+
+            session.add(job)
+            session.add(app_row)
+            session.add(
+                TimelineEvent(
+                    job_id=jid,
+                    event_type="applied",
+                    summary=(
+                        f"Application submitted via bulk apply "
+                        f"(from '{prev}', snapshot: {app_row.resume_snapshot_name or 'none'})."
+                    ),
+                    occurred_at=now,
+                )
+            )
+            updated += 1
+        session.commit()
+
+    return BulkApplyResponse(updated=updated, failed=failed, skipped=skipped)
+
+
 @router.post("/rescore-all")
 def rescore_all_jobs(session: Session = Depends(get_session)) -> dict[str, object]:
     """Fast local $0 rescore of all active jobs using Scoring v6 without deleting, deactivating, or calling Gemini."""
-    profile = session.get(Profile, 1)
-    pcfg = get_personal_config(session)
-    jobs = session.exec(select(Job).where(Job.is_active == True)).all()  # noqa: E712
+    with DB_WRITE_LOCK:
+        profile = session.get(Profile, 1)
+        pcfg = get_personal_config(session)
+        jobs = session.exec(select(Job).where(Job.is_active == True)).all()  # noqa: E712
 
-    before_match: list[int] = []
-    after_match: list[int] = []
-    before_acc: list[int] = []
-    after_acc: list[int] = []
+        before_match: list[int] = []
+        after_match: list[int] = []
+        before_acc: list[int] = []
+        after_acc: list[int] = []
 
-    for job in jobs:
-        existing_meta = _parse_json_dict(job.match_details_json)
-        existing_av = existing_meta.get("ai_verdict")
-        existing_av_dict = existing_av if isinstance(existing_av, dict) else None
-        existing_sim = _preserve_embedding_sim(existing_meta)
-        raw_acc = existing_meta.get("acceptance_score")
-        before_match.append(int(job.match_score or 0))
-        before_acc.append(int(raw_acc) if isinstance(raw_acc, (int, float)) and not isinstance(raw_acc, bool) else 0)
+        for job in jobs:
+            existing_meta = _parse_json_dict(job.match_details_json)
+            existing_av = existing_meta.get("ai_verdict")
+            existing_av_dict = existing_av if isinstance(existing_av, dict) else None
+            existing_sim = _preserve_embedding_sim(existing_meta)
+            raw_acc = existing_meta.get("acceptance_score")
+            before_match.append(int(job.match_score or 0))
+            before_acc.append(int(raw_acc) if isinstance(raw_acc, (int, float)) and not isinstance(raw_acc, bool) else 0)
 
-        existing_enr = _parse_json_dict(job.enrichment_json)
-        enr = build_job_enrichment(
-            company_name=job.company_name,
-            title=job.title,
-            jd_raw=job.jd_raw,
-            salary_text=job.salary_text,
-            date_posted=job.date_posted,
-            discovered_at=job.discovered_at,
-            repost_count=int(job.repost_count or 0),
-            seen_count=int(job.seen_count or 1),
-            existing=existing_enr,
-            ai_verdict=existing_av_dict,
-            cfg=pcfg,
-        )
-        score, details = score_job(
-            profile,
-            company_name=job.company_name,
-            title=job.title,
-            location=job.location,
-            work_mode=job.work_mode,
-            jd_raw=job.jd_raw,
-            salary_text=job.salary_text,
-            date_posted=job.date_posted,
-            primary_apply_kind=job.primary_apply_kind or "board",
-            company_type=job.company_type or "unknown",
-            existing_ai_verdict=existing_av_dict,
-            comp_tier=str(enr.get("comp_tier") or ""),
-            est_25l_plus=bool(enr.get("est_25l_plus", False)),
-            embedding_sim=existing_sim,
-            cfg=pcfg,
-        )
-        job.match_score = score
-        job.match_details_json = json.dumps(details)
-        job.enrichment_json = json.dumps(enr)
-        session.add(job)
+            existing_enr = _parse_json_dict(job.enrichment_json)
+            enr = build_job_enrichment(
+                company_name=job.company_name,
+                title=job.title,
+                jd_raw=job.jd_raw,
+                salary_text=job.salary_text,
+                date_posted=job.date_posted,
+                discovered_at=job.discovered_at,
+                repost_count=int(job.repost_count or 0),
+                seen_count=int(job.seen_count or 1),
+                existing=existing_enr,
+                ai_verdict=existing_av_dict,
+                cfg=pcfg,
+            )
+            score, details = score_job(
+                profile,
+                company_name=job.company_name,
+                title=job.title,
+                location=job.location,
+                work_mode=job.work_mode,
+                jd_raw=job.jd_raw,
+                salary_text=job.salary_text,
+                date_posted=job.date_posted,
+                primary_apply_kind=job.primary_apply_kind or "board",
+                company_type=job.company_type or "unknown",
+                existing_ai_verdict=existing_av_dict,
+                comp_tier=str(enr.get("comp_tier") or ""),
+                est_25l_plus=bool(enr.get("est_25l_plus", False)),
+                embedding_sim=existing_sim,
+                cfg=pcfg,
+            )
+            job.match_score = score
+            job.match_details_json = json.dumps(details)
+            job.enrichment_json = json.dumps(enr)
+            session.add(job)
 
-        after_match.append(int(score))
-        new_acc = details.get("acceptance_score") if isinstance(details, dict) else 0
-        after_acc.append(int(new_acc) if isinstance(new_acc, (int, float)) and not isinstance(new_acc, bool) else 0)
+            after_match.append(int(score))
+            new_acc = details.get("acceptance_score") if isinstance(details, dict) else 0
+            after_acc.append(int(new_acc) if isinstance(new_acc, (int, float)) and not isinstance(new_acc, bool) else 0)
 
-    session.commit()
+        session.commit()
     count = len(jobs)
     return {
         "rescored": count,

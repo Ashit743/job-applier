@@ -87,8 +87,10 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
     }
 
     Write-Host "0/3 Starting Go Fetcher Worker ($fetchBackend) on $goFetcherUrl ..." -ForegroundColor Cyan
-    if ($isUnix) {
-        $goLog = Join-Path $root ".fetcher.log"
+    $prevFetchBackend = $env:FETCH_BACKEND
+    $prevKafkaBrokers = $env:KAFKA_BROKERS
+    $prevKafkaGroup = $env:KAFKA_GROUP_ID
+    try {
         $env:FETCH_BACKEND = $fetchBackend
         if ($fetchBackend -eq "go_kafka") {
             $env:KAFKA_BROKERS = $kafkaBrokers
@@ -96,16 +98,18 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
         } else {
             Remove-Item Env:KAFKA_BROKERS -ErrorAction SilentlyContinue
         }
-        $goProc = Start-Process -FilePath $fetcherBin -WorkingDirectory $fetcherDir -RedirectStandardOutput $goLog -RedirectStandardError $goLog -PassThru
-        $goProc.Id | Set-Content (Join-Path $root ".fetcher.pid")
-    } else {
-        $goEnvCmd = if ($fetchBackend -eq "go_kafka") {
-            "`$env:KAFKA_BROKERS='$kafkaBrokers'; `$env:KAFKA_GROUP_ID='$kafkaGroupId';"
+        if ($isUnix) {
+            $goLog = Join-Path $root ".fetcher.log"
+            $goProc = Start-Process -FilePath $fetcherBin -WorkingDirectory $fetcherDir -RedirectStandardOutput $goLog -RedirectStandardError $goLog -PassThru
         } else {
-            "Remove-Item Env:KAFKA_BROKERS -ErrorAction SilentlyContinue;"
+            # Pass env vars via inherited process environment block (no fragile string quoting).
+            $goProc = Start-Process -FilePath $fetcherBin -WorkingDirectory $fetcherDir -PassThru
         }
-        $goProc = Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$fetcherDir'; $goEnvCmd & '$fetcherBin'" -PassThru
         $goProc.Id | Set-Content (Join-Path $root ".fetcher.pid")
+    } finally {
+        $env:FETCH_BACKEND = $prevFetchBackend
+        $env:KAFKA_BROKERS = $prevKafkaBrokers
+        $env:KAFKA_GROUP_ID = $prevKafkaGroup
     }
 
     $goReady = $false
@@ -128,24 +132,37 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
 }
 
 Write-Host "1/3 Starting FastAPI backend (FETCH_BACKEND=$fetchBackend) on http://127.0.0.1:8000 ..." -ForegroundColor Cyan
-if ($isUnix) {
-    $beLog = Join-Path $root ".backend.log"
-    $feLog = Join-Path $root ".frontend.log"
+# Disable uvicorn --reload in go_kafka mode so watcher restarts cannot spawn duplicate Kafka consumers.
+$uvicornArgs = @("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000")
+if ($fetchBackend -ne "go_kafka") {
+    $uvicornArgs += "--reload"
+}
+$prevBeFetch = $env:FETCH_BACKEND
+$prevBeGoUrl = $env:GO_FETCHER_URL
+$prevBeKafka = $env:KAFKA_BROKERS
+$prevBePyGroup = $env:KAFKA_PY_GROUP_ID
+try {
     $env:FETCH_BACKEND = $fetchBackend
     $env:GO_FETCHER_URL = $goFetcherUrl
     if ($fetchBackend -eq "go_kafka") {
         $env:KAFKA_BROKERS = $kafkaBrokers
         $env:KAFKA_PY_GROUP_ID = $kafkaPyGroupId
+    } else {
+        Remove-Item Env:KAFKA_BROKERS -ErrorAction SilentlyContinue
     }
-    $beProc = Start-Process -FilePath $venvPython -ArgumentList "-m","uvicorn","app.main:app","--reload","--host","127.0.0.1","--port","8000" -WorkingDirectory $backendDir -RedirectStandardOutput $beLog -RedirectStandardError $beLog -PassThru
-    $beProc.Id | Set-Content (Join-Path $root ".backend.pid")
-} else {
-    $beEnvCmd = "`$env:FETCH_BACKEND='$fetchBackend'; `$env:GO_FETCHER_URL='$goFetcherUrl';"
-    if ($fetchBackend -eq "go_kafka") {
-        $beEnvCmd += " `$env:KAFKA_BROKERS='$kafkaBrokers'; `$env:KAFKA_PY_GROUP_ID='$kafkaPyGroupId';"
+    if ($isUnix) {
+        $beLog = Join-Path $root ".backend.log"
+        $feLog = Join-Path $root ".frontend.log"
+        $beProc = Start-Process -FilePath $venvPython -ArgumentList $uvicornArgs -WorkingDirectory $backendDir -RedirectStandardOutput $beLog -RedirectStandardError $beLog -PassThru
+    } else {
+        $beProc = Start-Process -FilePath $venvPython -ArgumentList $uvicornArgs -WorkingDirectory $backendDir -PassThru
     }
-    $beProc = Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$backendDir'; $beEnvCmd & '$venvPython' -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000" -PassThru
     $beProc.Id | Set-Content (Join-Path $root ".backend.pid")
+} finally {
+    $env:FETCH_BACKEND = $prevBeFetch
+    $env:GO_FETCHER_URL = $prevBeGoUrl
+    $env:KAFKA_BROKERS = $prevBeKafka
+    $env:KAFKA_PY_GROUP_ID = $prevBePyGroup
 }
 
 Write-Host "    Waiting for backend /api/health to be ready..." -ForegroundColor DarkGray
@@ -170,10 +187,10 @@ Write-Host "    Backend is UP!" -ForegroundColor Green
 Write-Host "2/3 Starting Vite frontend on http://127.0.0.1:5173 ..." -ForegroundColor Cyan
 if ($isUnix) {
     $feProc = Start-Process -FilePath $npmCmd -ArgumentList "run","dev" -WorkingDirectory $frontendDir -RedirectStandardOutput $feLog -RedirectStandardError $feLog -PassThru
-    $feProc.Id | Set-Content (Join-Path $root ".frontend.pid")
 } else {
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$frontendDir'; if (Test-Path '$nodeDirFallback') { `$env:PATH = '$nodeDirFallback;' + `$env:PATH }; & '$npmCmd' run dev"
+    $feProc = Start-Process -FilePath $npmCmd -ArgumentList @("run", "dev") -WorkingDirectory $frontendDir -PassThru
 }
+$feProc.Id | Set-Content (Join-Path $root ".frontend.pid")
 
 $frontendReady = $false
 for ($i = 0; $i -lt 25; $i++) {

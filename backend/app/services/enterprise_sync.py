@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 from sqlmodel import Session, select
 
+from ..database import DB_WRITE_LOCK
 from ..models import Application, Job, Profile, TimelineEvent
 from .ats import canonicalize_url, infer_work_mode
 from .ats_sync import strip_html
@@ -1372,8 +1373,27 @@ def apply_enterprise_portal_batch(
     *,
     profile: Profile | None,
     cfg: "PersonalConfig | None" = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Single serialized SQLite writer transaction for ONE fetched enterprise portal batch."""
+    with DB_WRITE_LOCK:
+        return _apply_enterprise_portal_batch_unlocked(
+            session,
+            batch,
+            profile=profile,
+            cfg=cfg,
+            commit=commit,
+        )
+
+
+def _apply_enterprise_portal_batch_unlocked(
+    session: Session,
+    batch: dict[str, Any],
+    *,
+    profile: Profile | None,
+    cfg: "PersonalConfig | None" = None,
+    commit: bool = True,
+) -> dict[str, Any]:
     portal_key = batch["portal"]
     company_name = batch["company_name"]
     host = batch["host"]
@@ -1381,7 +1401,7 @@ def apply_enterprise_portal_batch(
     st = batch.get("status", "ok")
 
     if st == "cooldown":
-        record_sync_run(session, source_name=portal_key, company_name=company_name, status="cooldown", error=batch.get("error") or "")
+        record_sync_run(session, source_name=portal_key, company_name=company_name, status="cooldown", error=batch.get("error") or "", commit=commit)
         return {
             "portal": portal_key,
             "company_name": company_name,
@@ -1402,6 +1422,7 @@ def apply_enterprise_portal_batch(
             status="ok",
             duration_ms=int(batch.get("duration_ms") or 0),
             page_logs_json=collector.page_logs_json(),
+            commit=commit,
         )
         return {
             "portal": portal_key,
@@ -1426,7 +1447,7 @@ def apply_enterprise_portal_batch(
             "etag": str(new_sm_meta.get("etag") or ""),
             "last_modified": str(new_sm_meta.get("last_modified") or ""),
         }
-        set_setting(session, cache_key, cur_cache)
+        set_setting(session, cache_key, cur_cache, commit=commit)
 
     if st != "ok":
         if batch.get("cooldown_code") in (429, 403):
@@ -1436,6 +1457,7 @@ def apply_enterprise_portal_batch(
                 status_code=int(batch["cooldown_code"]),
                 hours=int(batch.get("cooldown_hours") or 6),
                 reason=f"HTTP {batch['cooldown_code']}",
+                commit=commit,
             )
         record_sync_run(
             session,
@@ -1445,6 +1467,7 @@ def apply_enterprise_portal_batch(
             duration_ms=int(batch.get("duration_ms") or 0),
             error=batch.get("error") or "",
             page_logs_json=collector.page_logs_json(),
+            commit=commit,
         )
         return {
             "portal": portal_key,
@@ -1481,7 +1504,7 @@ def apply_enterprise_portal_batch(
                 continue
         kept.append(p)
 
-    stats = ingest_postings(session, kept, profile=profile, source_label=portal_key, collector=collector)
+    stats = ingest_postings(session, kept, profile=profile, source_label=portal_key, collector=collector, commit=commit)
     expired_count = 0
     if portal_key != "sitemap_jsonld" and len(postings) >= 1:
         miss_threshold = max(1, int(pcfg.missed_sync_expire_threshold or 2))
@@ -1523,7 +1546,10 @@ def apply_enterprise_portal_batch(
                         ej.closed_at = now_diff
                         expired_count += 1
                 session.add(ej)
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     total_filtered = pre_filtered + stats["filtered_out"]
     record_sync_run(
         session,
@@ -1539,6 +1565,7 @@ def apply_enterprise_portal_batch(
         rejection_counts=collector.counts,
         rejection_samples=collector.samples,
         page_logs_json=collector.page_logs_json(),
+        commit=commit,
     )
     return {
         "portal": portal_key,

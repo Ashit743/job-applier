@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 from sqlmodel import Session, select
 
+from ..database import DB_WRITE_LOCK
 from ..models import Application, Company, Job, Profile, TimelineEvent
 from .app_config import get_personal_config
 from .ats import canonicalize_url, infer_work_mode
@@ -73,6 +74,11 @@ def strip_html(raw: str) -> str:
     text = TAG_RE.sub("", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def _is_partial_feed(fetched_count: int, tracked_count: int) -> bool:
+    """Skip Layer 1 feed-diff expiry when a feed looks truncated (<50% of >=5 active roles)."""
+    return tracked_count >= 5 and fetched_count < (0.5 * tracked_count)
 
 
 def validate_board_slug(slug: str) -> str:
@@ -622,37 +628,45 @@ def sync_company_jobs(
                 Job.is_active == True,  # noqa: E712
             )
         ).all()
-        for tj in tracked:
-            still_present = (
-                (tj.external_id and tj.external_id in all_live_ids)
-                or (tj.canonical_url in live_canonical_urls)
+        if _is_partial_feed(result["fetched"], len(tracked)):
+            note = (
+                f"Skipped auto-expiry: partial feed detected "
+                f"({result['fetched']} fetched vs {len(tracked)} active tracked roles)."
             )
-            if still_present:
-                tj.last_seen_in_feed_at = now_diff
-                tj.missed_sync_count = 0
-                tj.listing_closed = False
-                session.add(tj)
-            else:
-                tj.missed_sync_count = int(tj.missed_sync_count or 0) + 1
-                if tj.missed_sync_count >= miss_threshold:
-                    was_closed = bool(tj.listing_closed)
-                    tj.listing_closed = True
-                    has_app = (
-                        tj.id is not None
-                        and session.exec(select(Application.id).where(Application.job_id == tj.id).limit(1)).first() is not None
-                    )
-                    if not was_closed and tj.id is not None:
-                        session.add(TimelineEvent(
-                            job_id=tj.id,
-                            event_type="auto_expired",
-                            summary=f"Absent from {company.ats_type} feed for {tj.missed_sync_count} consecutive sync(s) — marked Listing Closed.",
-                            occurred_at=now_diff,
-                        ))
-                    if tj.status == "discovered" and not has_app:
-                        tj.is_active = False
-                        tj.closed_at = now_diff
-                        expired_count += 1
-                session.add(tj)
+            logger.warning("%s · %s: %s", company.ats_type, company.name, note)
+            result["feed_diff_note"] = note
+        else:
+            for tj in tracked:
+                still_present = (
+                    (tj.external_id and tj.external_id in all_live_ids)
+                    or (tj.canonical_url in live_canonical_urls)
+                )
+                if still_present:
+                    tj.last_seen_in_feed_at = now_diff
+                    tj.missed_sync_count = 0
+                    tj.listing_closed = False
+                    session.add(tj)
+                else:
+                    tj.missed_sync_count = int(tj.missed_sync_count or 0) + 1
+                    if tj.missed_sync_count >= miss_threshold:
+                        was_closed = bool(tj.listing_closed)
+                        tj.listing_closed = True
+                        has_app = (
+                            tj.id is not None
+                            and session.exec(select(Application.id).where(Application.job_id == tj.id).limit(1)).first() is not None
+                        )
+                        if not was_closed and tj.id is not None:
+                            session.add(TimelineEvent(
+                                job_id=tj.id,
+                                event_type="auto_expired",
+                                summary=f"Absent from {company.ats_type} feed for {tj.missed_sync_count} consecutive sync(s) — marked Listing Closed.",
+                                occurred_at=now_diff,
+                            ))
+                        if tj.status == "discovered" and not has_app:
+                            tj.is_active = False
+                            tj.closed_at = now_diff
+                            expired_count += 1
+                    session.add(tj)
 
     now_ok = datetime.now(timezone.utc)
     company.last_synced_at = now_ok
@@ -1094,8 +1108,35 @@ def apply_company_board_batch(
     title_keywords: list[str] | None = None,
     exclude_blocked: bool = True,
     cfg: "PersonalConfig | None" = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Single serialized SQLite writer transaction for ONE fetched ATS board batch."""
+    with DB_WRITE_LOCK:
+        return _apply_company_board_batch_unlocked(
+            session,
+            company,
+            batch,
+            profile=profile,
+            location_keywords=location_keywords,
+            title_keywords=title_keywords,
+            exclude_blocked=exclude_blocked,
+            cfg=cfg,
+            commit=commit,
+        )
+
+
+def _apply_company_board_batch_unlocked(
+    session: Session,
+    company: Company,
+    batch: dict[str, Any],
+    *,
+    profile: Profile | None = None,
+    location_keywords: list[str] | None = None,
+    title_keywords: list[str] | None = None,
+    exclude_blocked: bool = True,
+    cfg: "PersonalConfig | None" = None,
+    commit: bool = True,
+) -> dict[str, Any]:
     result: dict[str, Any] = {
         "company_id": company.id,
         "company_name": company.name,
@@ -1124,6 +1165,7 @@ def apply_company_board_batch(
             status="cooldown",
             error=result["error"] or "",
             page_logs_json=collector.page_logs_json(),
+            commit=commit,
         )
         return result
 
@@ -1135,6 +1177,7 @@ def apply_company_board_batch(
                 status_code=int(batch["cooldown_code"]),
                 hours=6,
                 reason=batch.get("cooldown_msg") or f"HTTP {batch['cooldown_code']}",
+                commit=commit,
             )
         now_err = datetime.now(timezone.utc)
         company.board_health = batch.get("err_health") or "error"
@@ -1152,6 +1195,7 @@ def apply_company_board_batch(
             duration_ms=int(batch.get("duration_ms") or 0),
             error=result["error"] or "",
             page_logs_json=collector.page_logs_json(),
+            commit=commit,
         )
         return result
 
@@ -1214,6 +1258,7 @@ def apply_company_board_batch(
         source_label="ats_sync",
         exclude_blocked=exclude_blocked,
         collector=collector,
+        commit=commit,
     )
 
     expired_count = 0
@@ -1227,37 +1272,45 @@ def apply_company_board_batch(
                 Job.is_active == True,  # noqa: E712
             )
         ).all()
-        for tj in tracked:
-            still_present = (
-                (tj.external_id and tj.external_id in all_live_ids)
-                or (tj.canonical_url in live_canonical_urls)
+        if _is_partial_feed(result["fetched"], len(tracked)):
+            note = (
+                f"Skipped auto-expiry: partial feed detected "
+                f"({result['fetched']} fetched vs {len(tracked)} active tracked roles)."
             )
-            if still_present:
-                tj.last_seen_in_feed_at = now_diff
-                tj.missed_sync_count = 0
-                tj.listing_closed = False
-                session.add(tj)
-            else:
-                tj.missed_sync_count = int(tj.missed_sync_count or 0) + 1
-                if tj.missed_sync_count >= miss_threshold:
-                    was_closed = bool(tj.listing_closed)
-                    tj.listing_closed = True
-                    has_app = (
-                        tj.id is not None
-                        and session.exec(select(Application.id).where(Application.job_id == tj.id).limit(1)).first() is not None
-                    )
-                    if not was_closed and tj.id is not None:
-                        session.add(TimelineEvent(
-                            job_id=tj.id,
-                            event_type="auto_expired",
-                            summary=f"Absent from {company.ats_type} feed for {tj.missed_sync_count} consecutive sync(s) — marked Listing Closed.",
-                            occurred_at=now_diff,
-                        ))
-                    if tj.status == "discovered" and not has_app:
-                        tj.is_active = False
-                        tj.closed_at = now_diff
-                        expired_count += 1
-                session.add(tj)
+            logger.warning("%s · %s: %s", company.ats_type, company.name, note)
+            result["feed_diff_note"] = note
+        else:
+            for tj in tracked:
+                still_present = (
+                    (tj.external_id and tj.external_id in all_live_ids)
+                    or (tj.canonical_url in live_canonical_urls)
+                )
+                if still_present:
+                    tj.last_seen_in_feed_at = now_diff
+                    tj.missed_sync_count = 0
+                    tj.listing_closed = False
+                    session.add(tj)
+                else:
+                    tj.missed_sync_count = int(tj.missed_sync_count or 0) + 1
+                    if tj.missed_sync_count >= miss_threshold:
+                        was_closed = bool(tj.listing_closed)
+                        tj.listing_closed = True
+                        has_app = (
+                            tj.id is not None
+                            and session.exec(select(Application.id).where(Application.job_id == tj.id).limit(1)).first() is not None
+                        )
+                        if not was_closed and tj.id is not None:
+                            session.add(TimelineEvent(
+                                job_id=tj.id,
+                                event_type="auto_expired",
+                                summary=f"Absent from {company.ats_type} feed for {tj.missed_sync_count} consecutive sync(s) — marked Listing Closed.",
+                                occurred_at=now_diff,
+                            ))
+                        if tj.status == "discovered" and not has_app:
+                            tj.is_active = False
+                            tj.closed_at = now_diff
+                            expired_count += 1
+                    session.add(tj)
 
     now_ok = datetime.now(timezone.utc)
     company.last_synced_at = now_ok
@@ -1273,7 +1326,10 @@ def apply_company_board_batch(
     else:
         company.board_health = "ok_zero_blr"
     session.add(company)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
 
     result["added"] = stats["added"]
     result["merged"] = stats["merged"]
@@ -1296,6 +1352,7 @@ def apply_company_board_batch(
         rejection_counts=collector.counts,
         rejection_samples=collector.samples,
         page_logs_json=collector.page_logs_json(),
+        commit=commit,
     )
     return result
 

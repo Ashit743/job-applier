@@ -1,3 +1,4 @@
+import asyncio
 from collections import deque
 import csv
 import io
@@ -6,7 +7,7 @@ import threading
 import time
 from typing import Any, Optional
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
 
@@ -413,29 +414,43 @@ def on_demand_sync_endpoint(
 
 @router.post("/sourcing/on-demand-sync/stream")
 def on_demand_sync_stream_endpoint(payload: OnDemandSyncRequest) -> StreamingResponse:
-    if task_manager.is_running():
-        raise HTTPException(
-            status_code=409,
-            detail=f"Another job is already running: {task_manager.get_snapshot().get('title')}",
+    try:
+        slot_id = task_manager.acquire_stream_slot(
+            kind="on_demand_sync_stream",
+            title="On-Demand Sync (Stream)",
+            initial_phase="Starting Stage 1/6 · Fetch sources",
         )
+    except TaskBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     def event_gen():
-        with Session(engine) as stream_session:
-            for evt in iter_on_demand_sync_events(
-                stream_session,
-                include_ats=payload.include_ats,
-                include_weekly_boards=payload.include_weekly_boards,
-                include_enterprise=payload.include_enterprise,
-                include_enrich=payload.include_enrich,
-                include_queries=payload.include_queries,
-                include_gmail=payload.include_gmail,
-                include_ai_verify=payload.include_ai_verify,
-                ai_verify_limit=payload.ai_verify_limit,
-                filter_by_profile=payload.filter_by_profile,
-                prune_stale=payload.prune_stale,
-                max_age_days=payload.max_age_days,
-            ):
-                yield f"data: {json.dumps(evt)}\n\n"
+        final_status = "completed"
+        final_phase = "Completed"
+        final_err = ""
+        try:
+            with Session(engine) as stream_session:
+                for evt in iter_on_demand_sync_events(
+                    stream_session,
+                    include_ats=payload.include_ats,
+                    include_weekly_boards=payload.include_weekly_boards,
+                    include_enterprise=payload.include_enterprise,
+                    include_enrich=payload.include_enrich,
+                    include_queries=payload.include_queries,
+                    include_gmail=payload.include_gmail,
+                    include_ai_verify=payload.include_ai_verify,
+                    ai_verify_limit=payload.ai_verify_limit,
+                    filter_by_profile=payload.filter_by_profile,
+                    prune_stale=payload.prune_stale,
+                    max_age_days=payload.max_age_days,
+                ):
+                    yield f"data: {json.dumps(evt)}\n\n"
+        except Exception as exc:
+            final_status = "failed"
+            final_phase = "Failed"
+            final_err = str(exc)
+            raise
+        finally:
+            task_manager.release_stream_slot(slot_id, status=final_status, phase=final_phase, error=final_err)
 
     return StreamingResponse(
         event_gen(),
@@ -936,7 +951,7 @@ def start_on_demand_sync_task(payload: OnDemandSyncRequest) -> dict[str, Any]:
             ):
                 etype = evt.get("type")
                 if etype == "plan":
-                    ctx.set_plan(total=int(evt.get("total_steps") or 0), phase="Starting Stage 1/3 · Wide Fetch")
+                    ctx.set_plan(total=int(evt.get("total_steps") or 0), phase="Starting Stage 1/6 · Fetch sources")
                 elif etype == "phase":
                     ctx.set_phase(str(evt.get("label") or ""), total=evt.get("total_steps"))
                 elif etype == "step_start":
@@ -1373,11 +1388,12 @@ def start_resolve_alerts_task(
 
 
 @router.get("/events")
-def stream_task_events(
+async def stream_task_events(
+    request: Request,
     interval_secs: float = Query(default=1.0, ge=0.05, le=10.0),
     max_events: int = Query(default=0, ge=0, le=100),
 ) -> StreamingResponse:
-    """Browser EventSource-compatible SSE feed for sync + Gemini task state (polling stays supported)."""
+    """Browser EventSource-compatible async SSE feed emitting scoped task/sync/gemini deltas."""
 
     def _digest(snap: dict[str, Any]) -> tuple[Any, ...]:
         ks = snap.get("kafka_stats") or {}
@@ -1396,23 +1412,35 @@ def stream_task_events(
             snap.get("error"),
         )
 
-    def _event_gen():
+    async def _event_gen():
+        yield "retry: 3000\n\n"
         sent = 0
-        last_sig: tuple[Any, ...] | None = None
+        last_sync_sig: tuple[Any, ...] | None = None
+        last_gem_sig: tuple[Any, ...] | None = None
         while max_events == 0 or sent < max_events:
+            if await request.is_disconnected():
+                break
             sync_snap = task_manager.get_snapshot()
             gem_snap = gemini_task_manager.get_snapshot()
-            sig = (_digest(sync_snap), _digest(gem_snap))
-            if sig != last_sig:
-                last_sig = sig
+            sync_sig = _digest(sync_snap)
+            gem_sig = _digest(gem_snap)
+            sync_changed = sync_sig != last_sync_sig
+            gem_changed = gem_sig != last_gem_sig
+            last_sync_sig = sync_sig
+            last_gem_sig = gem_sig
+
+            if sync_changed and gem_changed:
                 payload = {"sync": sync_snap, "gemini": gem_snap}
                 yield f"event: task_snapshot\ndata: {json.dumps(payload)}\n\n"
-                sent += 1
+            elif sync_changed:
+                yield f"event: sync_snapshot\ndata: {json.dumps(sync_snap)}\n\n"
+            elif gem_changed:
+                yield f"event: gemini_snapshot\ndata: {json.dumps(gem_snap)}\n\n"
             else:
                 yield ": keepalive\n\n"
-                sent += 1
+            sent += 1
             if max_events == 0 or sent < max_events:
-                time.sleep(interval_secs)
+                await asyncio.sleep(interval_secs)
 
     return StreamingResponse(
         _event_gen(),

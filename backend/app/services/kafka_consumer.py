@@ -30,8 +30,17 @@ from .task_manager import TaskManager, task_manager
 logger = logging.getLogger(__name__)
 
 
-def apply_fetch_batch_result(session: Session, result: FetchBatchResult) -> dict[str, Any] | None:
-    """Apply one FetchBatchResult from jobs.raw into SQLite using existing single-writer helpers."""
+def apply_fetch_batch_result(
+    session: Session,
+    result: FetchBatchResult,
+    *,
+    commit: bool = False,
+) -> dict[str, Any] | None:
+    """Apply one FetchBatchResult from jobs.raw into SQLite using existing single-writer helpers.
+
+    Defaults to commit=False so ingest_raw_result_idempotent commits domain writes and
+    ProcessedEvent together in a single atomic SQLite transaction.
+    """
     profile = session.exec(select(Profile)).first()
     pcfg = get_personal_config(session)
 
@@ -68,6 +77,7 @@ def apply_fetch_batch_result(session: Session, result: FetchBatchResult) -> dict
             location_keywords=pcfg.target_cities,
             title_keywords=pcfg.eng_title_keywords,
             cfg=pcfg,
+            commit=commit,
         )
 
     if result.target_type in ("enterprise_portal", "sitemap_jsonld"):
@@ -85,7 +95,7 @@ def apply_fetch_batch_result(session: Session, result: FetchBatchResult) -> dict
             "label": result.company_name,
         }
         batch = result_to_enterprise_batch(portal, result)
-        return apply_enterprise_portal_batch(session, batch, profile=profile, cfg=pcfg)
+        return apply_enterprise_portal_batch(session, batch, profile=profile, cfg=pcfg, commit=commit)
 
     logger.info("Ignoring unsupported jobs.raw target_type=%r command_id=%s", result.target_type, result.command_id)
     return None
@@ -149,7 +159,7 @@ class KafkaResultProcessor:
                             "stage": "kafka_ingest",
                             "index": 0,
                             "total": 0,
-                            "label": f"jobs.raw · {res.source_name} · {res.company_name}",
+                            "label": f"{res.source_name} · {res.company_name}",
                             "status": "error" if err_val else "ok",
                             "fetched": fetched_n,
                             "added": added_n,
@@ -168,6 +178,38 @@ class KafkaResultProcessor:
                         is_error=bool(err_val),
                         increment_done=True,
                     )
+            elif outcome == "dlq" and self.task_mgr is not None:
+                # Best-effort parse so a DLQ'd jobs.raw message still advances the Scatter-Gather barrier.
+                try:
+                    raw_obj = json.loads(value.decode("utf-8", errors="replace"))
+                except Exception:
+                    raw_obj = None
+                if isinstance(raw_obj, dict):
+                    dlq_run_id = str(raw_obj.get("run_id") or "").strip()
+                    dlq_cmd_id = str(raw_obj.get("command_id") or "").strip()
+                    if dlq_run_id and dlq_cmd_id:
+                        dlq_src = str(raw_obj.get("source_name") or "unknown").strip()
+                        dlq_co = str(raw_obj.get("company_name") or key or "unknown").strip()
+                        self.task_mgr.record_kafka_ingest(
+                            {
+                                "stage": "kafka_ingest",
+                                "index": 0,
+                                "total": 0,
+                                "label": f"{dlq_src} · {dlq_co}",
+                                "status": "error",
+                                "fetched": 0,
+                                "added": 0,
+                                "merged": 0,
+                                "filtered_out": 0,
+                                "expired": 0,
+                                "duration_ms": 0,
+                                "error": "Routed to jobs.dlq (invalid payload)",
+                            },
+                            run_id=dlq_run_id,
+                            command_id=dlq_cmd_id,
+                            is_error=True,
+                            increment_done=True,
+                        )
             return outcome in ("processed", "duplicate", "dlq")
 
         if topic == TOPIC_FETCH_EVENTS:

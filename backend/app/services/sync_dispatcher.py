@@ -100,7 +100,7 @@ class GoKafkaSyncDispatcher:
         self._session = session
         self._producer = producer
 
-    def enqueue_and_flush(self, request: FetchBatchRequest) -> dict[str, int]:
+    def enqueue_and_flush(self, request: FetchBatchRequest) -> dict[str, Any]:
         from .kafka_events import (
             ConfluentKafkaProducer,
             OutboxRelay,
@@ -110,17 +110,46 @@ class GoKafkaSyncDispatcher:
 
         if self._session is None:
             raise RuntimeError("GoKafkaSyncDispatcher requires a SQLModel Session for outbox persistence.")
-        part_key = request.targets[0].host if request.targets else request.run_id
-        enqueue_outbox_event(
-            self._session,
-            topic=TOPIC_SYNC_REQUESTED,
-            partition_key=part_key,
-            payload=request.model_dump(mode="json"),
-            event_id=request.command_id,
-            commit=True,
-        )
+        enqueued_rows = []
+        if len(request.targets) <= 1:
+            part_key = request.targets[0].host if request.targets else request.run_id
+            enqueued_rows.append(
+                enqueue_outbox_event(
+                    self._session,
+                    topic=TOPIC_SYNC_REQUESTED,
+                    partition_key=part_key,
+                    payload=request.model_dump(mode="json"),
+                    event_id=request.command_id,
+                    commit=False,
+                )
+            )
+        else:
+            for target in request.targets:
+                single_payload = {
+                    "schema_version": request.schema_version,
+                    "command_id": target.command_id,
+                    "run_id": request.run_id,
+                    "targets": [target.model_dump(mode="json")],
+                }
+                enqueued_rows.append(
+                    enqueue_outbox_event(
+                        self._session,
+                        topic=TOPIC_SYNC_REQUESTED,
+                        partition_key=target.host or request.run_id,
+                        payload=single_payload,
+                        event_id=target.command_id,
+                        commit=False,
+                    )
+                )
+        self._session.flush()
+        event_ids = [r.id for r in enqueued_rows if r.id is not None]
+        self._session.commit()
         producer = self._producer if self._producer is not None else ConfluentKafkaProducer()
-        return OutboxRelay(producer).flush_pending(self._session)
+        return OutboxRelay(producer).flush_pending(
+            self._session,
+            limit=max(500, len(event_ids) + 50),
+            event_ids=event_ids,
+        )
 
     def fetch_batch(self, request: FetchBatchRequest) -> list[FetchBatchResult]:
         raise RuntimeError(
@@ -201,17 +230,24 @@ def result_to_ats_batch(snap: dict[str, Any], result: FetchBatchResult) -> dict[
         }
         for p in result.postings
     ]
+    err_low = (result.error or "").lower()
     err_health = "error"
     http_status = result.cooldown_code
     if result.error_type == "rate_limited_429":
-        err_health = "rate_limited"
+        err_health = "rate_limited_429"
         http_status = 429
     elif result.error_type == "blocked_403":
-        err_health = "blocked"
+        err_health = "blocked_403"
         http_status = 403
     elif result.error_type == "slug_404":
-        err_health = "not_found"
+        err_health = "slug_404"
         http_status = 404
+    elif result.error_type == "parse_error":
+        err_health = "parse_error"
+    elif "timeout" in err_low or "timed out" in err_low or "deadline exceeded" in err_low:
+        err_health = "timeout_error"
+    elif "no such host" in err_low or "getaddrinfo failed" in err_low or "name or service not known" in err_low:
+        err_health = "dns_error"
     return {
         "company_id": snap.get("id"),
         "company_name": comp_name,

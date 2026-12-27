@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import re
 import time
@@ -786,6 +787,35 @@ _CLOSED_LISTING_PHRASES = (
 )
 
 
+def _detect_closed_listing_phrase(raw_html: str) -> str | None:
+    """Inspect title, h1, and main visible text for closed-listing phrases (ignoring nav/footer/script/style)."""
+    if not raw_html:
+        return None
+    sample = raw_html[:120000]
+    cleaned = re.sub(r"<!--.*?-->", " ", sample, flags=re.DOTALL)
+    cleaned = re.sub(
+        r"<(script|style|noscript|footer|nav)\b[^>]*>.*?</\1>",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    chunks: list[str] = []
+    title_m = re.search(r"<title\b[^>]*>(.*?)</title>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    if title_m:
+        chunks.append(title_m.group(1))
+    for h1_m in re.finditer(r"<h1\b[^>]*>(.*?)</h1>", cleaned, flags=re.IGNORECASE | re.DOTALL):
+        chunks.append(h1_m.group(1))
+    main_m = re.search(r"<main\b[^>]*>(.*?)</main>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    chunks.append(main_m.group(1) if main_m else cleaned)
+    for chunk in chunks:
+        text = html.unescape(re.sub(r"<[^>]+>", " ", chunk))
+        text = re.sub(r"\s+", " ", text).strip().lower()
+        hit = next((ph for ph in _CLOSED_LISTING_PHRASES if ph in text), None)
+        if hit:
+            return hit
+    return None
+
+
 def recheck_older_jobs_liveness(
     session: Session,
     *,
@@ -878,8 +908,7 @@ def recheck_older_jobs_liveness(
                         skipped_cooldown += 1
                         continue
                     elif r.status_code == 200:
-                        body_low = (r.text or "")[:120000].lower()
-                        hit = next((ph for ph in _CLOSED_LISTING_PHRASES if ph in body_low), None)
+                        hit = _detect_closed_listing_phrase(r.text or "")
                         if hit:
                             is_closed = True
                             reason = f"Closed notice on page: '{hit}'"

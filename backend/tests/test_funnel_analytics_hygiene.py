@@ -71,10 +71,11 @@ def test_analytics_callback_vs_rejection_rate_recommended_avg_and_enriched_count
                 match_details_json=json.dumps({"acceptance_score": 88, "reasons": []}),
                 enrichment_json=json.dumps({"jd_completeness": "full", "freshness_flag": "fresh_3d", "comp_tier": "tier1_35_plus"}),
             ),
-            # Recommended #2 without acceptance_score (falls back to match_score=72) + AI verdict on short stub
+            # Recommended #2 without acceptance_score (falls back to match_score=72) + AI verdict (>=300c, <1000c)
             Job(
                 company_name="Rec2", title="Backend Engineer", canonical_url="https://e.com/r2", dedup_hash="hr2",
-                status="discovered", company_type="established_product", match_score=72, jd_raw="Short stub.",
+                status="discovered", company_type="established_product", match_score=72,
+                jd_raw="Build scalable backend services using Node.js, TypeScript, Redis, and PostgreSQL. " * 5,
                 match_details_json=json.dumps({"ai_verdict": {"is_true_match": True, "fit_score": 78}, "reasons": []}),
                 enrichment_json=json.dumps({"jd_completeness": "short"}),
             ),

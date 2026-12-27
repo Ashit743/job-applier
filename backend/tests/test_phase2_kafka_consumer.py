@@ -87,7 +87,7 @@ def test_kafka_result_processor_commits_only_on_safe_outcomes() -> None:
 
     # Seed one watched company for the apply_fetch_batch_result happy path.
     with Session(eng) as s:
-        s.add(Company(name="AcmeGo", ats_type="greenhouse", board_slug="acmego", is_watched=True))
+        s.add(Company(name="AcmeGo", ats_type="greenhouse", board_slug="acmego", is_watchlisted=True))
         s.commit()
 
     valid_res = FetchBatchResult(
