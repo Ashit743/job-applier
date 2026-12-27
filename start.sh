@@ -34,11 +34,87 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
   (cd "$FRONTEND_DIR" && npm install)
 fi
 
+FETCH_BACKEND="$(printf '%s' "${FETCH_BACKEND:-python}" | tr '[:upper:]' '[:lower:]')"
+GO_FETCHER_URL="${GO_FETCHER_URL:-http://127.0.0.1:8090}"
+KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:19092}"
+KAFKA_GROUP_ID="${KAFKA_GROUP_ID:-fetcher-go-workers}"
+KAFKA_PY_GROUP_ID="${KAFKA_PY_GROUP_ID:-python-core-ingestor}"
+FETCHER_DIR="$ROOT/services/fetcher-go"
+FETCHER_BIN="$FETCHER_DIR/bin/fetcher"
+GO_PID=""
+GO_LOG="$ROOT/.fetcher.log"
 BE_LOG="$ROOT/.backend.log"
 FE_LOG="$ROOT/.frontend.log"
 
-echo "1/3 Starting FastAPI backend on http://127.0.0.1:8000 ..."
-(cd "$BACKEND_DIR" && "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+case "$FETCH_BACKEND" in
+  python|go_http|go_kafka) ;;
+  *)
+    echo "ERROR: Invalid FETCH_BACKEND='$FETCH_BACKEND'. Expected: python, go_http, or go_kafka." >&2
+    exit 1
+    ;;
+esac
+
+if [ "$FETCH_BACKEND" = "go_http" ] || [ "$FETCH_BACKEND" = "go_kafka" ]; then
+  if [ ! -x "$FETCHER_BIN" ]; then
+    echo "ERROR: FETCH_BACKEND=$FETCH_BACKEND requires Go binary at $FETCHER_BIN." >&2
+    echo "Build it via: cd services/fetcher-go && go build -o bin/fetcher ./cmd/fetcher" >&2
+    exit 1
+  fi
+  if [ "$FETCH_BACKEND" = "go_kafka" ]; then
+    FIRST_BROKER="${KAFKA_BROKERS%%,*}"
+    FIRST_BROKER="$(printf '%s' "$FIRST_BROKER" | xargs)"
+    if ! "$VENV_PY" - "$FIRST_BROKER" <<'PY'
+import socket, sys
+broker = sys.argv[1]
+host, _, port_s = broker.rpartition(":")
+host = host or broker
+port = int(port_s) if port_s.isdigit() else 19092
+try:
+    with socket.create_connection((host, port), timeout=2):
+        pass
+except OSError:
+    sys.exit(1)
+PY
+    then
+      echo "ERROR: FETCH_BACKEND=go_kafka requires Redpanda/Kafka reachable at $FIRST_BROKER." >&2
+      echo "Start it via: docker compose --profile events up -d" >&2
+      exit 1
+    fi
+  fi
+
+  echo "0/3 Starting Go Fetcher Worker ($FETCH_BACKEND) on $GO_FETCHER_URL ..."
+  if [ "$FETCH_BACKEND" = "go_kafka" ]; then
+    (cd "$FETCHER_DIR" && KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_GROUP_ID="$KAFKA_GROUP_ID" "$FETCHER_BIN") >"$GO_LOG" 2>&1 &
+  else
+    (cd "$FETCHER_DIR" && env -u KAFKA_BROKERS "$FETCHER_BIN") >"$GO_LOG" 2>&1 &
+  fi
+  GO_PID=$!
+  echo "$GO_PID" >"$ROOT/.fetcher.pid"
+
+  GO_OK=0
+  for _ in $(seq 1 15); do
+    if curl -sf "${GO_FETCHER_URL%/}/healthz" | grep -q '"status":"ok"'; then
+      GO_OK=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$GO_OK" -ne 1 ]; then
+    echo "ERROR: Go Fetcher Worker failed to respond on $GO_FETCHER_URL/healthz within 15s. Log tail:" >&2
+    tail -n 30 "$GO_LOG" >&2 || true
+    kill "$GO_PID" 2>/dev/null || true
+    rm -f "$ROOT/.fetcher.pid"
+    exit 1
+  fi
+  echo "    Go Fetcher is UP!"
+fi
+
+echo "1/3 Starting FastAPI backend (FETCH_BACKEND=$FETCH_BACKEND) on http://127.0.0.1:8000 ..."
+if [ "$FETCH_BACKEND" = "go_kafka" ]; then
+  (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_PY_GROUP_ID="$KAFKA_PY_GROUP_ID" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+else
+  (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+fi
 BE_PID=$!
 echo "$BE_PID" >"$ROOT/.backend.pid"
 
@@ -55,7 +131,8 @@ done
 if [ "$BACKEND_OK" -ne 1 ]; then
   echo "ERROR: Backend failed to respond on :8000 within 30s. Log tail:" >&2
   tail -n 30 "$BE_LOG" >&2 || true
-  kill "$BE_PID" 2>/dev/null || true
+  kill "$BE_PID" ${GO_PID:+"$GO_PID"} 2>/dev/null || true
+  rm -f "$ROOT/.backend.pid" "$ROOT/.fetcher.pid"
   exit 1
 fi
 echo "    Backend is UP!"
@@ -88,8 +165,8 @@ fi
 cleanup() {
   echo ""
   echo "Stopping RoleSignal..."
-  kill "$BE_PID" "$FE_PID" 2>/dev/null || true
-  rm -f "$ROOT/.backend.pid" "$ROOT/.frontend.pid"
+  kill ${GO_PID:+"$GO_PID"} "$BE_PID" "$FE_PID" 2>/dev/null || true
+  rm -f "$ROOT/.fetcher.pid" "$ROOT/.backend.pid" "$ROOT/.frontend.pid"
 }
 trap cleanup INT TERM
 
