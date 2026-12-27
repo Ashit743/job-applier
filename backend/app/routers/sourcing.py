@@ -26,6 +26,13 @@ from ..schemas import (
     SyncRunRead,
 )
 from ..services.aggregators import get_aggregator_status, run_saved_query
+from ..services.ai_verify_service import (
+    MIN_JD_CHARS_FOR_AI,
+    apply_ai_verdict,
+    eligible_ai_queue,
+    is_gemini_in_cooldown,
+    trip_gemini_cooldown,
+)
 from ..services.ats import compute_dedup_hash, detect_ats_type, infer_work_mode, normalize_bengaluru_location, strip_title_job_id
 from ..services.ats_discovery import detect_ats_from_html, discover_company_ats
 from ..services.ats_sync import PUBLIC_SYNC_ATS, sync_company_jobs
@@ -56,40 +63,8 @@ from ..services.task_manager import TaskBusyError, TaskContext, gemini_task_mana
 
 
 def _eligible_ai_queue(session: Session) -> tuple[list[Job], int, int]:
-    """Return (eligible_sorted, already_verified_count, skipped_count).
-
-    Strictly skips blocked 'service' companies AND thin/stub rows without a real JD (<300 chars),
-    so Gemini never guesses verdicts from titles or alert snippets alone.
-    Jobs previously verified from 'stub_metadata' automatically re-enter the queue if upgraded to >=300c.
-    """
-    rows = session.exec(select(Job).where(Job.status == "discovered", Job.is_active == True)).all()  # noqa: E712
-    candidates: list[Job] = []
-    verified = 0
-    skipped = 0
-    for j in rows:
-        if (j.company_type or "").lower() == "service":
-            skipped += 1
-            continue
-        jd_len = len((j.jd_raw or "").strip())
-        try:
-            av = json.loads(j.match_details_json or "{}").get("ai_verdict")
-        except json.JSONDecodeError:
-            av = None
-        if isinstance(av, dict) and "is_true_match" in av:
-            if av.get("verification_basis") == "stub_metadata":
-                if jd_len >= 300:
-                    candidates.append(j)
-                else:
-                    skipped += 1
-                continue
-            verified += 1
-            continue
-        if jd_len < 300:
-            skipped += 1
-            continue
-        candidates.append(j)
-    candidates.sort(key=_ai_priority_key, reverse=True)
-    return candidates, verified, skipped
+    """Thin alias kept for existing callers/tests; delegates to shared ai_verify_service."""
+    return eligible_ai_queue(session)
 
 
 def trigger_background_gemini_verify(limit: int = 0) -> dict[str, Any] | None:
@@ -97,8 +72,7 @@ def trigger_background_gemini_verify(limit: int = 0) -> dict[str, Any] | None:
     if not gemini_status()["configured"] or gemini_task_manager.is_running():
         return None
     with Session(engine) as s:
-        from ..services.ingestion import is_domain_in_cooldown
-        if is_domain_in_cooldown(s, "generativelanguage.googleapis.com"):
+        if is_gemini_in_cooldown(s):
             return None
         queue, _ver, _skip = _eligible_ai_queue(s)
         if not queue:
@@ -629,42 +603,7 @@ def verify_single_job_ai(job_id: int, session: Session = Depends(get_session)) -
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini verification failed: {exc}") from exc
 
-    if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
-        job.work_mode = str(verdict["work_mode"])
-    apply_gemini_company_category(session, job, verdict, profile)
-    score, details = score_job(
-        profile,
-        company_name=job.company_name,
-        title=job.title,
-        location=job.location,
-        work_mode=job.work_mode,
-        jd_raw=job.jd_raw,
-        salary_text=job.salary_text,
-        date_posted=job.date_posted,
-        primary_apply_kind=job.primary_apply_kind or "board",
-        company_type=job.company_type or "unknown",
-        existing_ai_verdict=verdict,
-    )
-    job.match_score = score
-    job.match_details_json = json.dumps(details)
-    try:
-        prev_enr = json.loads(job.enrichment_json or "{}")
-    except json.JSONDecodeError:
-        prev_enr = {}
-    job.enrichment_json = json.dumps(build_job_enrichment(
-        company_name=job.company_name,
-        title=job.title,
-        jd_raw=job.jd_raw,
-        salary_text=job.salary_text,
-        date_posted=job.date_posted,
-        discovered_at=job.discovered_at,
-        repost_count=int(job.repost_count or 0),
-        seen_count=int(job.seen_count or 1),
-        existing=prev_enr if isinstance(prev_enr, dict) else {},
-        ai_verdict=verdict,
-    ))
-    session.add(job)
-    session.commit()
+    score = apply_ai_verdict(session, job, verdict, profile)
     return {"job_id": job.id, "match_score": score, "verdict": verdict}
 
 
@@ -731,7 +670,7 @@ def _run_verify_ai_batch(
         label = f"Gemini · {job.company_name} — {job.title[:44]}"
         st0 = time.monotonic()
         try:
-            if len((job.jd_raw or "").strip()) < 300:
+            if len((job.jd_raw or "").strip()) < MIN_JD_CHARS_FOR_AI:
                 if ctx:
                     ctx.record_step({
                         "stage": "ai_verify",
@@ -755,40 +694,7 @@ def _run_verify_ai_batch(
             session.refresh(job)
             if not job.is_active or job.status != "discovered":
                 continue
-            if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
-                job.work_mode = str(verdict["work_mode"])
-            apply_gemini_company_category(session, job, verdict, profile)
-            score, details = score_job(
-                profile,
-                company_name=job.company_name,
-                title=job.title,
-                location=job.location,
-                work_mode=job.work_mode,
-                jd_raw=job.jd_raw,
-                salary_text=job.salary_text,
-                date_posted=job.date_posted,
-                primary_apply_kind=job.primary_apply_kind or "board",
-                company_type=job.company_type or "unknown",
-                existing_ai_verdict=verdict,
-            )
-            job.match_score = score
-            job.match_details_json = json.dumps(details)
-            try:
-                prev_enr = json.loads(job.enrichment_json or "{}")
-            except json.JSONDecodeError:
-                prev_enr = {}
-            job.enrichment_json = json.dumps(build_job_enrichment(
-                company_name=job.company_name,
-                title=job.title,
-                jd_raw=job.jd_raw,
-                salary_text=job.salary_text,
-                date_posted=job.date_posted,
-                discovered_at=job.discovered_at,
-                existing=prev_enr if isinstance(prev_enr, dict) else {},
-                ai_verdict=verdict,
-            ))
-            session.add(job)
-            session.commit()
+            score = apply_ai_verdict(session, job, verdict, profile)
             verified += 1
             is_match = bool(verdict.get("is_true_match"))
             if not is_match:
@@ -832,8 +738,7 @@ def _run_verify_ai_batch(
                     "error": msg,
                 })
             if exc.response.status_code == 429:
-                from ..services.ingestion import trip_domain_cooldown
-                trip_domain_cooldown(session, "generativelanguage.googleapis.com", status_code=429, hours=1, reason="Gemini 429 rate limit")
+                trip_gemini_cooldown(session, status_code=429, hours=1, reason="Gemini 429 rate limit")
                 break
         except Exception as exc:
             if cancel_fn and cancel_fn():

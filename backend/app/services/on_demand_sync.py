@@ -29,6 +29,13 @@ from .ats_sync import (
     async_fetch_company_board,
     sync_company_jobs,
 )
+from .ai_verify_service import (
+    ai_priority_key as _ai_priority_key,
+    apply_ai_verdict,
+    eligible_ai_queue,
+    is_gemini_in_cooldown,
+    trip_gemini_cooldown,
+)
 from .alert_resolver import resolve_alert_jobs
 from .auto_discovery import auto_audit_registries, auto_promote_from_jobs
 from .classifier import classify_company
@@ -266,15 +273,6 @@ def _run_code_filter_stage(session: Session, profile: Profile | None) -> dict[st
     session.commit()
     refresh_company_telemetry(session)
     return {"rescored": rescored, "removed": removed, "removed_samples": removed_samples[:10]}
-
-
-def _ai_priority_key(job: Job) -> tuple[int, int, int]:
-    tier_rank = {"gcc": 2, "established_product": 2}.get((job.company_type or "").lower(), 0)
-    try:
-        acc = int(json.loads(job.match_details_json or "{}").get("acceptance_score") or 0)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        acc = 0
-    return (tier_rank, acc, int(job.match_score or 0))
 
 
 def iter_on_demand_sync_events(
@@ -1127,17 +1125,25 @@ def iter_on_demand_sync_events(
             "expired": 0,
             "duration_ms": 0,
         }
+    elif ai_enabled and profile and is_gemini_in_cooldown(session):
+        yield {
+            "type": "step_done",
+            "stage": "ai_verify",
+            "index": idx,
+            "total": planned_total,
+            "label": "Gemini JD Verifier",
+            "status": "skipped",
+            "error": "Gemini is in cooldown after HTTP 429.",
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "duration_ms": 0,
+        }
     elif ai_enabled and profile:
-        # Quota guard: align with _eligible_ai_queue() (skip <300c snippets, service, and hard mismatches!)
-        unverified_jobs = [
-            j
-            for j in session.exec(select(Job).where(Job.status == "discovered", Job.is_active == True)).all()  # noqa: E712
-            if not json.loads(j.match_details_json or "{}").get("ai_verdict")
-            and len((j.jd_raw or "").strip()) >= 300
-            and (j.company_type or "").lower() != "service"
-            and (is_go_role(j.title, j.jd_raw) or not is_hard_mismatch_jd(j.title, j.jd_raw)[0])
-        ]
-        unverified_jobs.sort(key=_ai_priority_key, reverse=True)
+        # Shared queue guard with sourcing.py (re-enters upgraded stub_metadata, skips <300c/service/hard mismatches while keeping Go Track).
+        unverified_jobs, _already_ver, _skipped_ai = eligible_ai_queue(session, exclude_hard_mismatches=True)
         ai_queue = unverified_jobs[:ai_verify_limit]
         left_after = max(0, len(unverified_jobs) - len(ai_queue))
         actual_total = base_total + len(ai_queue)
@@ -1168,42 +1174,7 @@ def iter_on_demand_sync_events(
             st0 = time.monotonic()
             try:
                 verdict = verify_job_with_gemini(job, profile)
-                if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
-                    job.work_mode = str(verdict["work_mode"])
-                score, details = score_job(
-                    profile,
-                    company_name=job.company_name,
-                    title=job.title,
-                    location=job.location,
-                    work_mode=job.work_mode,
-                    jd_raw=job.jd_raw,
-                    salary_text=job.salary_text,
-                    date_posted=job.date_posted,
-                    primary_apply_kind=job.primary_apply_kind or "board",
-                    company_type=job.company_type or "unknown",
-                    existing_ai_verdict=verdict,
-                )
-                job.match_score = score
-                job.match_details_json = json.dumps(details)
-                prev_enr = {}
-                try:
-                    prev_enr = json.loads(job.enrichment_json or "{}")
-                except json.JSONDecodeError:
-                    pass
-                job.enrichment_json = json.dumps(build_job_enrichment(
-                    company_name=job.company_name,
-                    title=job.title,
-                    jd_raw=job.jd_raw,
-                    salary_text=job.salary_text,
-                    date_posted=job.date_posted,
-                    discovered_at=job.discovered_at,
-                    repost_count=int(job.repost_count or 0),
-                    seen_count=int(job.seen_count or 1),
-                    existing=prev_enr if isinstance(prev_enr, dict) else {},
-                    ai_verdict=verdict,
-                ))
-                session.add(job)
-                session.commit()
+                score = apply_ai_verdict(session, job, verdict, profile)
                 ai_verified += 1
                 is_match = bool(verdict.get("is_true_match"))
                 if not is_match:
@@ -1248,6 +1219,7 @@ def iter_on_demand_sync_events(
                     "error": msg,
                 }
                 if code == 429:
+                    trip_gemini_cooldown(session, status_code=429, hours=1, reason="Gemini 429 rate limit")
                     break
             except Exception as exc:
                 msg = str(exc)
