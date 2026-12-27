@@ -231,6 +231,64 @@ def result_to_ats_batch(snap: dict[str, Any], result: FetchBatchResult) -> dict[
     }
 
 
+def enterprise_portals_to_request(
+    run_id: str,
+    portals: list[dict[str, Any]],
+    cooldown_map: dict[str, str],
+    *,
+    sitemap_cache: dict[str, dict[str, str]] | None = None,
+    known_urls: set[str] | None = None,
+) -> FetchBatchRequest:
+    """Convert enterprise portal definitions (incl. sitemap_jsonld) into a stateless FetchBatchRequest."""
+    targets: list[FetchTarget] = []
+    sm_cache = sitemap_cache if isinstance(sitemap_cache, dict) else {}
+    all_known = sorted(known_urls) if known_urls else []
+    for portal in portals:
+        key = str(portal.get("key") or "").strip().lower()
+        company = str(portal.get("company_name") or "").strip()
+        host = str(portal.get("host") or "").strip().lower()
+        cmd_id = f"ent-{key}-{company.lower().replace(' ', '-')[:28]}-{uuid.uuid4().hex[:8]}"
+        if key == "sitemap_jsonld":
+            sm_url = str(portal.get("sitemap_url") or portal.get("url") or "").strip()
+            meta = sm_cache.get(sm_url, {}) if isinstance(sm_cache.get(sm_url), dict) else {}
+            host_known = [u for u in all_known if host and host in u.lower()][:2000]
+            targets.append(
+                FetchTarget(
+                    command_id=cmd_id,
+                    target_type="sitemap_jsonld",
+                    source_name=key,
+                    company_name=company,
+                    host=host,
+                    url=sm_url,
+                    max_pages=int(portal.get("max_pages") or 16),
+                    etag=str(meta.get("etag") or ""),
+                    last_modified=str(meta.get("last_modified") or ""),
+                    known_urls=host_known,
+                    active_cooldowns=dict(cooldown_map),
+                )
+            )
+        else:
+            targets.append(
+                FetchTarget(
+                    command_id=cmd_id,
+                    target_type="enterprise_portal",
+                    source_name=key,
+                    company_name=company,
+                    host=host,
+                    url=str(portal.get("url") or "").strip(),
+                    slug=str(portal.get("slug") or "").strip(),
+                    domain=str(portal.get("domain") or "").strip(),
+                    max_pages=int(portal.get("max_pages") or 10),
+                    active_cooldowns=dict(cooldown_map),
+                )
+            )
+    return FetchBatchRequest(
+        command_id=f"ent-batch-{uuid.uuid4().hex[:10]}",
+        run_id=run_id,
+        targets=targets,
+    )
+
+
 def result_to_enterprise_batch(portal: dict[str, Any], result: FetchBatchResult) -> dict[str, Any]:
     """Convert a Go FetchBatchResult back into apply_enterprise_portal_batch()'s expected dict shape."""
     postings = [

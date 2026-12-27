@@ -48,14 +48,104 @@ if (-not (Test-Path (Join-Path $frontendDir "node_modules"))) {
     Pop-Location
 }
 
-Write-Host "1/3 Starting FastAPI backend on http://127.0.0.1:8000 ..." -ForegroundColor Cyan
+$fetchBackend = if ($env:FETCH_BACKEND) { $env:FETCH_BACKEND.Trim().ToLower() } else { "python" }
+$goFetcherUrl = if ($env:GO_FETCHER_URL) { $env:GO_FETCHER_URL.Trim() } else { "http://127.0.0.1:8090" }
+$kafkaBrokers = if ($env:KAFKA_BROKERS) { $env:KAFKA_BROKERS.Trim() } else { "127.0.0.1:19092" }
+$kafkaGroupId = if ($env:KAFKA_GROUP_ID) { $env:KAFKA_GROUP_ID.Trim() } else { "fetcher-go-workers" }
+$kafkaPyGroupId = if ($env:KAFKA_PY_GROUP_ID) { $env:KAFKA_PY_GROUP_ID.Trim() } else { "python-core-ingestor" }
+$fetcherDir = Join-Path $root "services\fetcher-go"
+$fetcherBin = if ($isUnix) { Join-Path $fetcherDir "bin/fetcher" } else { Join-Path $fetcherDir "bin\fetcher.exe" }
+
+if ($fetchBackend -notin @("python", "go_http", "go_kafka")) {
+    throw "Invalid FETCH_BACKEND='$fetchBackend'. Expected: python, go_http, or go_kafka."
+}
+
+if ($fetchBackend -in @("go_http", "go_kafka")) {
+    if (-not (Test-Path $fetcherBin)) {
+        throw "FETCH_BACKEND=$fetchBackend requires Go binary at $fetcherBin. Build it via: cd services\fetcher-go; go build -o bin\fetcher.exe .\cmd\fetcher"
+    }
+    if ($fetchBackend -eq "go_kafka") {
+        $firstBroker = ($kafkaBrokers -split ",")[0].Trim()
+        $parts = $firstBroker -split ":"
+        $bHost = $parts[0]
+        $bPort = if ($parts.Length -ge 2) { [int]$parts[1] } else { 19092 }
+        $tcpOk = $false
+        try {
+            $client = New-Object System.Net.Sockets.TcpClient
+            $ar = $client.BeginConnect($bHost, $bPort, $null, $null)
+            if ($ar.AsyncWaitHandle.WaitOne(2000, $false) -and $client.Connected) {
+                $client.EndConnect($ar)
+                $tcpOk = $true
+            }
+            $client.Close()
+        } catch {
+            $tcpOk = $false
+        }
+        if (-not $tcpOk) {
+            throw "FETCH_BACKEND=go_kafka requires Redpanda/Kafka reachable at $firstBroker. Start it via: docker compose --profile events up -d"
+        }
+    }
+
+    Write-Host "0/3 Starting Go Fetcher Worker ($fetchBackend) on $goFetcherUrl ..." -ForegroundColor Cyan
+    if ($isUnix) {
+        $goLog = Join-Path $root ".fetcher.log"
+        $env:FETCH_BACKEND = $fetchBackend
+        if ($fetchBackend -eq "go_kafka") {
+            $env:KAFKA_BROKERS = $kafkaBrokers
+            $env:KAFKA_GROUP_ID = $kafkaGroupId
+        } else {
+            Remove-Item Env:KAFKA_BROKERS -ErrorAction SilentlyContinue
+        }
+        $goProc = Start-Process -FilePath $fetcherBin -WorkingDirectory $fetcherDir -RedirectStandardOutput $goLog -RedirectStandardError $goLog -PassThru
+        $goProc.Id | Set-Content (Join-Path $root ".fetcher.pid")
+    } else {
+        $goEnvCmd = if ($fetchBackend -eq "go_kafka") {
+            "`$env:KAFKA_BROKERS='$kafkaBrokers'; `$env:KAFKA_GROUP_ID='$kafkaGroupId';"
+        } else {
+            "Remove-Item Env:KAFKA_BROKERS -ErrorAction SilentlyContinue;"
+        }
+        $goProc = Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$fetcherDir'; $goEnvCmd & '$fetcherBin'" -PassThru
+        $goProc.Id | Set-Content (Join-Path $root ".fetcher.pid")
+    }
+
+    $goReady = $false
+    for ($i = 0; $i -lt 15; $i++) {
+        try {
+            $gh = Invoke-RestMethod -Uri "$goFetcherUrl/healthz" -TimeoutSec 2
+            if ($gh.status -eq "ok") {
+                $goReady = $true
+                break
+            }
+        } catch {
+            # keep waiting
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $goReady) {
+        throw "Go Fetcher Worker did not respond on $goFetcherUrl/healthz within 15 seconds."
+    }
+    Write-Host "    Go Fetcher is UP!" -ForegroundColor Green
+}
+
+Write-Host "1/3 Starting FastAPI backend (FETCH_BACKEND=$fetchBackend) on http://127.0.0.1:8000 ..." -ForegroundColor Cyan
 if ($isUnix) {
     $beLog = Join-Path $root ".backend.log"
     $feLog = Join-Path $root ".frontend.log"
+    $env:FETCH_BACKEND = $fetchBackend
+    $env:GO_FETCHER_URL = $goFetcherUrl
+    if ($fetchBackend -eq "go_kafka") {
+        $env:KAFKA_BROKERS = $kafkaBrokers
+        $env:KAFKA_PY_GROUP_ID = $kafkaPyGroupId
+    }
     $beProc = Start-Process -FilePath $venvPython -ArgumentList "-m","uvicorn","app.main:app","--reload","--host","127.0.0.1","--port","8000" -WorkingDirectory $backendDir -RedirectStandardOutput $beLog -RedirectStandardError $beLog -PassThru
     $beProc.Id | Set-Content (Join-Path $root ".backend.pid")
 } else {
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$backendDir'; & '$venvPython' -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000"
+    $beEnvCmd = "`$env:FETCH_BACKEND='$fetchBackend'; `$env:GO_FETCHER_URL='$goFetcherUrl';"
+    if ($fetchBackend -eq "go_kafka") {
+        $beEnvCmd += " `$env:KAFKA_BROKERS='$kafkaBrokers'; `$env:KAFKA_PY_GROUP_ID='$kafkaPyGroupId';"
+    }
+    $beProc = Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$backendDir'; $beEnvCmd & '$venvPython' -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000" -PassThru
+    $beProc.Id | Set-Content (Join-Path $root ".backend.pid")
 }
 
 Write-Host "    Waiting for backend /api/health to be ready..." -ForegroundColor DarkGray

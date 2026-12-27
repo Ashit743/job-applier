@@ -594,6 +594,10 @@ func (c *Client) fetchPhenom(ctx context.Context, target contracts.FetchTarget, 
 	seen := make(map[string]struct{})
 	from := 0
 
+	selectedFields := map[string]any{"city": []string{"Bangalore", "Bengaluru"}}
+	if strings.EqualFold(strings.TrimSpace(target.Domain), "country:india") {
+		selectedFields = map[string]any{"country": []string{"India"}}
+	}
 	for page := 0; page < maxPages; page++ {
 		if ctx.Err() != nil {
 			res.Status = contracts.StatusError
@@ -612,7 +616,7 @@ func (c *Client) fetchPhenom(ctx context.Context, target contracts.FetchTarget, 
 			"size":            pageSize,
 			"keywords":        "software engineer",
 			"global":          true,
-			"selected_fields": map[string]any{"city": []string{"Bangalore", "Bengaluru"}},
+			"selected_fields": selectedFields,
 		}
 		resp, err := c.doReq(ctx, http.MethodPost, baseURL+"/widgets", payload)
 		if err != nil {

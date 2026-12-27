@@ -31,6 +31,17 @@ var (
 	htmlTagRe  = regexp.MustCompile(`<[^>]+>`)
 	multiNLRe  = regexp.MustCompile(`\n{3,}`)
 
+	// Work-mode regexes mirroring backend/app/services/ats.py infer_work_mode() (RE2 linear-time).
+	wmLocRemoteRe = regexp.MustCompile(`\b(fully remote|remote-first|remote only|100% remote|work from home|wfh|remote)\b`)
+	wmLocOnsiteRe = regexp.MustCompile(`\b(on-site|onsite|in-office|in office|wfo|work from office)\b`)
+	wmJdHybridRe  = regexp.MustCompile(`\b(hybrid\s*(?:work|model|environment|role|schedule|working|policy|mode|approach|setup|arrangement)?|(?:1|2|3|4|two|three|four)\s*(?:[-–to ]+\s*(?:2|3|4|four))?\s*days?\s*(?:a\s+week|per\s+week|/week)?\s*(?:in[- ]?office|on[- ]?site|from\s+the?\s*office)|blend\s+of\s+(?:remote|in[- ]?office)|flexible\s+(?:hybrid|in[- ]?office)|in[- ]?person\s+(?:several|multiple|some|2|3)\s+days)\b`)
+	wmJdRemoteRe  = regexp.MustCompile(`\b(fully remote|100% remote|remote[- ]first|work from home|work from anywhere|distributed[- ]first|permanently remote)\b`)
+	wmJdOnsiteRe  = regexp.MustCompile(`\b(on[- ]?site\s+(?:role|position|requirement|at\s+our|in\s+our|only|environment|work|in\s+bengaluru|in\s+bangalore)|work\s+from\s+office|\bwfo\b|5\s*days?\s*(?:a\s+week|per\s+week)?\s*(?:in[- ]?office|on[- ]?site)|in[- ]?office\s+(?:role|expectation|requirement|presence|collaboration|full[- ]?time|position)|expected\s+to\s+(?:work|be)\s+(?:from|in)\s+(?:the\s+)?office|required\s+to\s+work\s+(?:on[- ]?site|from\s+(?:the\s+)?office))\b`)
+	wmJdNoRemRe   = regexp.MustCompile(`(no remote|not remote|non-remote|remote\s+(?:work|option)\s+is\s+not|remote\s+debugging|remote\s+servers?|remote\s+procedure)`)
+	wmJdRemPhrRe  = regexp.MustCompile(`\b(remote\s+(?:role|position|work|friendly|opportunity|option|days?|flexibility)|option\s+to\s+work\s+remotely|work\s+remotely)\b`)
+	wmJdOfficeRe  = regexp.MustCompile(`\b(office|bengaluru|bangalore|in[- ]?person)\b`)
+	wmJdInOffRe   = regexp.MustCompile(`\b(in[- ]?office|onsite|on[- ]?site)\b`)
+
 	// ErrUnsupportedATS is returned when target.SourceName has no registered adapter.
 	ErrUnsupportedATS = errors.New("ats: unsupported source_name")
 	// ErrInvalidSlug rejects path-traversal or malformed board slugs before building URLs.
@@ -143,19 +154,47 @@ func StripHTML(raw string) string {
 	return strings.TrimSpace(text)
 }
 
-// InferWorkMode derives remote/hybrid/onsite/unknown from location and JD text.
+// InferWorkMode mirrors backend/app/services/ats.py infer_work_mode() exactly:
+// explicit location signals first, then Indian + global JD body phrasing (first 12,000 chars).
 func InferWorkMode(location, jd string) string {
-	hay := strings.ToLower(location + " " + jd)
-	switch {
-	case strings.Contains(hay, "hybrid"):
-		return "hybrid"
-	case strings.Contains(hay, "remote") || strings.Contains(hay, "work from home") || strings.Contains(hay, "wfh"):
-		return "remote"
-	case strings.Contains(hay, "onsite") || strings.Contains(hay, "on-site") || strings.Contains(hay, "in-office"):
-		return "onsite"
-	default:
-		return "unknown"
+	loc := strings.ToLower(location)
+	jdLow := strings.ToLower(jd)
+	if len(jdLow) > 12000 {
+		jdLow = jdLow[:12000]
 	}
+	if wmLocRemoteRe.MatchString(loc) {
+		if strings.Contains(loc, "hybrid") {
+			return "hybrid"
+		}
+		return "remote"
+	}
+	if strings.Contains(loc, "hybrid") {
+		return "hybrid"
+	}
+	if wmLocOnsiteRe.MatchString(loc) {
+		return "onsite"
+	}
+	if wmJdHybridRe.MatchString(jdLow) {
+		return "hybrid"
+	}
+	if wmJdRemoteRe.MatchString(jdLow) {
+		return "remote"
+	}
+	if wmJdOnsiteRe.MatchString(jdLow) {
+		return "onsite"
+	}
+	if strings.Contains(jdLow, "remote") && !wmJdNoRemRe.MatchString(jdLow) {
+		if wmJdRemPhrRe.MatchString(jdLow) {
+			if wmJdOfficeRe.MatchString(jdLow) {
+				return "hybrid"
+			}
+			return "remote"
+		}
+	}
+	if wmJdInOffRe.MatchString(jdLow) {
+		return "onsite"
+	}
+	return "unknown"
 }
 
 // ParseFlexibleTime parses RFC3339, ISO date, and common English portal date formats into UTC.

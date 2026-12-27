@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import logging
+import os
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session
@@ -12,10 +14,13 @@ from .services.alert_resolver import passive_register_ats_board
 from .services.app_config import sync_runtime_overrides
 from .services.gmail_sync import warmup_gmail_session
 from .services.ingestion import register_post_ingest_ats_hook
+from .services.sync_dispatcher import get_fetch_backend
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     init_db()
     register_post_ingest_ats_hook(passive_register_ats_board)
     with Session(engine) as session:
@@ -23,8 +28,23 @@ async def lifespan(_app: FastAPI):
         ensure_default_saved_queries(session)
         sync_runtime_overrides(session)
         warmup_gmail_session(session)
-    yield
-    checkpoint_sqlite_wal()
+    kafka_consumer = None
+    if get_fetch_backend() == "go_kafka":
+        brokers = os.getenv("KAFKA_BROKERS", "").strip()
+        if brokers:
+            from .services.kafka_consumer import ConfluentKafkaResultConsumer
+
+            kafka_consumer = ConfluentKafkaResultConsumer(brokers=brokers)
+            kafka_consumer.start()
+            app.state.kafka_consumer = kafka_consumer
+        else:
+            logger.warning("FETCH_BACKEND=go_kafka but KAFKA_BROKERS is empty; Kafka result consumer not started.")
+    try:
+        yield
+    finally:
+        if kafka_consumer is not None:
+            kafka_consumer.stop()
+        checkpoint_sqlite_wal()
 
 
 app = FastAPI(

@@ -12,7 +12,7 @@ function Stop-ProcessGracefully([int]$targetPid) {
     }
 }
 
-foreach ($pidFile in @(".backend.pid", ".frontend.pid")) {
+foreach ($pidFile in @(".fetcher.pid", ".backend.pid", ".frontend.pid")) {
     $path = Join-Path $root $pidFile
     if (Test-Path $path) {
         $procId = Get-Content $path -Raw
@@ -23,10 +23,10 @@ foreach ($pidFile in @(".backend.pid", ".frontend.pid")) {
     }
 }
 
-foreach ($port in @(8000, 5173)) {
+foreach ($port in @(8090, 8000, 5173)) {
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen
     foreach ($c in $conns) {
         Stop-ProcessGracefully -targetPid ([int]$c.OwningProcess)
     }
 }
-Write-Host "Stopped RoleSignal servers on ports 8000 and 5173." -ForegroundColor Green
+Write-Host "Stopped RoleSignal servers on ports 8090, 8000, and 5173." -ForegroundColor Green

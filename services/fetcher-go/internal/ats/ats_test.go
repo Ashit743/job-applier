@@ -223,3 +223,23 @@ func TestCooldown429AndInvalidSlug(t *testing.T) {
 		t.Fatalf("expected invalid_target with 0 new hits, got %+v", bad)
 	}
 }
+
+func TestInferWorkModeParity(t *testing.T) {
+	cases := []struct {
+		loc  string
+		jd   string
+		want string
+	}{
+		{"Remote - India", "Full time in-office role", "remote"},
+		{"Bengaluru, Hybrid", "Remote options", "hybrid"},
+		{"Bengaluru, India", "We expect 3 days a week in office at our campus.", "hybrid"},
+		{"Bengaluru, India", "Experience with remote debugging and remote procedure calls.", "unknown"},
+		{"Bengaluru, India", "This is a work from office role.", "onsite"},
+		{"Bengaluru, India", "Remote option is not available.", "unknown"},
+	}
+	for _, tc := range cases {
+		if got := InferWorkMode(tc.loc, tc.jd); got != tc.want {
+			t.Fatalf("InferWorkMode(%q, %q) = %q, want %q", tc.loc, tc.jd, got, tc.want)
+		}
+	}
+}

@@ -58,7 +58,14 @@ from .http_utils import HostRateLimiter, create_async_http_client
 from .ingestion import prune_noop_sync_runs, prune_raw_ingestion_events, record_sync_run
 from .jd_enricher import enrich_thin_jobs
 from .scoring import ENG_TITLE_KEYWORDS, is_bad_apply_domain, is_go_role, is_hard_mismatch_jd, score_job
-from .sync_dispatcher import ats_snaps_to_request, build_sync_dispatcher, get_fetch_backend, result_to_ats_batch
+from .sync_dispatcher import (
+    ats_snaps_to_request,
+    build_sync_dispatcher,
+    enterprise_portals_to_request,
+    get_fetch_backend,
+    result_to_ats_batch,
+    result_to_enterprise_batch,
+)
 
 DEFAULT_ENG_TITLE_KEYWORDS = list(ENG_TITLE_KEYWORDS)
 
@@ -455,34 +462,88 @@ def iter_on_demand_sync_events(
     cancel_evt = threading.Event()
     bg_threads: list[threading.Thread] = []
 
-    if ats_snaps:
-        backend_mode = get_fetch_backend()
-        if backend_mode == "go_kafka":
-            req = ats_snaps_to_request(f"sync-{int(time.time())}", ats_snaps, cooldown_map)
+    backend_mode = get_fetch_backend()
+    run_id_now = f"sync-{int(time.time())}"
+
+    if ats_snaps and backend_mode == "go_kafka":
+        idx += 1
+        try:
+            req = ats_snaps_to_request(run_id_now, ats_snaps, cooldown_map)
             kafka_disp = build_sync_dispatcher("go_kafka", session=session)
             relay_stats = kafka_disp.enqueue_and_flush(req)  # type: ignore[attr-defined]
-            yield {
-                "type": "step_done",
-                "stage": "fetch_parallel",
-                "index": idx,
-                "total": expected_stage1,
-                "label": f"Kafka outbox -> sync.requested ({len(ats_snaps)} ATS boards)",
-                "status": "ok" if relay_stats.get("failed", 0) == 0 else "error",
-                "fetched": 0,
-                "added": 0,
-                "merged": 0,
-                "filtered_out": 0,
-                "expired": 0,
-                "duration_ms": 0,
-                "note": f"published={relay_stats.get('published', 0)} failed={relay_stats.get('failed', 0)} (results arrive on jobs.raw)",
-            }
-            ats_snaps = []
+            st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
+            note = f"published={relay_stats.get('published', 0)} failed={relay_stats.get('failed', 0)} (results arrive on jobs.raw)"
+            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for ATS batch"
+            if err_msg:
+                errors.append(err_msg)
+        except Exception as exc:
+            st_lbl = "error"
+            note = None
+            err_msg = f"go_kafka ATS enqueue failed: {exc}"
+            errors.append(err_msg)
+        yield {
+            "type": "step_done",
+            "stage": "fetch_parallel",
+            "index": idx,
+            "total": planned_total,
+            "label": f"Kafka outbox -> sync.requested ({len(ats_snaps)} ATS boards)",
+            "status": st_lbl,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "duration_ms": 0,
+            "error": err_msg,
+            "note": note,
+        }
+        ats_snaps = []
+
+    if enterprise_targets and backend_mode == "go_kafka":
+        idx += 1
+        try:
+            ent_req = enterprise_portals_to_request(
+                run_id_now,
+                enterprise_targets,
+                cooldown_map,
+                sitemap_cache=sitemap_cache,
+                known_urls=known_sitemap_urls,
+            )
+            kafka_disp = build_sync_dispatcher("go_kafka", session=session)
+            relay_stats = kafka_disp.enqueue_and_flush(ent_req)  # type: ignore[attr-defined]
+            st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
+            note = f"published={relay_stats.get('published', 0)} failed={relay_stats.get('failed', 0)} (results arrive on jobs.raw)"
+            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for enterprise batch"
+            if err_msg:
+                errors.append(err_msg)
+        except Exception as exc:
+            st_lbl = "error"
+            note = None
+            err_msg = f"go_kafka enterprise enqueue failed: {exc}"
+            errors.append(err_msg)
+        yield {
+            "type": "step_done",
+            "stage": "fetch_parallel",
+            "index": idx,
+            "total": planned_total,
+            "label": f"Kafka outbox -> sync.requested ({len(enterprise_targets)} enterprise portals)",
+            "status": st_lbl,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "duration_ms": 0,
+            "error": err_msg,
+            "note": note,
+        }
+        enterprise_targets = []
 
     if ats_snaps:
         def _run_ats_lane() -> None:
-            if get_fetch_backend() == "go_http":
+            if backend_mode == "go_http":
                 try:
-                    req = ats_snaps_to_request(f"sync-{int(time.time())}", ats_snaps, cooldown_map)
+                    req = ats_snaps_to_request(run_id_now, ats_snaps, cooldown_map)
                     go_disp = build_sync_dispatcher("go_http")
                     results = go_disp.fetch_batch(req)
                     for snap, res in zip(ats_snaps, results):
@@ -551,7 +612,39 @@ def iter_on_demand_sync_events(
         t_ats.start()
 
     ent_pool: ThreadPoolExecutor | None = None
-    if enterprise_targets:
+    if enterprise_targets and backend_mode == "go_http":
+        def _run_enterprise_go_http() -> None:
+            try:
+                ent_req = enterprise_portals_to_request(
+                    run_id_now,
+                    enterprise_targets,
+                    cooldown_map,
+                    sitemap_cache=sitemap_cache,
+                    known_urls=known_sitemap_urls,
+                )
+                go_disp = build_sync_dispatcher("go_http")
+                results = go_disp.fetch_batch(ent_req)
+                if len(results) != len(enterprise_targets):
+                    raise RuntimeError(f"Expected {len(enterprise_targets)} enterprise results, got {len(results)}")
+                for portal, res in zip(enterprise_targets, results):
+                    result_q.put(("enterprise", (portal, result_to_enterprise_batch(portal, res))))
+            except Exception as exc:
+                # Fail loudly (no silent fallback to Python).
+                for portal in enterprise_targets:
+                    result_q.put(("enterprise", (portal, {
+                        "portal": portal["key"],
+                        "company_name": portal["company_name"],
+                        "host": portal["host"],
+                        "label": portal.get("label") or portal["company_name"],
+                        "status": "error",
+                        "error": f"go_http failed: {exc}",
+                        "duration_ms": 0,
+                    })))
+
+        t_ent = threading.Thread(target=_run_enterprise_go_http, name="sync-ent-go-http", daemon=True)
+        bg_threads.append(t_ent)
+        t_ent.start()
+    elif enterprise_targets:
         ent_host_locks: dict[str, threading.Lock] = {}
         ent_locks_guard = threading.Lock()
 
@@ -652,7 +745,13 @@ def iter_on_demand_sync_events(
             result_q.put(("gmail", {"status": "error", "label": pcfg.gmail_alert_label, "error": gmail_plan_error or "Gmail auth unavailable", "postings": [], "emails_checked": 0, "emails_skipped_dup": 0, "processed_list": [], "collector": None, "duration_ms": 0}))
 
     # Serialized single-writer drain loop (strictly monotonic `idx`, ZERO concurrent SQLite writes!)
-    remaining = expected_stage1
+    remaining = (
+        len(ats_snaps)
+        + len(enterprise_targets)
+        + len(query_snaps)
+        + (1 if jsearch_auto_enabled else 0)
+        + (1 if gmail_ready else 0)
+    )
     while remaining > 0:
         if should_cancel and should_cancel():
             cancel_evt.set()
