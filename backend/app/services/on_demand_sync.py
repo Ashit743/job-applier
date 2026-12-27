@@ -12,7 +12,7 @@ from sqlmodel import Session, select
 
 from ..database import backup_sqlite_db
 from ..models import Company, DomainCooldown, Job, Profile, SavedQuery, SyncRun, utcnow
-from .app_config import get_personal_config
+from .app_config import get_personal_config, get_setting
 from .aggregators import (
     apply_jsearch_auto_paced_batch,
     apply_saved_query_batch,
@@ -405,6 +405,12 @@ def iter_on_demand_sync_events(
         until = _ensure_tz(cd.cooldown_until)
         if until and until > now_cd:
             cooldown_map[cd.domain.lower().strip()] = f"{cd.domain} is in cooldown until {until.isoformat()} ({cd.reason})."
+    has_sitemaps = any(p.get("key") == "sitemap_jsonld" for p in enterprise_targets)
+    sitemap_cache_raw = get_setting(session, "enterprise_sitemap_cache", {}) if has_sitemaps else {}
+    sitemap_cache: dict[str, dict[str, str]] = sitemap_cache_raw if isinstance(sitemap_cache_raw, dict) else {}
+    known_sitemap_urls: set[str] = (
+        {u for u in session.exec(select(Job.canonical_url)).all() if u} if has_sitemaps else set()
+    )
 
     companies_by_id = {c.id: c for c in ats_targets if c.id is not None}
     ats_snaps = [
@@ -523,7 +529,13 @@ def iter_on_demand_sync_events(
                     if cancel_evt.is_set():
                         result_q.put(("enterprise", (portal, {"status": "cancelled"})))
                         return
-                    b = fetch_enterprise_portal_batch(portal, cooldown_map=cooldown_map, cfg=pcfg)
+                    b = fetch_enterprise_portal_batch(
+                        portal,
+                        cooldown_map=cooldown_map,
+                        cfg=pcfg,
+                        sitemap_cache=sitemap_cache,
+                        known_urls=known_sitemap_urls,
+                    )
                 result_q.put(("enterprise", (portal, b)))
             except Exception as exc:
                 result_q.put(("enterprise", (portal, {

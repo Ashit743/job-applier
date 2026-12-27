@@ -6,7 +6,16 @@ backend/__pycache__/
 .pytest_cache/
 
 # Local secrets, tokens & runtime DB artifacts (never commit!)
+.env
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
+credentials.json
+client_secret*.json
+*.pem
+*.key
 backend/data/*
 backend/data/gmail_token.json
 backend/data/backups/

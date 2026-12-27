@@ -1045,6 +1045,11 @@ def _fetch_sitemap_jsonld(
     *,
     max_pages: int = 16,
     session: Session | None = None,
+    sitemap_etag: str = "",
+    sitemap_last_modified: str = "",
+    known_urls: set[str] | None = None,
+    cache_out: dict[str, str] | None = None,
+    status_out: dict[str, str] | None = None,
 ) -> tuple[list[RawJobPosting], int]:
     """Fetch Bengaluru engineering pages from an XML sitemap/sitemapindex via ETag + schema.org JobPosting JSON-LD."""
     out: list[RawJobPosting] = []
@@ -1053,30 +1058,42 @@ def _fetch_sitemap_jsonld(
     if not isinstance(cache, dict):
         cache = {}
     sm_host = (urlsplit(sitemap_url).hostname or "").lower()
-    existing_urls: set[str] = set()
-    if session is not None:
-        existing_urls = {
-            u for u in session.exec(select(Job.canonical_url)).all() if u
-        }
+    if known_urls is not None:
+        existing_urls = set(known_urls)
+    elif session is not None:
+        existing_urls = {u for u in session.exec(select(Job.canonical_url)).all() if u}
+    else:
+        existing_urls = set()
     with httpx.Client(timeout=16.0, follow_redirects=False, headers=HEADERS) as c:
         meta = cache.get(sitemap_url) if isinstance(cache.get(sitemap_url), dict) else {}
+        eff_etag = sitemap_etag or str(meta.get("etag") or "")
+        eff_last_mod = sitemap_last_modified or str(meta.get("last_modified") or "")
         req_headers = dict(HEADERS)
-        if meta.get("etag"):
-            req_headers["If-None-Match"] = str(meta["etag"])
-        if meta.get("last_modified"):
-            req_headers["If-Modified-Since"] = str(meta["last_modified"])
+        if eff_etag:
+            req_headers["If-None-Match"] = eff_etag
+        if eff_last_mod:
+            req_headers["If-Modified-Since"] = eff_last_mod
         r = safe_http_get(
             c, sitemap_url, headers=req_headers, allowed_host=sm_host, use_retry=True, source_name="sitemap_jsonld"
         )
         if r.status_code == 304:
+            if status_out is not None:
+                status_out["status"] = "not_modified"
             return [], 0
         r.raise_for_status()
-        if session is not None and (r.headers.get("etag") or r.headers.get("last-modified")):
-            cache[sitemap_url] = {
-                "etag": r.headers.get("etag") or "",
-                "last_modified": r.headers.get("last-modified") or "",
-            }
-            set_setting(session, cache_key, cache)
+        new_etag = r.headers.get("etag") or ""
+        new_last_mod = r.headers.get("last-modified") or ""
+        if new_etag or new_last_mod:
+            if cache_out is not None:
+                cache_out["url"] = sitemap_url
+                cache_out["etag"] = new_etag
+                cache_out["last_modified"] = new_last_mod
+            if session is not None:
+                cache[sitemap_url] = {
+                    "etag": new_etag,
+                    "last_modified": new_last_mod,
+                }
+                set_setting(session, cache_key, cache)
         page_urls, child_sitemaps = _extract_sitemap_urls(r.text)
         # Recurse into up to 3 career/job child sitemaps if root is a <sitemapindex>
         for child in [u for u in child_sitemaps if any(k in u.lower() for k in ("job", "career", "position", "en"))][:3]:
@@ -1191,11 +1208,11 @@ def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[
         _portal_entry("phenom_official", "eBay", "jobs.ebayinc.com", "eBay · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("eBay", "https://jobs.ebayinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg),
         _portal_entry("phenom_official", "WEX", "careers.wexinc.com", "WEX · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("WEX", "https://careers.wexinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
         _portal_entry("phenom_official", "IDFC FIRST Bank", "careers.idfcfirst.bank.in", "IDFC FIRST Bank · Phenom", lambda col=None, c=None: _fetch_phenom("IDFC FIRST Bank", "https://careers.idfcfirst.bank.in", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Takeda", "host": "jobs.takeda.com", "label": "Takeda · Sitemap JSON-LD (weekly)", "sync_cadence": "weekly", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Takeda", "https://jobs.takeda.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Palo Alto Networks", "host": "jobs.paloaltonetworks.com", "label": "Palo Alto Networks · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Palo Alto Networks", "https://jobs.paloaltonetworks.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Cargill", "host": "careers.cargill.com", "label": "Cargill · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Cargill", "https://careers.cargill.com/sitemap.xml", max_pages=16, session=s)},
+        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "sitemap_url": "https://careers.unitedhealthgroup.com/sitemap.xml", "max_pages": 16, "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "sitemap_url": "https://jobs.intuit.com/sitemap.xml", "max_pages": 16, "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Takeda", "host": "jobs.takeda.com", "sitemap_url": "https://jobs.takeda.com/sitemap.xml", "max_pages": 16, "label": "Takeda · Sitemap JSON-LD (weekly)", "sync_cadence": "weekly", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Takeda", "https://jobs.takeda.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Palo Alto Networks", "host": "jobs.paloaltonetworks.com", "sitemap_url": "https://jobs.paloaltonetworks.com/sitemap.xml", "max_pages": 16, "label": "Palo Alto Networks · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Palo Alto Networks", "https://jobs.paloaltonetworks.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Cargill", "host": "careers.cargill.com", "sitemap_url": "https://careers.cargill.com/sitemap.xml", "max_pages": 16, "label": "Cargill · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Cargill", "https://careers.cargill.com/sitemap.xml", max_pages=16, session=s, **kw)},
         # Jibe (Booking.com retired: DNS/404; Schneider Electric retired 2026-12-24: careers.se.com timed out 6/6 runs ~49s
         # across /api/jobs, /global/en, and /sitemap.xml on both HTTP/1.1 & HTTP/2 — ATS is Workday, covered via catalog/alerts)
         # Oracle Recruiting Cloud (keyword=Software + location=India, full JD details!)
@@ -1238,12 +1255,16 @@ def fetch_enterprise_portal_batch(
     *,
     cooldown_map: dict[str, str],
     cfg: "PersonalConfig | None" = None,
+    sitemap_cache: dict[str, dict[str, str]] | None = None,
+    known_urls: set[str] | None = None,
 ) -> dict[str, Any]:
     """Pure-network fetch for ONE enterprise portal (ZERO DB session access — safe in worker threads!)."""
     t0 = time.monotonic()
     portal_key = portal["key"]
     company_name = portal["company_name"]
     host = portal["host"]
+    cache_out: dict[str, str] = {}
+    status_out: dict[str, str] = {}
     batch: dict[str, Any] = {
         "portal": portal_key,
         "company_name": company_name,
@@ -1252,6 +1273,7 @@ def fetch_enterprise_portal_batch(
         "status": "ok",
         "postings": [],
         "raw_fetched": 0,
+        "new_sitemap_meta": None,
         "collector": RejectionCollector(portal_key, company_name),
         "duration_ms": 0,
         "error": None,
@@ -1271,7 +1293,17 @@ def fetch_enterprise_portal_batch(
     base_fetcher = portal["fetcher"]
     cfg_fetcher = portal.get("_cfg_fetcher")
     if portal_key == "sitemap_jsonld":
-        wrapped = lambda col=None: base_fetcher(col, None)  # noqa: E731
+        sm_url = str(portal.get("sitemap_url") or "")
+        sm_meta = (sitemap_cache or {}).get(sm_url, {}) if isinstance(sitemap_cache, dict) else {}
+        wrapped = lambda col=None: base_fetcher(  # noqa: E731
+            col,
+            None,
+            sitemap_etag=str(sm_meta.get("etag") or ""),
+            sitemap_last_modified=str(sm_meta.get("last_modified") or ""),
+            known_urls=known_urls,
+            cache_out=cache_out,
+            status_out=status_out,
+        )
     elif base_fetcher is portal.get("_default_fetcher") and callable(cfg_fetcher):
         wrapped = lambda col=None: cfg_fetcher(col, cfg)  # noqa: E731
     else:
@@ -1285,6 +1317,10 @@ def fetch_enterprise_portal_batch(
             postings, raw_fetched = wrapped()
         batch["postings"] = postings
         batch["raw_fetched"] = raw_fetched
+        if status_out.get("status") == "not_modified":
+            batch["status"] = "not_modified"
+        if cache_out.get("url"):
+            batch["new_sitemap_meta"] = cache_out
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         if code in (429, 403):
@@ -1349,6 +1385,40 @@ def apply_enterprise_portal_batch(
             "error": batch.get("error"),
             "duration_ms": int(batch.get("duration_ms") or 0),
         }
+
+    if st == "not_modified":
+        record_sync_run(
+            session,
+            source_name=portal_key,
+            company_name=company_name,
+            status="ok",
+            duration_ms=int(batch.get("duration_ms") or 0),
+            page_logs_json=collector.page_logs_json(),
+        )
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "not_modified": True,
+            "error": None,
+            "duration_ms": int(batch.get("duration_ms") or 0),
+        }
+
+    new_sm_meta = batch.get("new_sitemap_meta")
+    if st == "ok" and isinstance(new_sm_meta, dict) and new_sm_meta.get("url"):
+        cache_key = "enterprise_sitemap_cache"
+        cur_cache = get_setting(session, cache_key, {})
+        if not isinstance(cur_cache, dict):
+            cur_cache = {}
+        cur_cache[str(new_sm_meta["url"])] = {
+            "etag": str(new_sm_meta.get("etag") or ""),
+            "last_modified": str(new_sm_meta.get("last_modified") or ""),
+        }
+        set_setting(session, cache_key, cur_cache)
 
     if st != "ok":
         if batch.get("cooldown_code") in (429, 403):

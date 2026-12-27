@@ -1370,3 +1370,47 @@ def start_resolve_alerts_task(
         worker=_worker,
         initial_phase="Scanning thin Gmail alert stubs...",
     )
+
+
+@router.get("/events")
+def stream_task_events(
+    interval_secs: float = Query(default=1.0, ge=0.05, le=10.0),
+    max_events: int = Query(default=0, ge=0, le=100),
+) -> StreamingResponse:
+    """Browser EventSource-compatible SSE feed for sync + Gemini task state (polling stays supported)."""
+
+    def _digest(snap: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            snap.get("task_id"),
+            snap.get("status"),
+            snap.get("done"),
+            snap.get("total"),
+            snap.get("phase"),
+            snap.get("current_label"),
+            len(snap.get("logs") or []),
+            snap.get("error"),
+        )
+
+    def _event_gen():
+        sent = 0
+        last_sig: tuple[Any, ...] | None = None
+        while max_events == 0 or sent < max_events:
+            sync_snap = task_manager.get_snapshot()
+            gem_snap = gemini_task_manager.get_snapshot()
+            sig = (_digest(sync_snap), _digest(gem_snap))
+            if sig != last_sig:
+                last_sig = sig
+                payload = {"sync": sync_snap, "gemini": gem_snap}
+                yield f"event: task_snapshot\ndata: {json.dumps(payload)}\n\n"
+                sent += 1
+            else:
+                yield ": keepalive\n\n"
+                sent += 1
+            if max_events == 0 or sent < max_events:
+                time.sleep(interval_secs)
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
