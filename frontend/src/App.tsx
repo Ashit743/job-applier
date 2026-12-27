@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Briefcase,
@@ -28,14 +28,26 @@ import type {
 import { AddJobModal } from './components/AddJobModal';
 import { AppliedCaptureModal } from './components/AppliedCaptureModal';
 import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportAlertModal } from './components/ImportAlertModal';
-import { JobDetailDrawer } from './components/JobDetailDrawer';
 import { SyncProvider, useSync } from './context/SyncContext';
 import { FocusPage } from './pages/FocusPage';
 import { JobsPage, type JobsViewMode } from './pages/JobsPage';
-import { ApplicationsPage, type ApplicationsTab } from './pages/ApplicationsPage';
-import { SettingsPage, type SettingsSection } from './pages/SettingsPage';
-import { InsightsPage } from './pages/InsightsPage';
+import type { ApplicationsTab } from './pages/ApplicationsPage';
+import type { SettingsSection } from './pages/SettingsPage';
+
+const ApplicationsPage = lazy(() =>
+  import('./pages/ApplicationsPage').then((m) => ({ default: m.ApplicationsPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+const InsightsPage = lazy(() =>
+  import('./pages/InsightsPage').then((m) => ({ default: m.InsightsPage })),
+);
+const JobDetailDrawer = lazy(() =>
+  import('./components/JobDetailDrawer').then((m) => ({ default: m.JobDetailDrawer })),
+);
 import {
   PIPELINE_STATUSES,
   QUICK_FILTERS,
@@ -235,8 +247,22 @@ function SidebarTaskBanner({
           ? `Gemini done (${geminiTone.warningCount} warn)`
           : 'Gemini verified';
 
+  const announceText = useMemo(() => {
+    const parts: string[] = [];
+    if (showSync) {
+      parts.push(running ? `${task.title || 'Sync'}: ${phase || 'Running'}` : `${task.title || 'Task'} ${task.status}`);
+    }
+    if (showGemini) {
+      parts.push(geminiRunning ? `Gemini AI Verify: ${geminiTask.phase || 'Running'}` : `Gemini AI Verify ${geminiTask.status}`);
+    }
+    return parts.join('. ');
+  }, [showSync, running, task.title, task.status, phase, showGemini, geminiRunning, geminiTask.phase, geminiTask.status]);
+
   return (
-    <div className="rd-sidebar-task-banner" aria-live="polite">
+    <div className="rd-sidebar-task-banner">
+      <div className="rd-sr-only" aria-live="polite" aria-atomic="true">
+        {announceText}
+      </div>
       {showSync && syncTone && (
         <div
           className={`rd-sidebar-task ${syncTone.toneClass}`}
@@ -271,20 +297,9 @@ function SidebarTaskBanner({
               <div style={{ width: `${syncPct}%` }} />
             </div>
           ) : (
-            <div
-              role="button"
-              tabIndex={0}
-              className="rd-sidebar-task-detail"
-              onClick={onOpenSources}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onOpenSources();
-                }
-              }}
-            >
+            <button type="button" className="rd-sidebar-task-detail" onClick={onOpenSources}>
               {task.error ? `${task.title || 'Task'}: ${task.error}` : `${task.title}: ${task.phase}`}
-            </div>
+            </button>
           )}
         </div>
       )}
@@ -324,25 +339,42 @@ function SidebarTaskBanner({
             </div>
           )}
           {!geminiRunning && geminiTask.error && (
-            <div
-              role="button"
-              tabIndex={0}
-              className="rd-sidebar-task-detail"
-              onClick={onOpenJobs}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onOpenJobs();
-                }
-              }}
-            >
+            <button type="button" className="rd-sidebar-task-detail" onClick={onOpenJobs}>
               {geminiTask.error}
-            </div>
+            </button>
           )}
         </div>
       )}
     </div>
   );
+}
+
+function TopbarStatusPill({ online }: { online: boolean }) {
+  const { running, doneCount, totalCount, geminiRunning, geminiTask } = useSync();
+  if (!online) {
+    return (
+      <span className="topbar-status-pill is-offline" role="status">
+        Offline
+      </span>
+    );
+  }
+  if (running) {
+    const pct = totalCount > 0 ? Math.min(100, Math.round((doneCount / totalCount) * 100)) : 0;
+    return (
+      <span className="topbar-status-pill is-syncing" role="status">
+        Syncing {pct}%
+      </span>
+    );
+  }
+  if (geminiRunning) {
+    const pct = geminiTask.total > 0 ? Math.min(100, Math.round((geminiTask.done / geminiTask.total) * 100)) : 0;
+    return (
+      <span className="topbar-status-pill is-syncing" role="status">
+        Verifying {pct}%
+      </span>
+    );
+  }
+  return null;
 }
 
 export default function App() {
@@ -600,12 +632,14 @@ export default function App() {
         }
         setOnline(true);
       }
-    } catch {
-      if (seq === jobsReqSeqRef.current) {
+      } catch (err) {
+      if (seq === jobsReqSeqRef.current && err instanceof TypeError) {
         setOnline(false);
+      } else if (seq === jobsReqSeqRef.current) {
+        notify(err instanceof Error ? err.message : 'Failed to load filtered jobs.', true);
       }
     }
-  }, [debouncedSearch, statusFilter, atsFilter, selectedSources, sortBy, hasPipelineApiFilter]);
+  }, [debouncedSearch, statusFilter, atsFilter, selectedSources, sortBy, hasPipelineApiFilter, notify]);
 
   const refreshPipelineFilteredRef = useRef(refreshPipelineFiltered);
   refreshPipelineFilteredRef.current = refreshPipelineFiltered;
@@ -653,17 +687,56 @@ export default function App() {
     [applyQuotas, notify],
   );
 
+  const refreshJobsAndAnalytics = useCallback(async () => {
+    const [anRes, jobsRes, metaRes] = await Promise.allSettled([
+      api.getAnalytics(),
+      api.listJobs({ sort: 'acceptability_desc', include_jd: false }),
+      api.getJobsMeta(),
+    ]);
+    if (anRes.status === 'fulfilled') setAnalytics(anRes.value);
+    if (jobsRes.status === 'fulfilled') setAllJobs(jobsRes.value);
+    if (metaRes.status === 'fulfilled' && metaRes.value?.source_facets) {
+      setSourceFacets(metaRes.value.source_facets);
+    }
+    if (hasPipelineApiFilterRef.current) {
+      await refreshPipelineFilteredRef.current();
+    } else if (jobsRes.status === 'fulfilled') {
+      setFilteredJobs(null);
+    }
+    return [anRes, jobsRes, metaRes];
+  }, []);
+
+  const refreshCompanies = useCallback(async () => {
+    const coRes = await Promise.allSettled([api.listCompanies()]);
+    if (coRes[0].status === 'fulfilled') setCompanies(coRes[0].value);
+    return coRes;
+  }, []);
+
+  const refreshVault = useCallback(async () => {
+    const res = await Promise.allSettled([api.getProfile(), api.listResumes(), api.listAnswers()]);
+    if (res[0].status === 'fulfilled') setProfile(res[0].value);
+    if (res[1].status === 'fulfilled') setResumes(res[1].value);
+    if (res[2].status === 'fulfilled') setAnswers(res[2].value);
+    return res;
+  }, []);
+
+  const refreshContacts = useCallback(async () => {
+    const res = await Promise.allSettled([api.listContacts()]);
+    if (res[0].status === 'fulfilled') setContacts(res[0].value);
+    return res;
+  }, []);
+
   const refreshJobsTick = useCallback(async () => {
     try {
-      const [an, baseJobs] = await Promise.all([
+      const [anRes, jobsRes] = await Promise.allSettled([
         api.getAnalytics(),
         api.listJobs({ sort: 'acceptability_desc', include_jd: false }),
       ]);
-      setAnalytics(an);
-      setAllJobs(baseJobs);
+      if (anRes.status === 'fulfilled') setAnalytics(anRes.value);
+      if (jobsRes.status === 'fulfilled') setAllJobs(jobsRes.value);
       if (hasPipelineApiFilterRef.current) {
         await refreshPipelineFilteredRef.current();
-      } else {
+      } else if (jobsRes.status === 'fulfilled') {
         setFilteredJobs(null);
       }
       if (Date.now() - lastQuotaTickRef.current > 30_000) {
@@ -679,42 +752,43 @@ export default function App() {
       await api.health();
       setOnline(true);
       lastRefreshAtRef.current = Date.now();
-      const [an, baseJobs, co, pr, rv, ab, ct, src, cfgData, meta] = await Promise.all([
-        api.getAnalytics(),
-        api.listJobs({ sort: 'acceptability_desc', include_jd: false }),
-        api.listCompanies(),
-        api.getProfile(),
-        api.listResumes(),
-        api.listAnswers(),
-        api.listContacts(),
-        api.getSourcingStatus(),
-        api.getConfig().catch(() => null),
-        api.getJobsMeta().catch(() => null),
-      ]);
-      if (meta?.source_facets) setSourceFacets(meta.source_facets);
-      if (cfgData && !hideMismatchInitRef.current) {
-        setHideAiMismatch(cfgData.runtime.default_hide_ai_mismatch);
-        hideMismatchInitRef.current = true;
-      }
-      setAnalytics(an);
-      setAllJobs(baseJobs);
-      setCompanies(co);
-      setProfile(pr);
-      setResumes(rv);
-      setAnswers(ab);
-      setContacts(ct);
-      applyQuotas(src);
-      if (hasPipelineApiFilterRef.current) {
-        await refreshPipelineFilteredRef.current();
-      } else {
-        setFilteredJobs(null);
-      }
     } catch {
       setOnline(false);
+      setInitialLoading(false);
+      return;
+    }
+
+    try {
+      const [jobsGroup, coGroup, vaultGroup, ctGroup, srcRes, cfgRes] = await Promise.all([
+        refreshJobsAndAnalytics(),
+        refreshCompanies(),
+        refreshVault(),
+        refreshContacts(),
+        api.getSourcingStatus().then(
+          (value) => ({ status: 'fulfilled' as const, value }),
+          (reason) => ({ status: 'rejected' as const, reason }),
+        ),
+        api.getConfig().then(
+          (value) => ({ status: 'fulfilled' as const, value }),
+          (reason) => ({ status: 'rejected' as const, reason }),
+        ),
+      ]);
+
+      if (srcRes.status === 'fulfilled') applyQuotas(srcRes.value);
+      if (cfgRes.status === 'fulfilled' && !hideMismatchInitRef.current) {
+        setHideAiMismatch(cfgRes.value.runtime.default_hide_ai_mismatch);
+        hideMismatchInitRef.current = true;
+      }
+
+      const settled = [...jobsGroup, ...coGroup, ...vaultGroup, ...ctGroup, srcRes, cfgRes];
+      const failedCount = settled.filter((r) => r.status === 'rejected').length;
+      if (failedCount > 0) {
+        notify(`Loaded with ${failedCount} partial refresh error${failedCount === 1 ? '' : 's'}.`, true);
+      }
     } finally {
       setInitialLoading(false);
     }
-  }, [applyQuotas]);
+  }, [applyQuotas, notify, refreshCompanies, refreshContacts, refreshJobsAndAnalytics, refreshVault]);
 
   useEffect(() => {
     refreshAll();
@@ -836,7 +910,7 @@ export default function App() {
       { id: 'set-sources', group: 'Settings', label: 'Sources & Sync', sublabel: 'On-Demand Sync, Search APIs & cooldowns', onSelect: () => { setSettingsSection('sources'); setRoute('settings'); } },
       { id: 'set-watchlist', group: 'Settings', label: 'Watchlist & ATS', sublabel: 'Target companies & direct boards', onSelect: () => { setSettingsSection('watchlist'); setRoute('settings'); } },
       { id: 'set-profile', group: 'Settings', label: 'Profile & Resumes', sublabel: 'Profile, resume variants & answer bank', onSelect: () => { setSettingsSection('profile'); setRoute('settings'); } },
-      { id: 'set-rules', group: 'Settings', label: 'Targeting & Scoring', sublabel: 'Personal config & scoring thresholds', onSelect: () => { setSettingsSection('rules'); setRoute('settings'); } },
+      { id: 'set-rules', group: 'Settings', label: 'Rules & Blocklist', sublabel: 'Personal config, scoring thresholds & blocklist', onSelect: () => { setSettingsSection('rules'); setRoute('settings'); } },
       { id: 'set-blocklist', group: 'Settings', label: 'Blocklist', sublabel: 'Excluded companies & staffing filters', onSelect: () => { setSettingsSection('blocklist'); setRoute('settings'); } },
       { id: 'set-regex', group: 'Settings', label: 'Regex Rules (Adv)', sublabel: 'Title & JD filters + dry-run tester', onSelect: () => { setSettingsSection('regex'); setRoute('settings'); } },
       { id: 'set-quotas', group: 'Settings', label: 'Quotas & Gmail', sublabel: 'Email alerts status & API budgets', onSelect: () => { setSettingsSection('quotas'); setRoute('settings'); } },
@@ -858,7 +932,15 @@ export default function App() {
           : 'content';
 
   return (
-    <SyncProvider onDataChanged={refreshAll} onJobsTick={refreshJobsTick} notify={notify}>
+    <SyncProvider
+      onDataChanged={refreshAll}
+      onJobsTick={refreshJobsTick}
+      jobsTickActive={route !== 'settings'}
+      notify={notify}
+    >
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <div className="app-shell">
         <aside className="sidebar">
           <div className="brand">
@@ -1027,7 +1109,10 @@ export default function App() {
 
         <div className="main-area">
           <header className="topbar">
-            <h1 className="topbar-title">{PAGE_TITLES[route]}</h1>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <h1 className="topbar-title">{PAGE_TITLES[route]}</h1>
+              <TopbarStatusPill online={online} />
+            </div>
             <div className="topbar-actions">
               <button
                 type="button"
@@ -1048,112 +1133,119 @@ export default function App() {
             </div>
           </header>
 
-          <main className={contentClass}>
+          <main id="main-content" tabIndex={-1} className={contentClass}>
             {!online && (
               <div className="alert alert-warn" style={{ marginBottom: 16 }}>
                 Could not reach the FastAPI backend on <code>http://127.0.0.1:8000</code>. Make sure the backend server is running.
               </div>
             )}
 
-            {route === 'focus' && (
-              <FocusPage
-                jobs={allJobs}
-                analytics={analytics}
-                loading={initialLoading}
-                companiesCount={companies.length}
-                enterprisePortalCount={enterprisePortalCount}
-                onOpenPipelineJob={openJobInPipeline}
-                onNavigatePipeline={(pill) => {
-                  if (pill) setJobsQuickFilter(pill);
-                  setRoute('pipeline');
-                }}
-                onNavigateApplications={() => setRoute('applications')}
-                onNavigateSettings={() => {
-                  setSettingsSection('sources');
-                  setRoute('settings');
-                }}
-                onRequestMarkApplied={handleRequestMarkApplied}
-                onLoadDemo={handleLoadDemo}
-                onAddJob={() => setShowAddJob(true)}
-                onRefresh={refreshAll}
-                notify={notify}
-              />
-            )}
+            <ErrorBoundary resetKey={route} label={PAGE_TITLES[route]}>
+              <Suspense fallback={<div className="rd-card rd-empty">Loading {PAGE_TITLES[route]}…</div>}>
+                {route === 'focus' && (
+                  <FocusPage
+                    jobs={allJobs}
+                    analytics={analytics}
+                    loading={initialLoading}
+                    companiesCount={companies.length}
+                    enterprisePortalCount={enterprisePortalCount}
+                    onOpenPipelineJob={openJobInPipeline}
+                    onNavigatePipeline={(pill) => {
+                      if (pill) setJobsQuickFilter(pill);
+                      setRoute('pipeline');
+                    }}
+                    onNavigateApplications={() => setRoute('applications')}
+                    onNavigateSettings={() => {
+                      setSettingsSection('sources');
+                      setRoute('settings');
+                    }}
+                    onRequestMarkApplied={handleRequestMarkApplied}
+                    onLoadDemo={handleLoadDemo}
+                    onAddJob={() => setShowAddJob(true)}
+                    onRefresh={refreshAll}
+                    notify={notify}
+                  />
+                )}
 
-            {route === 'pipeline' && (
-              <JobsPage
-                jobs={pipelineJobs}
-                loading={initialLoading}
-                search={search}
-                onSearchChange={setSearch}
-                statusFilter={statusFilter}
-                onStatusFilterChange={setStatusFilter}
-                atsFilter={atsFilter}
-                onAtsFilterChange={setAtsFilter}
-                selectedSources={selectedSources}
-                onSelectedSourcesChange={setSelectedSources}
-                sourceFacets={sourceFacets}
-                sortBy={sortBy}
-                onSortByChange={setSortBy}
-                view={jobsView}
-                onViewChange={setJobsView}
-                quickFilter={jobsQuickFilter}
-                onQuickFilterChange={setJobsQuickFilter}
-                hideAiMismatch={hideAiMismatch}
-                onHideAiMismatchChange={setHideAiMismatch}
-                selectedJobId={selectedPipelineJobId}
-                onSelectedJobIdChange={setSelectedPipelineJobId}
-                resumes={resumes}
-                contacts={contacts}
-                onRequestMarkApplied={handleRequestMarkApplied}
-                onOpenJob={(id, qIds) => {
-                  setDrawerQueueIds(qIds || []);
-                  setOpenJobId(id);
-                }}
-                onRefresh={refreshAll}
-                notify={notify}
-              />
-            )}
+                {route === 'pipeline' && (
+                  <JobsPage
+                    jobs={pipelineJobs}
+                    loading={initialLoading}
+                    search={search}
+                    onSearchChange={setSearch}
+                    statusFilter={statusFilter}
+                    onStatusFilterChange={setStatusFilter}
+                    atsFilter={atsFilter}
+                    onAtsFilterChange={setAtsFilter}
+                    selectedSources={selectedSources}
+                    onSelectedSourcesChange={setSelectedSources}
+                    sourceFacets={sourceFacets}
+                    sortBy={sortBy}
+                    onSortByChange={setSortBy}
+                    view={jobsView}
+                    onViewChange={setJobsView}
+                    quickFilter={jobsQuickFilter}
+                    onQuickFilterChange={setJobsQuickFilter}
+                    hideAiMismatch={hideAiMismatch}
+                    onHideAiMismatchChange={setHideAiMismatch}
+                    selectedJobId={selectedPipelineJobId}
+                    onSelectedJobIdChange={setSelectedPipelineJobId}
+                    resumes={resumes}
+                    contacts={contacts}
+                    onRequestMarkApplied={handleRequestMarkApplied}
+                    onOpenJob={(id, qIds) => {
+                      setDrawerQueueIds(qIds || []);
+                      setOpenJobId(id);
+                    }}
+                    onRefresh={refreshJobsAndAnalytics}
+                    notify={notify}
+                  />
+                )}
 
-            {route === 'applications' && (
-              <ApplicationsPage
-                jobs={allJobs}
-                contacts={contacts}
-                tab={appsTab}
-                onTabChange={setAppsTab}
-                onOpenJob={(id, qIds) => {
-                  setDrawerQueueIds(qIds || []);
-                  setOpenJobId(id);
-                }}
-                onRequestMarkApplied={handleRequestMarkApplied}
-                onRefresh={refreshAll}
-                notify={notify}
-              />
-            )}
+                {route === 'applications' && (
+                  <ApplicationsPage
+                    jobs={allJobs}
+                    contacts={contacts}
+                    tab={appsTab}
+                    onTabChange={setAppsTab}
+                    onOpenJob={(id, qIds) => {
+                      setDrawerQueueIds(qIds || []);
+                      setOpenJobId(id);
+                    }}
+                    onRequestMarkApplied={handleRequestMarkApplied}
+                    onRefresh={() => {
+                      void refreshJobsAndAnalytics();
+                      void refreshContacts();
+                    }}
+                    notify={notify}
+                  />
+                )}
 
-            {route === 'settings' && (
-              <SettingsPage
-                section={settingsSection}
-                onSectionChange={setSettingsSection}
-                companies={companies}
-                profile={profile}
-                resumes={resumes}
-                answers={answers}
-                onRefresh={refreshAll}
-                notify={notify}
-              />
-            )}
+                {route === 'settings' && (
+                  <SettingsPage
+                    section={settingsSection}
+                    onSectionChange={setSettingsSection}
+                    companies={companies}
+                    profile={profile}
+                    resumes={resumes}
+                    answers={answers}
+                    onRefresh={refreshAll}
+                    notify={notify}
+                  />
+                )}
 
-            {route === 'insights' && (
-              <InsightsPage
-                analytics={analytics}
-                onNavigatePipeline={(pill) => {
-                  if (pill) setJobsQuickFilter(pill);
-                  setRoute('pipeline');
-                }}
-                onNavigateApplications={() => setRoute('applications')}
-              />
-            )}
+                {route === 'insights' && (
+                  <InsightsPage
+                    analytics={analytics}
+                    onNavigatePipeline={(pill) => {
+                      if (pill) setJobsQuickFilter(pill);
+                      setRoute('pipeline');
+                    }}
+                    onNavigateApplications={() => setRoute('applications')}
+                  />
+                )}
+              </Suspense>
+            </ErrorBoundary>
           </main>
         </div>
 
@@ -1201,22 +1293,26 @@ export default function App() {
         )}
 
         {openJobId !== null && (
-          <JobDetailDrawer
-            jobId={openJobId}
-            resumes={resumes}
-            queueIds={drawerQueueIds}
-            onNavigateJob={(id) => setOpenJobId(id)}
-            onClose={() => setOpenJobId(null)}
-            onChanged={refreshAll}
-            notify={notify}
-          />
+          <ErrorBoundary resetKey={openJobId} label="Job Drawer">
+            <Suspense fallback={null}>
+              <JobDetailDrawer
+                jobId={openJobId}
+                resumes={resumes}
+                queueIds={drawerQueueIds}
+                onNavigateJob={(id) => setOpenJobId(id)}
+                onClose={() => setOpenJobId(null)}
+                onChanged={refreshJobsAndAnalytics}
+                notify={notify}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {toast && (
           <div
             className={`toast ${toast.isError ? 'error' : ''}`}
             role={toast.isError ? 'alert' : 'status'}
-            aria-live="polite"
+            aria-live={toast.isError ? 'assertive' : 'polite'}
           >
             {toast.msg}
           </div>

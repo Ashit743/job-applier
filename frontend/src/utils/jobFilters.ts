@@ -10,6 +10,11 @@ export type QuickFilter =
   | 'needs_jd'
   | 'all';
 
+export type JdTier = 'short' | 'teaser' | 'full';
+
+export const MIN_FULL_JD_CHARS = 300;
+export const FULL_JD_CHARS = 1000;
+
 export const QUICK_FILTERS: readonly QuickFilter[] = [
   'recommended',
   'top',
@@ -55,16 +60,64 @@ export const PIPELINE_STATUSES: ReadonlySet<JobStatus> = new Set([
   'offer',
 ]);
 
+const DETERMINISTIC_STACK_CLAIM_RE =
+  /no\s+node\.?js|typescript.*or\s+python\s+backend\s+required|python\s+backend\s+required|hard\s+mismatch:.*(?:stack|lang|node|typescript|python|java|go|ruby|php|c#|\.net)|missing\s+(?:core|required|backend)\s+stack/i;
+
+export function getJobJdLength(job: Job): number {
+  return typeof job.jd_len === 'number' ? job.jd_len : (job.jd_raw || '').trim().length;
+}
+
+export function getJdTier(len: number): JdTier {
+  if (len < MIN_FULL_JD_CHARS) return 'short';
+  if (len < FULL_JD_CHARS) return 'teaser';
+  return 'full';
+}
+
+export function isThinJdStackClaim(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return DETERMINISTIC_STACK_CLAIM_RE.test(text);
+}
+
+/**
+ * Single canonical Go Track predicate — scoped strictly to Go/Golang-language roles
+ * rather than generic AI mismatches.
+ */
 export const isGoTrackJob = (j: Job): boolean => {
-  if (j.match_details?.ai_verdict?.apply_timing === 'future_go_track') return true;
-  const lang = (j.match_details?.ai_verdict?.primary_backend_lang || '').toLowerCase();
-  if (/\bgo(?:lang)?\b/.test(lang)) return true;
+  const av = j.match_details?.ai_verdict;
+  if (av) {
+    const rr = (av.reject_reason || '').toLowerCase();
+    const lang = (av.primary_backend_lang || '').toLowerCase();
+    if (rr === 'go_lang_only') return true;
+    if (av.apply_timing === 'future_go_track') {
+      return (
+        /\bgo(?:lang)?\b/.test(lang) ||
+        /\bgo(?:_lang_only|lang)?\b/.test(rr) ||
+        /\b(golang|go\s+developer|go\s+engineer|go\/python|python\/go)\b/i.test(j.title || '')
+      );
+    }
+    if (/\bgo(?:lang)?\b/.test(lang)) return true;
+    return false;
+  }
   return /\b(golang|go\s+developer|go\s+engineer|go\/python|python\/go)\b/i.test(j.title || '');
 };
 
 export const isAiMatch = (j: Job): boolean => j.match_details?.ai_verdict?.is_true_match === true;
 
 export const isAiMismatch = (j: Job): boolean => j.match_details?.ai_verdict?.is_true_match === false;
+
+export const isSuppressedStubVerdict = (j: Job): boolean => {
+  if (getJobJdLength(j) >= MIN_FULL_JD_CHARS) return false;
+  const av = j.match_details?.ai_verdict;
+  if (!av) return false;
+  const rawVerdictText = av.verdict || av.reject_reason || '';
+  return (
+    isThinJdStackClaim(rawVerdictText) ||
+    (av.verification_basis === 'stub_metadata' && !av.is_true_match)
+  );
+};
+
+export const isVisibleAiMismatch = (j: Job): boolean =>
+  isAiMismatch(j) && !isSuppressedStubVerdict(j);
 
 export const isClosedOutcome = (j: Job): boolean => CLOSED_OUTCOME_STATUSES.has(j.status);
 
@@ -82,8 +135,7 @@ export const isNeedsJd = (j: Job): boolean => {
   const completeness = j.enrichment?.jd_completeness;
   if (completeness === 'teaser' || completeness === 'short') return true;
   if (completeness === 'full') return false;
-  const len = typeof j.jd_len === 'number' ? j.jd_len : (j.jd_raw || '').trim().length;
-  return len < 300;
+  return getJdTier(getJobJdLength(j)) === 'short';
 };
 
 export const isFreshDays = (j: Job, days = 3): boolean => {

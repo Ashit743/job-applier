@@ -140,6 +140,44 @@ export function getScoreTone(score?: number | null): 'high' | 'mid' | 'low' {
   return 'low';
 }
 
+export function getScoreBadgeStyle(
+  score?: number | null,
+  blocked = false,
+): { background: string; color: string } {
+  if (blocked) {
+    return { background: 'var(--danger-soft)', color: 'var(--danger)' };
+  }
+  const tone = getScoreTone(score);
+  if (tone === 'high') {
+    return { background: 'var(--success-soft)', color: 'var(--success)' };
+  }
+  if (tone === 'mid') {
+    return { background: 'var(--warning-soft)', color: 'var(--warning)' };
+  }
+  return { background: 'var(--surface-alt)', color: 'var(--text-muted)' };
+}
+
+const BOARD_HEALTH_LABELS: Record<string, string> = {
+  healthy: 'Healthy',
+  new: 'New',
+  empty: 'Empty',
+  error: 'Error',
+  cooldown: 'Cooldown',
+  slug_404: '404 Not Found',
+  ok_zero_blr: 'No BLR roles',
+  rate_limited_429: 'Rate-limited',
+  blocked_403: 'Blocked (403)',
+  timeout_error: 'Timeout',
+  dns_error: 'DNS error',
+  parse_error: 'Parse error',
+};
+
+export function formatBoardHealth(code?: string | null): string {
+  const key = (code || '').trim().toLowerCase();
+  if (!key) return '';
+  return BOARD_HEALTH_LABELS[key] ?? toTitleCase(key);
+}
+
 export function companyInitials(name?: string | null): string {
   const parts = (name || '')
     .replace(/[^a-zA-Z0-9\s]+/g, ' ')

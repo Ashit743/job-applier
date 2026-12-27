@@ -1,29 +1,24 @@
 import type {
-  AiStatus,
   AlertImportResult,
   AnalyticsData,
   AnswerBankItem,
   AppConfigResponse,
   ApplicationRecord,
-  RuntimeConfig,
   BackendTaskStatus,
+  BulkApplyRequest,
+  BulkApplyResponse,
   Company,
   Contact,
-  EmbeddingsStatus,
   GmailOAuthStatus,
   Job,
   JobDetail,
   JobsMetaResponse,
   JobStatus,
-  NearDuplicateClusters,
   PersonalConfig,
   PersonalConfigResponse,
   Profile,
-  PruneResult,
   QAPair,
-  QueryRunResult,
-  RerankerStatus,
-  RescoreAllResult,
+  RuntimeConfig,
   ResumeVariant,
   SavedQueryItem,
   SourcingStatus,
@@ -32,6 +27,9 @@ import type {
   TailorPack,
   TimelineEvent,
 } from './types';
+
+export const DEFAULT_TIMEOUT_MS = 30_000;
+export const POLL_TIMEOUT_MS = 8_000;
 
 export class ApiError extends Error {
   status: number;
@@ -42,34 +40,68 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers || {}),
-    },
-  });
-  if (!res.ok) {
-    let msg = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
-    } catch {
-      // ignore non-json error bodies
+interface RequestOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, headers, ...rest } = init ?? {};
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
-    throw new ApiError(msg, res.status);
   }
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+
+  const timer =
+    timeoutMs > 0
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    const res = await fetch(path, {
+      ...rest,
+      signal: controller.signal,
+      headers: {
+        ...(rest.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(headers || {}),
+      },
+    });
+    if (!res.ok) {
+      let msg = `Request failed (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      } catch {
+        // ignore non-json error bodies
+      }
+      throw new ApiError(msg, res.status);
+    }
+    if (res.status === 204) return undefined as T;
+    return res.json() as Promise<T>;
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(`Request timed out after ${Math.round(timeoutMs / 1000)}s`, 408);
+    }
+    throw err;
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 export const api = {
-  health: () => request<{ status: string; version: string }>('/api/health'),
+  health: (signal?: AbortSignal) =>
+    request<{ status: string; version: string }>('/api/health', { timeoutMs: POLL_TIMEOUT_MS, signal }),
   seedDemo: () => request<{ added_companies: number; added_jobs: number }>('/api/seed-demo', { method: 'POST' }),
-  aiStatus: () => request<AiStatus>('/api/ai/status'),
-  pruneStaleJobs: (max_age_days = 21) =>
-    request<PruneResult>(`/api/sourcing/prune?max_age_days=${max_age_days}`, { method: 'POST' }),
   importAlert: (raw_content: string, default_status: JobStatus = 'discovered') =>
     request<AlertImportResult>('/api/jobs/import-alert', {
       method: 'POST',
@@ -79,12 +111,18 @@ export const api = {
 
   // Analytics
   getAnalytics: () => request<AnalyticsData>('/api/analytics'),
-  getRerankerStatus: () => request<RerankerStatus>('/api/analytics/reranker'),
-  getFeedbackDiagnostics: () => request<Record<string, unknown>>('/api/analytics/feedback-diagnostics'),
 
   // Jobs
   getJobsMeta: () => request<JobsMetaResponse>('/api/jobs/meta'),
-  listJobs: (params?: { q?: string; status?: string; ats_type?: string; sources?: string[]; work_mode?: string; sort?: string; include_jd?: boolean }) => {
+  listJobs: (params?: {
+    q?: string;
+    status?: string;
+    ats_type?: string;
+    sources?: string[];
+    work_mode?: string;
+    sort?: string;
+    include_jd?: boolean;
+  }) => {
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
     if (params?.status) sp.set('status', params.status);
@@ -119,25 +157,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ job_ids, status }),
     }),
+  bulkApplyJobs: (payload: BulkApplyRequest) =>
+    request<BulkApplyResponse>('/api/jobs/bulk-apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   deleteJob: (id: number) => request<void>(`/api/jobs/${id}`, { method: 'DELETE' }),
-  rescoreAllJobs: () => request<RescoreAllResult>('/api/jobs/rescore-all', { method: 'POST' }),
-  getEmbeddingsStatus: () => request<EmbeddingsStatus>('/api/jobs/embeddings/status'),
-  computeEmbeddings: (limit = 50) =>
-    request<{ computed_resumes: number; computed_jobs: number; skipped_cached: number; errors: string[] }>(
-      `/api/jobs/embeddings/compute?limit=${limit}`,
-      { method: 'POST' },
-    ),
-  getNearDuplicates: () => request<NearDuplicateClusters>('/api/jobs/near-duplicates'),
-  getJobResumeMatch: (jobId: number) =>
-    request<{
-      job_id: number;
-      cached: boolean;
-      best_resume_id: number | null;
-      best_resume_name: string;
-      similarity: number | null;
-      embedding_bonus: number;
-      all_resumes: Record<string, unknown>[];
-    }>(`/api/jobs/${jobId}/resume-match`),
   recheckLiveness: (limit = 30, minAgeDays = 14) =>
     request<{
       eligible: number;
@@ -187,11 +212,6 @@ export const api = {
     if (locationFilter.trim()) sp.set('location_filter', locationFilter.trim());
     return request<SyncResult>(`/api/companies/${id}/sync?${sp.toString()}`, { method: 'POST' });
   },
-  syncAllCompanies: (filterByProfile = true, locationFilter = '') => {
-    const sp = new URLSearchParams({ filter_by_profile: String(filterByProfile) });
-    if (locationFilter.trim()) sp.set('location_filter', locationFilter.trim());
-    return request<SyncResult[]>(`/api/companies/sync-all?${sp.toString()}`, { method: 'POST' });
-  },
   discoverCompanyAts: (id: number) =>
     request<{ detected: boolean; ats_type: string; board_slug: string; message: string }>(
       `/api/companies/${id}/discover-ats`,
@@ -219,11 +239,6 @@ export const api = {
     max_age_days: number;
   }) => request<SavedQueryItem>('/api/sourcing/queries', { method: 'POST', body: JSON.stringify(payload) }),
   deleteSavedQuery: (id: number) => request<void>(`/api/sourcing/queries/${id}`, { method: 'DELETE' }),
-  runSavedQueries: (queryId?: number) =>
-    request<QueryRunResult[]>(`/api/sourcing/queries/run${queryId ? `?query_id=${queryId}` : ''}`, {
-      method: 'POST',
-    }),
-  reclassifyJobs: () => request<{ reclassified: number }>('/api/sourcing/reclassify', { method: 'POST' }),
   getGeminiStatus: () =>
     request<{
       configured: boolean;
@@ -238,8 +253,8 @@ export const api = {
       rpm_cap?: number;
       pacing_secs?: number;
       est_minutes_remaining?: number;
-    }>('/api/gemini/status'),
-  getGeminiTaskStatus: () => request<BackendTaskStatus>('/api/gemini/task/status'),
+    }>('/api/gemini/status', { timeoutMs: POLL_TIMEOUT_MS }),
+  getGeminiTaskStatus: () => request<BackendTaskStatus>('/api/gemini/task/status', { timeoutMs: POLL_TIMEOUT_MS }),
   startGeminiTask: (limit = 0) =>
     request<BackendTaskStatus>(`/api/gemini/task/start?limit=${limit}`, { method: 'POST' }),
   cancelGeminiTask: () => request<BackendTaskStatus>('/api/gemini/task/cancel', { method: 'POST' }),
@@ -249,24 +264,8 @@ export const api = {
       `/api/jobs/${jobId}/verify-ai`,
       { method: 'POST' },
     ),
-  verifyBatchAi: (limit = 10) =>
-    request<{ verified: number; flagged_mismatch: number; errors: string[] }>(
-      `/api/sourcing/verify-ai?limit=${limit}`,
-      { method: 'POST' },
-    ),
-  enrichThinJds: (limit = 25, max_jd_chars = 1000) =>
-    request<{
-      checked: number;
-      remaining_thin: number;
-      enriched: number;
-      marked_dead: number;
-      skipped_cooldown: number;
-      errors: string[];
-    }>(`/api/sourcing/enrich-thin?limit=${limit}&max_jd_chars=${max_jd_chars}`, { method: 'POST' }),
   enableHighRoiPreset: () =>
     request<{ enabled_xray: number; disabled_broad: number }>('/api/sourcing/queries/preset-high-roi', { method: 'POST' }),
-  purgeAiMismatches: () =>
-    request<{ deleted_mismatches: number }>('/api/sourcing/purge-ai-mismatches', { method: 'POST' }),
   exportBackupJson: () => request<Record<string, unknown>>('/api/sourcing/backup'),
 
   // Configuration & DB-backed blocklist
@@ -337,10 +336,6 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  connectGmailOAuth: () =>
-    request<{ started: boolean; message: string }>('/api/config/gmail/connect', { method: 'POST' }),
-  disconnectGmailOAuth: () =>
-    request<GmailOAuthStatus>('/api/config/gmail/disconnect', { method: 'POST' }),
   startGmailSyncTask: () =>
     request<BackendTaskStatus>('/api/sourcing/task/start/gmail-sync', { method: 'POST' }),
   backfillIndeedEmails: (days = 30) =>
@@ -355,7 +350,7 @@ export const api = {
     ),
 
   // Server-side single-flight background task API (survives F5 & tab switches)
-  getTaskStatus: () => request<BackendTaskStatus>('/api/sourcing/task/status'),
+  getTaskStatus: () => request<BackendTaskStatus>('/api/sourcing/task/status', { timeoutMs: POLL_TIMEOUT_MS }),
   cancelTask: () => request<BackendTaskStatus>('/api/sourcing/task/cancel', { method: 'POST' }),
   clearTaskLogs: () => request<BackendTaskStatus>('/api/sourcing/task/clear', { method: 'POST' }),
   startOnDemandSyncTask: (payload: {
@@ -394,18 +389,6 @@ export const api = {
   startReclassifyTask: () => request<BackendTaskStatus>('/api/sourcing/task/start/reclassify', { method: 'POST' }),
   startPurgeMismatchesTask: () =>
     request<BackendTaskStatus>('/api/sourcing/task/start/purge-mismatches', { method: 'POST' }),
-  geminiSearchJobs: (query: string, location = 'Bengaluru, India') =>
-    request<{
-      grounding_links_found: number;
-      official_job_links_kept: number;
-      added: number;
-      merged: number;
-      filtered_out: number;
-      model: string;
-    }>(
-      `/api/sourcing/gemini-search?query=${encodeURIComponent(query)}&location=${encodeURIComponent(location)}`,
-      { method: 'POST' },
-    ),
 
   // Vault: Profile, Resumes, Answers
   getProfile: () => request<Profile>('/api/profile'),

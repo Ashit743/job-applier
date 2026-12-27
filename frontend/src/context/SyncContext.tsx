@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
-import type { BackendTaskStatus, OnDemandSyncResult, PruneResult, SyncStepLog, TaskKind } from '../types';
+import type { BackendTaskStatus, OnDemandSyncResult, PruneResult, SyncStepLog, TaskKind, TaskSummary } from '../types';
 
 const OPTS_STORAGE_KEY = 'job_applier_sync_opts_v2';
 const TOASTED_TASK_KEY = 'job_applier_last_toasted_task_id';
@@ -21,7 +21,7 @@ function writeStorage(key: string, val: string | null): void {
     if (val === null) localStorage.removeItem(key);
     else localStorage.setItem(key, val);
   } catch {
-    // ignore storage errors
+    // ignore storage errors (e.g. privacy mode / quota exceeded)
   }
 }
 
@@ -53,6 +53,31 @@ const DEFAULT_OPTS: SyncOptions = {
   filterByProfile: true,
 };
 
+function sanitizeStoredOptions(raw: unknown): SyncOptions {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_OPTS;
+  const obj = raw as Record<string, unknown>;
+  const bool = (k: keyof SyncOptions, fallback: boolean): boolean =>
+    typeof obj[k] === 'boolean' ? (obj[k] as boolean) : fallback;
+  const clampedInt = (k: keyof SyncOptions, fallback: number, min: number, max: number): number => {
+    const v = obj[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(v)));
+  };
+  return {
+    includeAts: bool('includeAts', DEFAULT_OPTS.includeAts),
+    includeWeeklyBoards: bool('includeWeeklyBoards', DEFAULT_OPTS.includeWeeklyBoards),
+    includeEnterprise: bool('includeEnterprise', DEFAULT_OPTS.includeEnterprise),
+    includeEnrich: bool('includeEnrich', DEFAULT_OPTS.includeEnrich),
+    includeQueries: bool('includeQueries', DEFAULT_OPTS.includeQueries),
+    includeGmail: bool('includeGmail', DEFAULT_OPTS.includeGmail),
+    includeAi: bool('includeAi', DEFAULT_OPTS.includeAi),
+    aiLimit: clampedInt('aiLimit', DEFAULT_OPTS.aiLimit, 1, 50),
+    pruneStale: bool('pruneStale', DEFAULT_OPTS.pruneStale),
+    maxAgeDays: clampedInt('maxAgeDays', DEFAULT_OPTS.maxAgeDays, 1, 180),
+    filterByProfile: bool('filterByProfile', DEFAULT_OPTS.filterByProfile),
+  };
+}
+
 const IDLE_TASK: BackendTaskStatus = {
   task_id: null,
   kind: '',
@@ -69,6 +94,21 @@ const IDLE_TASK: BackendTaskStatus = {
   finished_at: null,
   cancel_requested: false,
 };
+
+function asSummaryRecord(summary: TaskSummary | null): Record<string, unknown> {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return {};
+  return summary as Record<string, unknown>;
+}
+
+function isOnDemandSummary(summary: TaskSummary | null): summary is OnDemandSyncResult {
+  const s = asSummaryRecord(summary);
+  return typeof s.ats_boards_synced === 'number' && Array.isArray(s.errors);
+}
+
+function isPruneSummary(summary: TaskSummary | null): summary is PruneResult {
+  const s = asSummaryRecord(summary);
+  return typeof s.max_age_days === 'number' && typeof s.deleted_total === 'number';
+}
 
 interface SyncContextValue {
   task: BackendTaskStatus;
@@ -101,7 +141,6 @@ interface SyncContextValue {
   startResolveAlerts: (maxJobs?: number, maxNewProbes?: number) => Promise<void>;
   cancelSync: () => Promise<void>;
   clearLogs: () => Promise<void>;
-  // Dedicated independent Gemini AI verification task state (never collides with sync!)
   geminiTask: BackendTaskStatus;
   geminiRunning: boolean;
   pollGeminiNow: () => Promise<BackendTaskStatus | null>;
@@ -118,19 +157,19 @@ function formatCompletionToast(t: BackendTaskStatus): { msg: string; isError: bo
   if (t.status === 'cancelled') {
     return { msg: `${t.title || 'Job'} cancelled. Completed steps were saved.`, isError: false };
   }
-  const s = (t.summary || {}) as Record<string, unknown>;
+  const s = asSummaryRecord(t.summary);
   if (t.kind === 'on_demand_sync') {
     const errs = Array.isArray(s.errors) ? s.errors.length : 0;
     return {
-      msg: `Sync done: +${s.added ?? 0} new (first-seen), ${s.merged ?? 0} merged (updated existing/deduped), ${s.deleted_total ?? 0} removed, ${s.ai_verified ?? 0} AI-verified (${errs} errors).`,
+      msg: `Sync done: +${s.added ?? 0} new, ${s.merged ?? 0} merged, ${s.deleted_total ?? 0} removed, ${s.ai_verified ?? 0} AI-verified (${errs} errors).`,
       isError: errs > 0 && Number(s.added || 0) === 0,
     };
   }
   if (t.kind === 'verify_ai') {
-    const errs = Array.isArray(s.errors) ? s.errors.length : 0;
+    const errs = Array.isArray(s.errors) ? s.errors.length : Number(s.error_count ?? 0);
     const rem = Number(s.remaining_unverified ?? 0);
     return {
-      msg: `Gemini verified ${s.verified ?? 0} JD(s), flagged ${s.flagged_mismatch ?? 0} mismatch(es)${rem > 0 ? ` · ${rem} left (click Verify All to continue)` : ' · queue complete!'}${errs ? ` (${errs} error(s))` : ''}`,
+      msg: `Gemini verified ${s.verified ?? 0} JD(s), flagged ${s.flagged_mismatch ?? 0} mismatch(es)${rem > 0 ? ` · ${rem} left` : ' · queue complete!'}${errs ? ` (${errs} error(s))` : ''}`,
       isError: errs > 0 && Number(s.verified || 0) === 0,
     };
   }
@@ -165,12 +204,15 @@ function formatCompletionToast(t: BackendTaskStatus): { msg: string; isError: bo
   if (t.kind === 'purge_mismatches') {
     const kept = Number(s.kept_go_roles || 0);
     return {
-      msg: `Purged ${s.deleted_mismatches ?? 0} AI mismatch row(s)${kept ? ` (kept ${kept} Go Future Track role(s))` : ''}.`,
+      msg: `Purged ${s.deleted_mismatches ?? 0} AI mismatch row(s)${kept ? ` (kept ${kept} Go Track role(s))` : ''}.`,
       isError: false,
     };
   }
   if (t.kind === 'gmail_sync') {
-    const resolved = (s.resolved || {}) as Record<string, unknown>;
+    const resolved =
+      s.resolved && typeof s.resolved === 'object' && !Array.isArray(s.resolved)
+        ? (s.resolved as Record<string, unknown>)
+        : {};
     const upg = Number(resolved.upgraded_jobs_count || 0);
     const addedBoards = Array.isArray(resolved.auto_added_boards) ? resolved.auto_added_boards.length : 0;
     const extra = upg || addedBoards ? ` · ${upg} upgraded, ${addedBoards} new ATS board(s)` : '';
@@ -191,31 +233,52 @@ function formatCompletionToast(t: BackendTaskStatus): { msg: string; isError: bo
   return { msg: `${t.title || 'Job'} finished.`, isError: false };
 }
 
+interface SnapshotChannel {
+  prevStatusRef: React.MutableRefObject<string>;
+  prevTaskIdRef: React.MutableRefObject<string | null>;
+  hydratedRef: React.MutableRefObject<boolean>;
+  dismissedKey: string;
+  toastedKey: string;
+  setState: React.Dispatch<React.SetStateAction<BackendTaskStatus>>;
+  onFinished?: () => void;
+}
+
 export function SyncProvider({
   onDataChanged,
   onJobsTick,
+  jobsTickActive = true,
   notify,
   children,
 }: {
   onDataChanged: () => void | Promise<void>;
   onJobsTick?: () => void | Promise<void>;
+  jobsTickActive?: boolean;
   notify: (msg: string, isError?: boolean) => void;
   children: React.ReactNode;
 }) {
   const [options, setOptions] = useState<SyncOptions>(() => {
+    const raw = readStorage(OPTS_STORAGE_KEY);
+    if (!raw) return DEFAULT_OPTS;
     try {
-      const raw = localStorage.getItem(OPTS_STORAGE_KEY);
-      if (raw) return { ...DEFAULT_OPTS, ...JSON.parse(raw) };
+      return sanitizeStoredOptions(JSON.parse(raw));
     } catch {
-      // ignore storage errors
+      return DEFAULT_OPTS;
     }
-    return DEFAULT_OPTS;
   });
   const [task, setTask] = useState<BackendTaskStatus>(IDLE_TASK);
   const [geminiTask, setGeminiTask] = useState<BackendTaskStatus>(IDLE_TASK);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
+
+  const dismissedIdsRef = useRef<Set<string>>((() => {
+    const seed = new Set<string>();
+    const d1 = readStorage(DISMISSED_TASK_KEY);
+    const d2 = readStorage(DISMISSED_GEMINI_KEY);
+    if (d1) seed.add(`sync:${d1}`);
+    if (d2) seed.add(`gemini:${d2}`);
+    return seed;
+  })());
 
   const pollInFlightRef = useRef(false);
   const geminiPollInFlightRef = useRef(false);
@@ -237,51 +300,60 @@ export function SyncProvider({
   notifyRef.current = notify;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(OPTS_STORAGE_KEY, JSON.stringify(options));
-    } catch {
-      // ignore quota errors
-    }
+    writeStorage(OPTS_STORAGE_KEY, JSON.stringify(options));
   }, [options]);
 
-  const applyGeminiSnapshot = useCallback(async (snap: BackendTaskStatus): Promise<BackendTaskStatus> => {
-    const prevStatus = prevGeminiStatusRef.current;
-    const prevTaskId = prevGeminiTaskIdRef.current;
-    const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
-    if (isTerminal && snap.task_id && readStorage(DISMISSED_GEMINI_KEY) === snap.task_id) {
-      prevGeminiStatusRef.current = 'idle';
-      prevGeminiTaskIdRef.current = null;
-      setGeminiTask(IDLE_TASK);
-      return IDLE_TASK;
-    }
-    prevGeminiStatusRef.current = snap.status;
-    prevGeminiTaskIdRef.current = snap.task_id;
-    setGeminiTask(snap);
+  const applySnapshot = useCallback(
+    async (
+      snap: BackendTaskStatus,
+      channel: SnapshotChannel,
+      scopePrefix: 'sync' | 'gemini',
+    ): Promise<BackendTaskStatus> => {
+      const prevStatus = channel.prevStatusRef.current;
+      const prevTaskId = channel.prevTaskIdRef.current;
+      const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
+      const memKey = snap.task_id ? `${scopePrefix}:${snap.task_id}` : '';
+      const isDismissed =
+        isTerminal &&
+        Boolean(snap.task_id) &&
+        (dismissedIdsRef.current.has(memKey) || readStorage(channel.dismissedKey) === snap.task_id);
 
-    const isInitialMountPoll = !hydratedGeminiRef.current;
-    hydratedGeminiRef.current = true;
-    const lastToasted = readStorage(TOASTED_GEMINI_KEY);
-    if (isInitialMountPoll && isTerminal && !lastToasted) {
-      writeStorage(TOASTED_GEMINI_KEY, String(snap.task_id));
-      return snap;
-    }
-    const finishedNow =
-      isTerminal &&
-      ((prevStatus === 'running' && (prevTaskId === snap.task_id || prevTaskId === null)) ||
-        (lastToasted !== snap.task_id && prevStatus === 'idle'));
-    if (finishedNow) {
-      try {
-        localStorage.setItem(TOASTED_GEMINI_KEY, String(snap.task_id));
-      } catch {
-        // ignore storage errors
+      if (isDismissed) {
+        channel.prevStatusRef.current = 'idle';
+        channel.prevTaskIdRef.current = null;
+        channel.setState(IDLE_TASK);
+        return IDLE_TASK;
       }
-      const { msg, isError } = formatCompletionToast(snap);
-      notifyRef.current(msg, isError);
-      setRefreshTick((n) => n + 1);
-      await onDataChangedRef.current();
-    }
-    return snap;
-  }, []);
+
+      channel.prevStatusRef.current = snap.status;
+      channel.prevTaskIdRef.current = snap.task_id;
+      channel.setState(snap);
+
+      const isInitialMountPoll = !channel.hydratedRef.current;
+      channel.hydratedRef.current = true;
+      const lastToasted = readStorage(channel.toastedKey);
+      if (isInitialMountPoll && isTerminal && !lastToasted) {
+        writeStorage(channel.toastedKey, String(snap.task_id));
+        return snap;
+      }
+
+      const finishedNow =
+        isTerminal &&
+        ((prevStatus === 'running' && (prevTaskId === snap.task_id || prevTaskId === null)) ||
+          (lastToasted !== snap.task_id && prevStatus === 'idle'));
+
+      if (finishedNow) {
+        writeStorage(channel.toastedKey, String(snap.task_id));
+        const { msg, isError } = formatCompletionToast(snap);
+        notifyRef.current(msg, isError);
+        setRefreshTick((n) => n + 1);
+        channel.onFinished?.();
+        await onDataChangedRef.current();
+      }
+      return snap;
+    },
+    [],
+  );
 
   const pollGeminiNow = useCallback(async (): Promise<BackendTaskStatus | null> => {
     if (geminiPollInFlightRef.current) return null;
@@ -290,57 +362,58 @@ export function SyncProvider({
     try {
       const snap = await api.getGeminiTaskStatus();
       if (mySeq !== geminiSeqRef.current) return null;
-      return await applyGeminiSnapshot(snap);
+      return await applySnapshot(
+        snap,
+        {
+          prevStatusRef: prevGeminiStatusRef,
+          prevTaskIdRef: prevGeminiTaskIdRef,
+          hydratedRef: hydratedGeminiRef,
+          dismissedKey: DISMISSED_GEMINI_KEY,
+          toastedKey: TOASTED_GEMINI_KEY,
+          setState: setGeminiTask,
+        },
+        'gemini',
+      );
     } catch {
       return null;
     } finally {
       geminiPollInFlightRef.current = false;
     }
-  }, [applyGeminiSnapshot]);
+  }, [applySnapshot]);
 
-  const applyTaskSnapshot = useCallback(
-    async (snap: BackendTaskStatus, { checkGemini = true }: { checkGemini?: boolean } = {}): Promise<BackendTaskStatus> => {
-      const prevStatus = prevStatusRef.current;
-      const prevTaskId = prevTaskIdRef.current;
-      const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
-      if (isTerminal && snap.task_id && readStorage(DISMISSED_TASK_KEY) === snap.task_id) {
-        prevStatusRef.current = 'idle';
-        prevTaskIdRef.current = null;
-        setTask(IDLE_TASK);
-        return IDLE_TASK;
-      }
-      prevStatusRef.current = snap.status;
-      prevTaskIdRef.current = snap.task_id;
-      setTask(snap);
+  const applyTaskSnap = useCallback(
+    (snap: BackendTaskStatus, checkGemini = true) =>
+      applySnapshot(
+        snap,
+        {
+          prevStatusRef,
+          prevTaskIdRef,
+          hydratedRef: hydratedTaskRef,
+          dismissedKey: DISMISSED_TASK_KEY,
+          toastedKey: TOASTED_TASK_KEY,
+          setState: setTask,
+          onFinished: checkGemini ? () => void pollGeminiNow() : undefined,
+        },
+        'sync',
+      ),
+    [applySnapshot, pollGeminiNow],
+  );
 
-      // Fire ONE clean refresh + toast even if completion happened during an F5 reload window!
-      const isInitialMountPoll = !hydratedTaskRef.current;
-      hydratedTaskRef.current = true;
-      const lastToasted = readStorage(TOASTED_TASK_KEY);
-      if (isInitialMountPoll && isTerminal && !lastToasted) {
-        writeStorage(TOASTED_TASK_KEY, String(snap.task_id));
-        return snap;
-      }
-      const finishedNow =
-        isTerminal &&
-        ((prevStatus === 'running' && (prevTaskId === snap.task_id || prevTaskId === null)) ||
-          (lastToasted !== snap.task_id && prevStatus === 'idle'));
-      if (finishedNow) {
-        try {
-          localStorage.setItem(TOASTED_TASK_KEY, String(snap.task_id));
-        } catch {
-          // ignore storage errors
-        }
-        const { msg, isError } = formatCompletionToast(snap);
-        notifyRef.current(msg, isError);
-        setRefreshTick((n) => n + 1);
-        // Check if sync/gmail/resolve automatically chained background Gemini verification!
-        if (checkGemini) pollGeminiNow();
-        await onDataChangedRef.current();
-      }
-      return snap;
-    },
-    [pollGeminiNow],
+  const applyGeminiSnap = useCallback(
+    (snap: BackendTaskStatus) =>
+      applySnapshot(
+        snap,
+        {
+          prevStatusRef: prevGeminiStatusRef,
+          prevTaskIdRef: prevGeminiTaskIdRef,
+          hydratedRef: hydratedGeminiRef,
+          dismissedKey: DISMISSED_GEMINI_KEY,
+          toastedKey: TOASTED_GEMINI_KEY,
+          setState: setGeminiTask,
+        },
+        'gemini',
+      ),
+    [applySnapshot],
   );
 
   const pollNow = useCallback(async (): Promise<BackendTaskStatus | null> => {
@@ -350,15 +423,15 @@ export function SyncProvider({
     try {
       const snap = await api.getTaskStatus();
       if (mySeq !== taskSeqRef.current) return null;
-      return await applyTaskSnapshot(snap);
+      return await applyTaskSnap(snap, true);
     } catch {
       return null;
     } finally {
       pollInFlightRef.current = false;
     }
-  }, [applyTaskSnapshot]);
+  }, [applyTaskSnap]);
 
-  // Subscribe to backend SSE stream (/api/events); automatically falls back to polling if disconnected.
+  // Subscribe to backend SSE stream (/api/events); supports task_snapshot, sync_snapshot & gemini_snapshot.
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
     let closed = false;
@@ -375,11 +448,35 @@ export function SyncProvider({
         };
         if (data.sync) {
           taskSeqRef.current += 1;
-          void applyTaskSnapshot(data.sync, { checkGemini: false });
+          void applyTaskSnap(data.sync, false);
         }
         if (data.gemini) {
           geminiSeqRef.current += 1;
-          void applyGeminiSnapshot(data.gemini);
+          void applyGeminiSnap(data.gemini);
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+    es.addEventListener('sync_snapshot', (evt) => {
+      if (closed) return;
+      try {
+        const snap = JSON.parse((evt as MessageEvent).data) as BackendTaskStatus;
+        if (snap && typeof snap === 'object' && 'status' in snap) {
+          taskSeqRef.current += 1;
+          void applyTaskSnap(snap, false);
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+    es.addEventListener('gemini_snapshot', (evt) => {
+      if (closed) return;
+      try {
+        const snap = JSON.parse((evt as MessageEvent).data) as BackendTaskStatus;
+        if (snap && typeof snap === 'object' && 'status' in snap) {
+          geminiSeqRef.current += 1;
+          void applyGeminiSnap(snap);
         }
       } catch {
         // ignore malformed frame
@@ -393,12 +490,11 @@ export function SyncProvider({
       setSseConnected(false);
       es.close();
     };
-  }, [applyTaskSnapshot, applyGeminiSnapshot]);
+  }, [applyTaskSnap, applyGeminiSnap]);
 
-  // Hydrate live backend task state, independent Gemini task state & Free Direct Mode binding on mount.
   useEffect(() => {
-    pollNow();
-    pollGeminiNow();
+    void pollNow();
+    void pollGeminiNow();
     api
       .getConfig()
       .then((cfg) => {
@@ -407,18 +503,29 @@ export function SyncProvider({
         }
       })
       .catch(() => {
-        // Keep local option if config endpoint unavailable
+        // keep local option if config endpoint unavailable on mount
       });
   }, [pollNow, pollGeminiNow]);
 
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
   const setIncludeQueries = useCallback((include: boolean) => {
-    setOptions((o) => ({
-      ...o,
+    const prev = optionsRef.current;
+    const next: SyncOptions = {
+      ...prev,
       includeQueries: include,
       ...(include ? {} : { includeAts: true, includeEnterprise: true, includeEnrich: true }),
-    }));
-    api.updateConfig({ default_free_mode: !include }).catch(() => {
-      // UI state remains updated; next save/load retries SQLite sync
+    };
+    optionsRef.current = next;
+    setOptions(next);
+    api.updateConfig({ default_free_mode: !include }).catch((err) => {
+      optionsRef.current = prev;
+      setOptions(prev);
+      notifyRef.current(
+        err instanceof Error ? `Could not save Free Direct Mode: ${err.message}` : 'Could not save Free Direct Mode.',
+        true,
+      );
     });
   }, []);
 
@@ -426,35 +533,35 @@ export function SyncProvider({
     setOptions((o) => ({ ...o, includeQueries: !freeMode }));
   }, []);
 
-  // Polling fallback strictly while backend task is running AND SSE is disconnected.
   useEffect(() => {
     if (task.status !== 'running' || sseConnected) return;
     const id = window.setInterval(() => {
-      pollNow();
+      void pollNow();
     }, 1200);
     return () => window.clearInterval(id);
   }, [task.status, sseConnected, pollNow]);
 
-  // Independent poll fallback for Gemini AI verification + periodic jobs list refresh while verdicts land!
   useEffect(() => {
     if (geminiTask.status !== 'running') return;
     const pollId = !sseConnected
       ? window.setInterval(() => {
-          pollGeminiNow();
+          void pollGeminiNow();
         }, 1500)
       : null;
-    const jobRefresh = window.setInterval(() => {
-      if (onJobsTickRef.current) {
-        onJobsTickRef.current();
-      } else {
-        onDataChangedRef.current();
-      }
-    }, 8000);
+    const jobRefresh = jobsTickActive
+      ? window.setInterval(() => {
+          if (onJobsTickRef.current) {
+            void onJobsTickRef.current();
+          } else {
+            void onDataChangedRef.current();
+          }
+        }, 8000)
+      : null;
     return () => {
       if (pollId !== null) window.clearInterval(pollId);
-      window.clearInterval(jobRefresh);
+      if (jobRefresh !== null) window.clearInterval(jobRefresh);
     };
-  }, [geminiTask.status, sseConnected, pollGeminiNow]);
+  }, [geminiTask.status, sseConnected, jobsTickActive, pollGeminiNow]);
 
   const launch = useCallback(
     async (starter: () => Promise<BackendTaskStatus>) => {
@@ -500,40 +607,49 @@ export function SyncProvider({
     [launch, options],
   );
 
-  const startVerifyAi = useCallback(async (limit = 0) => {
-    if (geminiStartingRef.current) return;
-    geminiStartingRef.current = true;
-    geminiSeqRef.current += 1;
-    try {
-      const snap = await api.startGeminiTask(limit);
+  const startVerifyAi = useCallback(
+    async (limit = 0) => {
+      if (geminiStartingRef.current) return;
+      geminiStartingRef.current = true;
       geminiSeqRef.current += 1;
-      prevGeminiStatusRef.current = snap.status;
-      prevGeminiTaskIdRef.current = snap.task_id;
-      setGeminiTask(snap);
-    } catch (err) {
-      notifyRef.current(err instanceof Error ? err.message : 'Failed to start Gemini verifier', true);
-      await pollGeminiNow();
-    } finally {
-      geminiStartingRef.current = false;
-    }
-  }, [pollGeminiNow]);
+      try {
+        const snap = await api.startGeminiTask(limit);
+        geminiSeqRef.current += 1;
+        prevGeminiStatusRef.current = snap.status;
+        prevGeminiTaskIdRef.current = snap.task_id;
+        setGeminiTask(snap);
+      } catch (err) {
+        notifyRef.current(err instanceof Error ? err.message : 'Failed to start Gemini verifier', true);
+        await pollGeminiNow();
+      } finally {
+        geminiStartingRef.current = false;
+      }
+    },
+    [pollGeminiNow],
+  );
 
   const cancelGeminiVerify = useCallback(async () => {
     geminiSeqRef.current += 1;
     try {
       const snap = await api.cancelGeminiTask();
       setGeminiTask(snap);
-    } catch {
-      // ignore
+    } catch (err) {
+      notifyRef.current(
+        err instanceof Error ? `Failed to stop Gemini verifier: ${err.message}` : 'Failed to stop Gemini verifier.',
+        true,
+      );
+      await pollGeminiNow();
     }
-  }, []);
+  }, [pollGeminiNow]);
 
   const clearGeminiLogs = useCallback(async () => {
     geminiSeqRef.current += 1;
     const currentId = prevGeminiTaskIdRef.current || geminiTask.task_id;
     if (geminiTask.status === 'running') return;
-    // Optimistically dismiss immediately so slow/pending API calls never lock the close button.
-    if (currentId) writeStorage(DISMISSED_GEMINI_KEY, currentId);
+    if (currentId) {
+      dismissedIdsRef.current.add(`gemini:${currentId}`);
+      writeStorage(DISMISSED_GEMINI_KEY, currentId);
+    }
     writeStorage(TOASTED_GEMINI_KEY, null);
     prevGeminiStatusRef.current = 'idle';
     prevGeminiTaskIdRef.current = null;
@@ -546,9 +662,10 @@ export function SyncProvider({
         setGeminiTask(snap);
       }
     } catch {
-      // Already dismissed optimistically; DISMISSED_GEMINI_KEY prevents polling from resurrecting it.
+      // already dismissed in memory and storage
     }
   }, [geminiTask.status, geminiTask.task_id]);
+
   const startEnrichThin = useCallback(
     async (limit = 25, maxJdChars = 1000) => launch(() => api.startEnrichThinTask(limit, maxJdChars)),
     [launch],
@@ -585,16 +702,23 @@ export function SyncProvider({
     try {
       const snap = await api.cancelTask();
       setTask(snap);
-    } catch {
-      // ignore
+    } catch (err) {
+      notifyRef.current(
+        err instanceof Error ? `Failed to cancel sync: ${err.message}` : 'Failed to cancel sync.',
+        true,
+      );
+      await pollNow();
     }
-  }, []);
+  }, [pollNow]);
 
   const clearLogs = useCallback(async () => {
     taskSeqRef.current += 1;
     const currentId = prevTaskIdRef.current || task.task_id;
     if (task.status === 'running') return;
-    if (currentId) writeStorage(DISMISSED_TASK_KEY, currentId);
+    if (currentId) {
+      dismissedIdsRef.current.add(`sync:${currentId}`);
+      writeStorage(DISMISSED_TASK_KEY, currentId);
+    }
     writeStorage(TOASTED_TASK_KEY, null);
     prevStatusRef.current = 'idle';
     prevTaskIdRef.current = null;
@@ -607,21 +731,18 @@ export function SyncProvider({
         setTask(snap);
       }
     } catch {
-      // Already dismissed optimistically.
+      // already dismissed in memory and storage
     }
   }, [task.status, task.task_id]);
 
   const running = task.status === 'running';
   const geminiRunning = geminiTask.status === 'running';
   const summary = useMemo(
-    () =>
-      task.kind === 'on_demand_sync' && task.summary
-        ? (task.summary as unknown as OnDemandSyncResult)
-        : null,
+    () => (task.kind === 'on_demand_sync' && isOnDemandSummary(task.summary) ? task.summary : null),
     [task.kind, task.summary],
   );
   const pruneSummary = useMemo(
-    () => (task.kind === 'prune' && task.summary ? (task.summary as unknown as PruneResult) : null),
+    () => (task.kind === 'prune' && isPruneSummary(task.summary) ? task.summary : null),
     [task.kind, task.summary],
   );
   const stepLogs = useMemo(() => task.logs || [], [task.logs]);

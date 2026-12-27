@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   Activity,
   Ban,
@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { AnswerBankItem, Company, Profile, ResumeVariant } from '../types';
+import { TabBar, getTabId, getTabPanelId } from '../components/Tabs';
 import { CompaniesPage } from './CompaniesPage';
 import { VaultPage } from './VaultPage';
 import { ConfigurationPage, type ConfigSubTab } from './ConfigurationPage';
@@ -132,6 +133,7 @@ export function SettingsPage({
   onRefresh,
   notify,
 }: Props) {
+  const idPrefix = useId();
   const [sourcesSubTab, setSourcesSubTab] = useState<'search' | 'health'>('search');
   const activeMeta = SECTION_META[section];
 
@@ -191,7 +193,7 @@ export function SettingsPage({
       <div className="rd-settings-pane">
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{activeMeta.label}</h2>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{activeMeta.label}</h2>
             <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>{activeMeta.description}</div>
           </div>
           {section === 'watchlist' && (
@@ -203,37 +205,48 @@ export function SettingsPage({
 
         {section === 'sources' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="tabs" role="tablist" aria-label="Sources and sync views" style={{ marginBottom: 0 }}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sourcesSubTab === 'search'}
-                className={`tab-btn ${sourcesSubTab === 'search' ? 'active' : ''}`}
-                onClick={() => setSourcesSubTab('search')}
-              >
-                <Search size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
-                APIs &amp; On-Demand Sync
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sourcesSubTab === 'health'}
-                className={`tab-btn ${sourcesSubTab === 'health' ? 'active' : ''}`}
-                onClick={() => setSourcesSubTab('health')}
-              >
-                <Activity size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
-                Sync Health &amp; Cooldowns
-              </button>
-            </div>
-
-            <CompaniesPage
-              companies={companies}
-              subTab={sourcesSubTab}
-              onSubTabChange={handleCompaniesSubTabChange}
-              hideHeaderTabs
-              onRefresh={onRefresh}
-              notify={notify}
+            <TabBar
+              idPrefix={`${idPrefix}-sources`}
+              ariaLabel="Sources and sync views"
+              activeId={sourcesSubTab}
+              onChange={setSourcesSubTab}
+              style={{ marginBottom: 0 }}
+              items={[
+                {
+                  id: 'search',
+                  label: (
+                    <>
+                      <Search size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
+                      APIs &amp; On-Demand Sync
+                    </>
+                  ),
+                },
+                {
+                  id: 'health',
+                  label: (
+                    <>
+                      <Activity size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
+                      Sync Health &amp; Cooldowns
+                    </>
+                  ),
+                },
+              ]}
             />
+
+            <div
+              id={getTabPanelId(`${idPrefix}-sources`, sourcesSubTab)}
+              role="tabpanel"
+              aria-labelledby={getTabId(`${idPrefix}-sources`, sourcesSubTab)}
+            >
+              <CompaniesPage
+                companies={companies}
+                subTab={sourcesSubTab}
+                onSubTabChange={handleCompaniesSubTabChange}
+                hideHeaderTabs
+                onRefresh={onRefresh}
+                notify={notify}
+              />
+            </div>
           </div>
         )}
 
@@ -261,39 +274,50 @@ export function SettingsPage({
 
         {isRulesGroup && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="tabs" role="tablist" aria-label="Rules and blocklist views" style={{ marginBottom: 0 }}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={section === 'rules' || section === 'regex'}
-                className={`tab-btn ${section === 'rules' || section === 'regex' ? 'active' : ''}`}
-                onClick={() => onSectionChange('rules')}
-              >
-                <SlidersHorizontal size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
-                Targeting &amp; Scoring
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={section === 'blocklist'}
-                className={`tab-btn ${section === 'blocklist' ? 'active' : ''}`}
-                onClick={() => onSectionChange('blocklist')}
-              >
-                <Ban size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
-                Blocklist
-              </button>
-            </div>
-
-            <ConfigurationPage
-              subTab={section}
-              onSubTabChange={handleConfigSubTabChange}
-              hideSubTabs
-              foldRegexIntoRules
-              onRefresh={onRefresh}
-              onOpenVault={() => onSectionChange('profile')}
-              onOpenCompanies={() => onSectionChange('watchlist')}
-              notify={notify}
+            <TabBar<'rules' | 'blocklist'>
+              idPrefix={`${idPrefix}-rules`}
+              ariaLabel="Rules and blocklist views"
+              activeId={section === 'blocklist' ? 'blocklist' : 'rules'}
+              onChange={(next) => onSectionChange(next)}
+              style={{ marginBottom: 0 }}
+              items={[
+                {
+                  id: 'rules',
+                  label: (
+                    <>
+                      <SlidersHorizontal size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
+                      Targeting &amp; Scoring
+                    </>
+                  ),
+                },
+                {
+                  id: 'blocklist',
+                  label: (
+                    <>
+                      <Ban size={13} style={{ marginRight: 5, verticalAlign: -2 }} />
+                      Blocklist
+                    </>
+                  ),
+                },
+              ]}
             />
+
+            <div
+              id={getTabPanelId(`${idPrefix}-rules`, section === 'blocklist' ? 'blocklist' : 'rules')}
+              role="tabpanel"
+              aria-labelledby={getTabId(`${idPrefix}-rules`, section === 'blocklist' ? 'blocklist' : 'rules')}
+            >
+              <ConfigurationPage
+                subTab={section}
+                onSubTabChange={handleConfigSubTabChange}
+                hideSubTabs
+                foldRegexIntoRules
+                onRefresh={onRefresh}
+                onOpenVault={() => onSectionChange('profile')}
+                onOpenCompanies={() => onSectionChange('watchlist')}
+                notify={notify}
+              />
+            </div>
           </div>
         )}
 

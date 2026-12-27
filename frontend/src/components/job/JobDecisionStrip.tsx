@@ -2,22 +2,17 @@ import { useMemo } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { Job, ResumeVariant } from '../../types';
 import { useVerifyJobAi } from '../../hooks/useVerifyJobAi';
-import { isGoTrackJob } from '../../utils/jobFilters';
+import {
+  getJobJdLength,
+  isGoTrackJob,
+  isSuppressedStubVerdict,
+  isThinJdStackClaim,
+} from '../../utils/jobFilters';
 
 export const INSUFFICIENT_JD_MESSAGE =
   'Insufficient JD text — fetch or paste full JD before stack evaluation.';
 
-const DETERMINISTIC_STACK_CLAIM_RE =
-  /no\s+node\.?js|typescript.*or\s+python\s+backend\s+required|python\s+backend\s+required|hard\s+mismatch:.*(?:stack|lang|node|typescript|python|java|go|ruby|php|c#|\.net)|missing\s+(?:core|required|backend)\s+stack/i;
-
-export function getJobJdLength(job: Job): number {
-  return job.jd_len ?? (job.jd_raw || '').trim().length;
-}
-
-export function isThinJdStackClaim(text: string | null | undefined): boolean {
-  if (!text) return false;
-  return DETERMINISTIC_STACK_CLAIM_RE.test(text);
-}
+export { getJobJdLength, isThinJdStackClaim };
 
 export function pickRecommendedResume(
   resumes: ResumeVariant[],
@@ -82,11 +77,7 @@ export function JobDecisionStrip({
   const minYoe = aiVerdict?.min_yoe ?? job.match_details?.min_yoe ?? null;
 
   const rawVerdictText = aiVerdict?.verdict || aiVerdict?.reject_reason || '';
-  const verdictSuppressed =
-    isThinJd && Boolean(aiVerdict) && (
-      isThinJdStackClaim(rawVerdictText) ||
-      (aiVerdict?.verification_basis === 'stub_metadata' && !aiVerdict?.is_true_match)
-    );
+  const verdictSuppressed = isSuppressedStubVerdict(job);
 
   const matchedSkills = useMemo(
     () => job.match_details?.matched_skills || [],
@@ -117,10 +108,11 @@ export function JobDecisionStrip({
     [resumes, job.enrichment?.best_resume_story],
   );
 
+  const isJdComp = job.enrichment?.comp_source === 'jd_listed';
   const compLabel = job.enrichment?.comp_band_lpa
-    ? job.enrichment.comp_source === 'jd_listed'
+    ? isJdComp
       ? job.enrichment.comp_band_lpa
-      : `Est. ${job.enrichment.comp_band_lpa}`
+      : `Seed Est. ${job.enrichment.comp_band_lpa}`
     : job.salary_text || '';
   const showEvergreen = Boolean(
     job.enrichment?.evergreen_risk || job.enrichment?.freshness_flag === 'evergreen_60d_plus',
@@ -261,13 +253,13 @@ export function JobDecisionStrip({
           )}
           {compLabel && (
             <span
-              className="badge"
-              style={{
-                background: job.enrichment?.est_25l_plus ? 'var(--success-soft)' : 'var(--surface)',
-                color: job.enrichment?.est_25l_plus ? 'var(--success)' : 'var(--text-muted)',
-                border: job.enrichment?.est_25l_plus ? 'none' : '1px solid var(--border)',
-                fontSize: 11,
-              }}
+              className={`badge ${isJdComp ? 'rd-comp-jd' : 'rd-comp-est'}`}
+              style={{ fontSize: 'var(--text-xs)' }}
+              title={
+                isJdComp
+                  ? 'Compensation listed directly in the job description'
+                  : 'Unverified static Bengaluru SDE-2 seed estimate — confirm in interview'
+              }
             >
               {compLabel}
             </span>
@@ -310,7 +302,7 @@ export function JobDecisionStrip({
               alignItems: 'center',
               gap: 10,
               flexWrap: 'wrap',
-              fontSize: 10.5,
+              fontSize: 'var(--text-xs)',
               color: 'var(--text-subtle)',
             }}
             aria-label="Skill chip legend"

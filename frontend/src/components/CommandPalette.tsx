@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Briefcase, Building2, CornerDownLeft, Search, Zap } from 'lucide-react';
 import type { Company, Job } from '../types';
-import { getAtsLabel } from '../utils/jobMeta';
+import { getAtsLabel, getScoreBadgeStyle } from '../utils/jobMeta';
 import { useBodyScrollLock } from './ModalSheet';
 
 const FOCUSABLE_SELECTOR =
@@ -24,6 +24,8 @@ interface PaletteItem {
   sublabel?: string;
   shortcut?: string;
   badge?: string;
+  badgeStyle?: React.CSSProperties;
+  badgeTitle?: string;
   onSelect: () => void;
 }
 
@@ -96,7 +98,8 @@ export function CommandPalette(props: {
       for (const job of jobs) {
         if (jobCount >= 6) break;
         if (matchesQuery(trimmed, [job.title, job.company_name, job.location])) {
-          const scoreLabel = Number.isFinite(job.match_score) ? `${Math.round(job.match_score)}` : undefined;
+          const chance = job.match_details?.acceptance_score ?? job.match_score;
+          const scoreLabel = Number.isFinite(chance) ? `${Math.round(chance)}%` : undefined;
           list.push({
             key: `job:${job.id}`,
             group: 'Jobs',
@@ -104,6 +107,8 @@ export function CommandPalette(props: {
             label: job.title,
             sublabel: [job.company_name, job.location].filter(Boolean).join(' · '),
             badge: scoreLabel,
+            badgeStyle: getScoreBadgeStyle(chance, job.match_details?.blocked),
+            badgeTitle: `Chance: ${Math.round(chance)}% · Fit: ${Math.round(job.match_score)}%`,
             onSelect: () => onSelectJob(job),
           });
           jobCount += 1;
@@ -307,7 +312,11 @@ export function CommandPalette(props: {
                         </span>
                       </span>
                       <span className="rd-palette-item-meta">
-                        {item.badge && <span className="rd-score-muted">{item.badge}</span>}
+                        {item.badge && (
+                          <span className="rd-score-muted" style={item.badgeStyle} title={item.badgeTitle}>
+                            {item.badge}
+                          </span>
+                        )}
                         {item.shortcut && <kbd className="rd-palette-kbd">{item.shortcut}</kbd>}
                       </span>
                     </button>

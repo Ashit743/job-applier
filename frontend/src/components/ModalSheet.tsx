@@ -24,7 +24,7 @@ export function useBodyScrollLock(locked: boolean): void {
   }, [locked]);
 }
 
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
+export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (el) => el.offsetParent !== null || el.getClientRects().length > 0,
   );
