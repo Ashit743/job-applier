@@ -68,12 +68,16 @@ class TaskManager:
             "current_label": "",
             "logs": [],
             "kafka_stats": _empty_kafka_stats(),
+            "kafka_run_id": "",
+            "kafka_expected": 0,
             "summary": None,
             "error": "",
             "started_at": None,
             "finished_at": None,
             "cancel_requested": False,
         }
+        self._kafka_done_ids: set[str] = set()
+        self._kafka_error_labels: list[str] = []
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -108,12 +112,16 @@ class TaskManager:
                     "current_label": "",
                     "logs": [],
                     "kafka_stats": _empty_kafka_stats(),
+                    "kafka_run_id": "",
+                    "kafka_expected": 0,
                     "summary": None,
                     "error": "",
                     "started_at": None,
                     "finished_at": None,
                     "cancel_requested": False,
                 }
+                self._kafka_done_ids = set()
+                self._kafka_error_labels = []
             return {**self._state, "logs": list(self._state["logs"])}
 
     def start_task(
@@ -139,12 +147,16 @@ class TaskManager:
                 "current_label": "",
                 "logs": [],
                 "kafka_stats": _empty_kafka_stats(),
+                "kafka_run_id": "",
+                "kafka_expected": 0,
                 "summary": None,
                 "error": "",
                 "started_at": _utc_iso(),
                 "finished_at": None,
                 "cancel_requested": False,
             }
+            self._kafka_done_ids = set()
+            self._kafka_error_labels = []
             snapshot = {**self._state, "logs": []}
 
         ctx = TaskContext(self, task_id)
@@ -217,20 +229,63 @@ class TaskManager:
             if summary is not None:
                 self._state["summary"] = summary
 
+    def begin_kafka_run(self, run_id: str, expected: int) -> None:
+        """Register the active scatter-gather Kafka run so jobs.raw replies correlate strictly to it."""
+        with self._lock:
+            self._state["kafka_run_id"] = run_id
+            self._state["kafka_expected"] = max(0, int(expected))
+            self._state["kafka_stats"] = _empty_kafka_stats()
+            self._kafka_done_ids = set()
+            self._kafka_error_labels = []
+
+    def update_kafka_expected(self, run_id: str, expected: int) -> None:
+        """Adjust expected count without resetting already-received replies (e.g. partial relay failure)."""
+        with self._lock:
+            if self._state.get("kafka_run_id") == run_id:
+                self._state["kafka_expected"] = max(0, int(expected))
+
+    def get_kafka_progress(self, run_id: str) -> dict[str, Any]:
+        """Return correlated completion progress, counters, and error summaries for run_id."""
+        with self._lock:
+            if self._state.get("kafka_run_id") != run_id:
+                return {
+                    "done": 0,
+                    "expected": 0,
+                    "stats": _empty_kafka_stats(),
+                    "errors": [],
+                }
+            return {
+                "done": len(self._kafka_done_ids),
+                "expected": int(self._state.get("kafka_expected") or 0),
+                "stats": dict(self._state.get("kafka_stats") or _empty_kafka_stats()),
+                "errors": list(self._kafka_error_labels),
+            }
+
     def record_kafka_ingest(
         self,
         entry: dict[str, Any],
         *,
+        run_id: str = "",
+        command_id: str = "",
         fetched: int = 0,
         added: int = 0,
         merged: int = 0,
         filtered_out: int = 0,
         is_error: bool = False,
+        increment_done: bool = False,
     ) -> None:
-        """Accumulate unbounded Kafka ingestion totals even after the 200-entry UI log rolls over."""
+        """Record a jobs.raw result correlated to the active Kafka run (idempotent per command_id)."""
         with self._lock:
             if self._state["task_id"] is None:
                 return
+            active_run = str(self._state.get("kafka_run_id") or "")
+            if active_run and run_id != active_run:
+                # Stale message from an earlier run; ignore for active UI/progress counters.
+                return
+            if active_run and command_id:
+                if command_id in self._kafka_done_ids:
+                    return
+                self._kafka_done_ids.add(command_id)
             ks = self._state.setdefault("kafka_stats", _empty_kafka_stats())
             ks["boards"] += 1
             ks["fetched"] += max(0, int(fetched))
@@ -239,6 +294,15 @@ class TaskManager:
             ks["filtered_out"] += max(0, int(filtered_out))
             if is_error:
                 ks["errors"] += 1
+                err_txt = entry.get("error") or "error"
+                self._kafka_error_labels.append(f"{entry.get('label') or 'kafka'}: {err_txt}")
+            if increment_done and self._state["status"] == "running":
+                self._state["done"] += 1
+                exp = int(self._state.get("kafka_expected") or 0)
+                if active_run and exp > 0:
+                    done_k = len(self._kafka_done_ids)
+                    self._state["current_label"] = f"{entry.get('label') or 'kafka'} ({done_k}/{exp})"
+                    self._state["phase"] = f"Stage 1/3 · Go + Kafka fetching ({done_k}/{exp} boards ingested)"
             logs = self._state["logs"]
             logs.insert(0, entry)
             if len(logs) > 1000:

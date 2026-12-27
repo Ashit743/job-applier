@@ -555,13 +555,13 @@ export function CompaniesPage({
           const ks = odTask.kafka_stats;
           const nonKafkaLogs = odStepLogs.filter((l) => l.stage !== 'kafka_ingest');
           const logErrCount = nonKafkaLogs.filter((l) => l.status === 'error' || l.status === 'cooldown').length;
-          const liveErrCount = logErrCount + (ks?.errors ?? 0);
-          const liveFetched = nonKafkaLogs.reduce((s, l) => s + (l.stage.startsWith('fetch_') ? l.fetched : 0), 0) + (ks?.fetched ?? 0);
-          const liveAdded = (odSummary?.added ?? nonKafkaLogs.reduce((s, l) => s + l.added, 0)) + (ks?.added ?? 0);
-          const liveMerged = nonKafkaLogs.reduce((s, l) => s + l.merged, 0) + (ks?.merged ?? 0);
-          const liveFiltered = nonKafkaLogs.reduce((s, l) => s + l.filtered_out, 0) + (ks?.filtered_out ?? 0);
-          const liveAi = nonKafkaLogs.filter((l) => l.stage === 'ai_verify' && l.status === 'ok').length;
           const kafkaBoards = ks?.boards ?? 0;
+          const liveErrCount = odSummary ? odSummary.errors.length : logErrCount + (ks?.errors ?? 0);
+          const liveFetched = odSummary ? odSummary.fetched : nonKafkaLogs.reduce((s, l) => s + (l.stage.startsWith('fetch_') ? l.fetched : 0), 0) + (ks?.fetched ?? 0);
+          const liveAdded = odSummary ? odSummary.added : nonKafkaLogs.reduce((s, l) => s + l.added, 0) + (ks?.added ?? 0);
+          const liveMerged = odSummary ? odSummary.merged : nonKafkaLogs.reduce((s, l) => s + l.merged, 0) + (ks?.merged ?? 0);
+          const liveFiltered = odSummary ? odSummary.filtered_out : nonKafkaLogs.reduce((s, l) => s + l.filtered_out, 0) + (ks?.filtered_out ?? 0);
+          const liveAi = nonKafkaLogs.filter((l) => l.stage === 'ai_verify' && l.status === 'ok').length;
           const deletedCount = odPruneSummary?.deleted_total ?? odSummary?.deleted_total ?? 0;
           const displayPhase =
             !odRunning && odTask.status === 'completed' && liveErrCount > 0
@@ -715,7 +715,7 @@ export function CompaniesPage({
                         </div>
                         {kafkaBoards > 0 && (
                           <div className="muted" style={{ fontSize: 11 }}>
-                            <code>Step {odDoneCount}/{odTotalCount || '?'}</code> counts Python pipeline steps (1–6 above; Gemini reserves up to 15 slots and shrinks if fewer JDs need AI). Go + Kafka fetch the 300+ ATS/GCC boards asynchronously in parallel (<code>Kafka Boards: {kafkaBoards}</code>).
+                            <code>Step {odDoneCount}/{odTotalCount || '?'}</code> tracks every board from Go + Kafka and every Python pipeline stage (1–6 above). Stage 2 (<code>Code Filter</code>) waits until all Kafka boards finish writing to SQLite — so <code>Completed</code> means 100% done!
                           </div>
                         )}
                       </div>

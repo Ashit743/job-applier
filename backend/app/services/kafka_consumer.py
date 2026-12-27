@@ -135,7 +135,7 @@ class KafkaResultProcessor:
             finally:
                 session.close()
 
-            if outcome == "processed" and self.task_mgr is not None:
+            if outcome in ("processed", "duplicate") and self.task_mgr is not None:
                 res = applied_summary.get("result")
                 st = applied_summary.get("stats") or {}
                 if isinstance(res, FetchBatchResult):
@@ -159,11 +159,14 @@ class KafkaResultProcessor:
                             "duration_ms": int(res.duration_ms or 0),
                             "error": err_val,
                         },
+                        run_id=res.run_id,
+                        command_id=res.command_id,
                         fetched=fetched_n,
                         added=added_n,
                         merged=merged_n,
                         filtered_out=filtered_n,
                         is_error=bool(err_val),
+                        increment_done=True,
                     )
             return outcome in ("processed", "duplicate", "dlq")
 

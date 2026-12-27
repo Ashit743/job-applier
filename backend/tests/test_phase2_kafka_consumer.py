@@ -189,3 +189,57 @@ def test_lifespan_skips_kafka_consumer_when_python_mode(monkeypatch) -> None:
         r = client.get("/api/health")
         assert r.status_code == 200
         assert not hasattr(main_mod.app.state, "kafka_consumer")
+
+
+def test_scatter_gather_kafka_run_dedups_and_isolates_stale_runs() -> None:
+    tm = TaskManager()
+    tm.start_task(kind="on_demand_sync", title="SG", worker=lambda _ctx: __import__("time").sleep(0.5))
+    tm.begin_kafka_run("run-new", expected=2)
+
+    # Stale message from an earlier run must be ignored
+    tm.record_kafka_ingest(
+        {"stage": "kafka_ingest", "label": "old"},
+        run_id="run-old",
+        command_id="cmd-old",
+        fetched=99,
+        increment_done=True,
+    )
+    assert tm.get_kafka_progress("run-new")["done"] == 0
+
+    # Active run reply #1 increments done and counters once
+    tm.record_kafka_ingest(
+        {"stage": "kafka_ingest", "label": "jobs.raw · greenhouse · Stripe"},
+        run_id="run-new",
+        command_id="cmd-1",
+        fetched=10,
+        added=2,
+        filtered_out=8,
+        increment_done=True,
+    )
+    # Duplicate redelivery of cmd-1 MUST NOT double-count
+    tm.record_kafka_ingest(
+        {"stage": "kafka_ingest", "label": "jobs.raw · greenhouse · Stripe"},
+        run_id="run-new",
+        command_id="cmd-1",
+        fetched=10,
+        added=2,
+        filtered_out=8,
+        increment_done=True,
+    )
+    prog = tm.get_kafka_progress("run-new")
+    assert prog["done"] == 1 and prog["expected"] == 2
+    assert prog["stats"]["fetched"] == 10 and prog["stats"]["added"] == 2
+    assert tm.get_snapshot()["done"] == 1
+
+    # Reply #2 completes the run with an error captured
+    tm.record_kafka_ingest(
+        {"stage": "kafka_ingest", "label": "jobs.raw · ashby · FailCo", "error": "HTTP 404"},
+        run_id="run-new",
+        command_id="cmd-2",
+        is_error=True,
+        increment_done=True,
+    )
+    prog2 = tm.get_kafka_progress("run-new")
+    assert prog2["done"] == 2 and prog2["stats"]["errors"] == 1
+    assert len(prog2["errors"]) == 1
+    tm.request_cancel()

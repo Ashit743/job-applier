@@ -368,11 +368,11 @@ def iter_on_demand_sync_events(
     resolve_alerts_enabled = bool(include_gmail)
     ai_enabled = bool(include_ai_verify and gemini_status()["configured"] and profile)
     backend_mode = get_fetch_backend()
-    kafka_ats_steps = (1 if ats_targets else 0) if backend_mode == "go_kafka" else len(ats_targets)
-    kafka_ent_steps = (1 if enterprise_targets else 0) if backend_mode == "go_kafka" else len(enterprise_targets)
+    kafka_enq_steps = ((1 if ats_targets else 0) + (1 if enterprise_targets else 0)) if backend_mode == "go_kafka" else 0
     base_total = (
-        kafka_ats_steps
-        + kafka_ent_steps
+        kafka_enq_steps
+        + len(ats_targets)
+        + len(enterprise_targets)
         + len(query_targets)
         + (1 if jsearch_auto_enabled else 0)
         + (1 if gmail_ready else 0)
@@ -466,6 +466,13 @@ def iter_on_demand_sync_events(
     bg_threads: list[threading.Thread] = []
 
     run_id_now = f"sync-{int(time.time())}"
+    kafka_expected = (len(ats_snaps) + len(enterprise_targets)) if backend_mode == "go_kafka" else 0
+    kafka_wait_active = False
+    if kafka_expected > 0:
+        from .task_manager import task_manager as _tm
+
+        _tm.begin_kafka_run(run_id_now, kafka_expected)
+        kafka_wait_active = True
 
     if ats_snaps and backend_mode == "go_kafka":
         idx += 1
@@ -492,6 +499,10 @@ def iter_on_demand_sync_events(
                 )
             session.commit()
             relay_stats = OutboxRelay(ConfluentKafkaProducer()).flush_pending(session, limit=max(500, len(batch_req.targets) + 50))
+            ats_published = int(relay_stats.get("published") or 0)
+            if ats_published < len(batch_req.targets):
+                kafka_expected = max(0, kafka_expected - (len(batch_req.targets) - ats_published))
+                _tm.update_kafka_expected(run_id_now, kafka_expected)
             st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
             note = f"published={relay_stats.get('published', 0)}/{len(batch_req.targets)} failed={relay_stats.get('failed', 0)} (1 msg/board across 3 partitions; results arrive on jobs.raw)"
             err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for one or more ATS boards"
@@ -499,6 +510,8 @@ def iter_on_demand_sync_events(
                 errors.append(err_msg)
         except Exception as exc:
             session.rollback()
+            kafka_expected = max(0, kafka_expected - len(ats_snaps))
+            _tm.update_kafka_expected(run_id_now, kafka_expected)
             st_lbl = "error"
             note = None
             err_msg = f"go_kafka ATS enqueue failed: {exc}"
@@ -550,6 +563,10 @@ def iter_on_demand_sync_events(
                 )
             session.commit()
             relay_stats = OutboxRelay(ConfluentKafkaProducer()).flush_pending(session, limit=max(500, len(ent_req.targets) + 50))
+            ent_published = int(relay_stats.get("published") or 0)
+            if ent_published < len(ent_req.targets):
+                kafka_expected = max(0, kafka_expected - (len(ent_req.targets) - ent_published))
+                _tm.update_kafka_expected(run_id_now, kafka_expected)
             st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
             note = f"published={relay_stats.get('published', 0)}/{len(ent_req.targets)} failed={relay_stats.get('failed', 0)} (1 msg/portal across 3 partitions; results arrive on jobs.raw)"
             err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for one or more enterprise portals"
@@ -557,6 +574,8 @@ def iter_on_demand_sync_events(
                 errors.append(err_msg)
         except Exception as exc:
             session.rollback()
+            kafka_expected = max(0, kafka_expected - len(enterprise_targets))
+            _tm.update_kafka_expected(run_id_now, kafka_expected)
             st_lbl = "error"
             note = None
             err_msg = f"go_kafka enterprise enqueue failed: {exc}"
@@ -1020,6 +1039,34 @@ def iter_on_demand_sync_events(
     for t in bg_threads:
         t.join(timeout=5.0)
 
+    # --- Scatter-Gather Barrier (go_kafka): wait for ALL expected jobs.raw replies BEFORE Stage 2 ---
+    # Ensures zero GIL/SQLite contention with Code Filter, accurate done/total, and no stray logs after Completed.
+    kafka_completed_boards = 0
+    if kafka_wait_active:
+        from .task_manager import task_manager as _tm
+
+        wait_timeout = max(0.0, float(os.getenv("KAFKA_WAIT_TIMEOUT_SECS", "600")))
+        deadline = time.monotonic() + wait_timeout
+        kp = _tm.get_kafka_progress(run_id_now)
+        if kp["done"] < kp["expected"]:
+            yield {
+                "type": "phase",
+                "stage": "fetch_parallel",
+                "label": f"Stage 1/3 · Go + Kafka fetching ({kp['done']}/{kp['expected']} boards ingested)",
+            }
+        while kp["done"] < kp["expected"]:
+            if should_cancel and should_cancel():
+                errors.append(f"Kafka wait cancelled at {kp['done']}/{kp['expected']} boards.")
+                break
+            if time.monotonic() >= deadline:
+                errors.append(f"Kafka wait timed out after {int(wait_timeout)}s at {kp['done']}/{kp['expected']} boards.")
+                break
+            time.sleep(0.5)
+            kp = _tm.get_kafka_progress(run_id_now)
+        kafka_completed_boards = kp["done"]
+        idx += kafka_completed_boards
+        errors.extend(kp["errors"])
+
     # --- Stage 1F: Resolve Gmail Alert Stubs -> Official ATS Boards & Full JDs ---
     if resolve_alerts_enabled:
         idx += 1
@@ -1435,32 +1482,48 @@ def iter_on_demand_sync_events(
                     "error": msg,
                 }
 
+    kafka_final_stats = {"boards": 0, "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "errors": 0}
+    if kafka_wait_active:
+        from .task_manager import task_manager as _tm
+
+        kafka_final_stats = _tm.get_kafka_progress(run_id_now)["stats"]
+        kafka_completed_boards = max(kafka_completed_boards, int(kafka_final_stats.get("boards") or 0))
+
     total_fetched = (
         sum(r.get("fetched", 0) for r in ats_results)
         + sum(r.get("fetched", 0) for r in enterprise_results)
         + sum(r.get("fetched", 0) for r in query_results)
+        + int(kafka_final_stats.get("fetched") or 0)
     )
     total_added = (
         sum(r.get("added", 0) for r in ats_results)
         + sum(r.get("added", 0) for r in enterprise_results)
         + sum(r.get("added", 0) for r in query_results)
+        + int(kafka_final_stats.get("added") or 0)
     )
     total_merged = (
         sum(r.get("merged", 0) for r in ats_results)
         + sum(r.get("merged", 0) for r in enterprise_results)
         + sum(r.get("merged", 0) for r in query_results)
+        + int(kafka_final_stats.get("merged") or 0)
     )
     total_filtered = (
         sum(r.get("filtered_out", 0) for r in ats_results)
         + sum(r.get("filtered_out", 0) for r in enterprise_results)
         + sum(r.get("filtered_out", 0) for r in query_results)
+        + int(kafka_final_stats.get("filtered_out") or 0)
         + cf["removed"]
     )
 
+    ats_count_summary = len(ats_results) + kafka_completed_boards if kafka_wait_active else len(ats_results)
     record_sync_run(
         session,
         source_name="on_demand_sync",
-        company_name=f"{len(ats_results)} ATS + {len(enterprise_results)} GCC portals + {len(query_results)} queries + {ai_verified} AI",
+        company_name=(
+            f"{kafka_completed_boards} Kafka boards/portals + {len(query_results)} queries + {ai_verified} AI"
+            if kafka_wait_active
+            else f"{len(ats_results)} ATS + {len(enterprise_results)} GCC portals + {len(query_results)} queries + {ai_verified} AI"
+        ),
         status="partial" if errors else "ok",
         fetched=total_fetched,
         added=total_added,
@@ -1472,7 +1535,7 @@ def iter_on_demand_sync_events(
     )
 
     summary = {
-        "ats_boards_synced": len(ats_results),
+        "ats_boards_synced": ats_count_summary,
         "skipped_weekly_boards": skipped_weekly_boards,
         "enterprise_portals_synced": len(enterprise_results),
         "queries_run": len(query_results),
