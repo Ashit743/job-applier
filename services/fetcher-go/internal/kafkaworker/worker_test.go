@@ -128,3 +128,36 @@ func TestBrokerPublishFailurePreventsCommit(t *testing.T) {
 		t.Fatal("must not mark command_id processed when publish failed")
 	}
 }
+
+type oversizedOnceProducer struct {
+	msgs []publishedMsg
+}
+
+func (o *oversizedOnceProducer) Publish(_ context.Context, topic, key string, value []byte) error {
+	if topic == TopicJobsRaw {
+		return errors.New("MESSAGE_TOO_LARGE: uncompressed_bytes=3729371")
+	}
+	o.msgs = append(o.msgs, publishedMsg{topic: topic, key: key, value: value})
+	return nil
+}
+
+func TestMessageTooLargeRoutesCompactDLQ(t *testing.T) {
+	prod := &oversizedOnceProducer{}
+	runner := &fakeRunner{fn: func(req contracts.FetchBatchRequest) []contracts.FetchBatchResult {
+		return []contracts.FetchBatchResult{{
+			CommandID: "t-big", TargetType: contracts.TargetATSBoard, SourceName: "greenhouse",
+			CompanyName: "BigCo", Host: "boards-api.greenhouse.io", Status: contracts.StatusOK,
+		}}
+	}}
+	p := &Processor{Runner: runner, Producer: prod, Cache: NewIdempotencyCache(time.Minute, 10)}
+	raw, _ := json.Marshal(contracts.FetchBatchRequest{
+		CommandID: "cmd-big", RunID: "r1",
+		Targets: []contracts.FetchTarget{{CommandID: "t-big", TargetType: contracts.TargetATSBoard, SourceName: "greenhouse", Slug: "bigco"}},
+	})
+	if err := p.ProcessRecord(context.Background(), "boards-api.greenhouse.io", raw); err != nil {
+		t.Fatalf("oversized message should route compact summary to DLQ and advance offset, got err=%v", err)
+	}
+	if len(prod.msgs) != 1 || prod.msgs[0].topic != TopicJobsDLQ {
+		t.Fatalf("expected 1 compact DLQ message, got %+v", prod.msgs)
+	}
+}

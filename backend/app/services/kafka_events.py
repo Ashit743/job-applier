@@ -42,6 +42,8 @@ class ConfluentKafkaProducer:
             "enable.idempotence": True,
             "retries": 5,
             "message.timeout.ms": 10000,
+            "compression.type": "gzip",
+            "message.max.bytes": 10485760,
         })
 
     def publish(self, topic: str, key: str, value: bytes) -> None:

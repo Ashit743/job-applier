@@ -367,9 +367,12 @@ def iter_on_demand_sync_events(
     gmail_ready = bool(include_gmail and get_gmail_status(session).get("connected"))
     resolve_alerts_enabled = bool(include_gmail)
     ai_enabled = bool(include_ai_verify and gemini_status()["configured"] and profile)
+    backend_mode = get_fetch_backend()
+    kafka_ats_steps = (1 if ats_targets else 0) if backend_mode == "go_kafka" else len(ats_targets)
+    kafka_ent_steps = (1 if enterprise_targets else 0) if backend_mode == "go_kafka" else len(enterprise_targets)
     base_total = (
-        len(ats_targets)
-        + len(enterprise_targets)
+        kafka_ats_steps
+        + kafka_ent_steps
         + len(query_targets)
         + (1 if jsearch_auto_enabled else 0)
         + (1 if gmail_ready else 0)
@@ -462,21 +465,40 @@ def iter_on_demand_sync_events(
     cancel_evt = threading.Event()
     bg_threads: list[threading.Thread] = []
 
-    backend_mode = get_fetch_backend()
     run_id_now = f"sync-{int(time.time())}"
 
     if ats_snaps and backend_mode == "go_kafka":
         idx += 1
         try:
-            req = ats_snaps_to_request(run_id_now, ats_snaps, cooldown_map)
-            kafka_disp = build_sync_dispatcher("go_kafka", session=session)
-            relay_stats = kafka_disp.enqueue_and_flush(req)  # type: ignore[attr-defined]
+            from .kafka_events import ConfluentKafkaProducer, OutboxRelay, TOPIC_SYNC_REQUESTED, enqueue_outbox_event
+
+            batch_req = ats_snaps_to_request(run_id_now, ats_snaps, cooldown_map)
+            # Fan out 1 message per target keyed by host so all 3 Kafka partitions run in parallel
+            # and one oversized/failing board never blocks or replays the other 268!
+            for target in batch_req.targets:
+                single_payload = {
+                    "schema_version": batch_req.schema_version,
+                    "command_id": target.command_id,
+                    "run_id": run_id_now,
+                    "targets": [target.model_dump(mode="json")],
+                }
+                enqueue_outbox_event(
+                    session,
+                    topic=TOPIC_SYNC_REQUESTED,
+                    partition_key=target.host or run_id_now,
+                    payload=single_payload,
+                    event_id=target.command_id,
+                    commit=False,
+                )
+            session.commit()
+            relay_stats = OutboxRelay(ConfluentKafkaProducer()).flush_pending(session, limit=max(500, len(batch_req.targets) + 50))
             st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
-            note = f"published={relay_stats.get('published', 0)} failed={relay_stats.get('failed', 0)} (results arrive on jobs.raw)"
-            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for ATS batch"
+            note = f"published={relay_stats.get('published', 0)}/{len(batch_req.targets)} failed={relay_stats.get('failed', 0)} (1 msg/board across 3 partitions; results arrive on jobs.raw)"
+            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for one or more ATS boards"
             if err_msg:
                 errors.append(err_msg)
         except Exception as exc:
+            session.rollback()
             st_lbl = "error"
             note = None
             err_msg = f"go_kafka ATS enqueue failed: {exc}"
@@ -502,6 +524,8 @@ def iter_on_demand_sync_events(
     if enterprise_targets and backend_mode == "go_kafka":
         idx += 1
         try:
+            from .kafka_events import ConfluentKafkaProducer, OutboxRelay, TOPIC_SYNC_REQUESTED, enqueue_outbox_event
+
             ent_req = enterprise_portals_to_request(
                 run_id_now,
                 enterprise_targets,
@@ -509,14 +533,30 @@ def iter_on_demand_sync_events(
                 sitemap_cache=sitemap_cache,
                 known_urls=known_sitemap_urls,
             )
-            kafka_disp = build_sync_dispatcher("go_kafka", session=session)
-            relay_stats = kafka_disp.enqueue_and_flush(ent_req)  # type: ignore[attr-defined]
+            for target in ent_req.targets:
+                single_payload = {
+                    "schema_version": ent_req.schema_version,
+                    "command_id": target.command_id,
+                    "run_id": run_id_now,
+                    "targets": [target.model_dump(mode="json")],
+                }
+                enqueue_outbox_event(
+                    session,
+                    topic=TOPIC_SYNC_REQUESTED,
+                    partition_key=target.host or run_id_now,
+                    payload=single_payload,
+                    event_id=target.command_id,
+                    commit=False,
+                )
+            session.commit()
+            relay_stats = OutboxRelay(ConfluentKafkaProducer()).flush_pending(session, limit=max(500, len(ent_req.targets) + 50))
             st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
-            note = f"published={relay_stats.get('published', 0)} failed={relay_stats.get('failed', 0)} (results arrive on jobs.raw)"
-            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for enterprise batch"
+            note = f"published={relay_stats.get('published', 0)}/{len(ent_req.targets)} failed={relay_stats.get('failed', 0)} (1 msg/portal across 3 partitions; results arrive on jobs.raw)"
+            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for one or more enterprise portals"
             if err_msg:
                 errors.append(err_msg)
         except Exception as exc:
+            session.rollback()
             st_lbl = "error"
             note = None
             err_msg = f"go_kafka enterprise enqueue failed: {exc}"

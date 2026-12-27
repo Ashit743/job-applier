@@ -46,10 +46,13 @@ services:
     command:
       - |
         set -e
-        rpk topic create sync.requested --brokers redpanda:9092 -p 3 -r 1 -c retention.ms=900000   || true
-        rpk topic create jobs.raw       --brokers redpanda:9092 -p 3 -r 1 -c retention.ms=86400000 || true
-        rpk topic create fetch.events   --brokers redpanda:9092 -p 1 -r 1 -c retention.ms=21600000 || true
-        rpk topic create jobs.dlq       --brokers redpanda:9092 -p 1 -r 1 -c retention.ms=604800000 || true
+        rpk cluster config set kafka_batch_max_bytes 10485760 --api-urls redpanda:9644 || true
+        rpk topic create sync.requested --brokers redpanda:9092 -p 3 -r 1 -c retention.ms=900000    -c max.message.bytes=10485760 || true
+        rpk topic create jobs.raw       --brokers redpanda:9092 -p 3 -r 1 -c retention.ms=86400000  -c max.message.bytes=10485760 || true
+        rpk topic create fetch.events   --brokers redpanda:9092 -p 1 -r 1 -c retention.ms=21600000  -c max.message.bytes=2097152  || true
+        rpk topic create jobs.dlq       --brokers redpanda:9092 -p 1 -r 1 -c retention.ms=604800000 -c max.message.bytes=2097152  || true
+        rpk topic alter-config sync.requested --brokers redpanda:9092 --set max.message.bytes=10485760 || true
+        rpk topic alter-config jobs.raw       --brokers redpanda:9092 --set max.message.bytes=10485760 || true
         rpk topic list --brokers redpanda:9092
     restart: "no"
 

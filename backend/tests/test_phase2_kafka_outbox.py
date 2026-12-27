@@ -12,12 +12,22 @@ _TMPDIR = tempfile.mkdtemp(prefix="job_applier_phase2_kafka_")
 os.environ["DATA_DIR"] = _TMPDIR
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_TMPDIR) / 'test_p2.db').as_posix()}"
 
-from sqlmodel import Session, select  # noqa: E402
+from sqlmodel import Session, SQLModel, create_engine, select  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.contracts import FetchBatchRequest, FetchBatchResult, FetchTarget  # noqa: E402
-from app.database import engine, init_db  # noqa: E402
 from app.models import OutboxEvent, ProcessedEvent  # noqa: E402
 from app.services import kafka_events, sync_dispatcher  # noqa: E402
+
+
+def _make_engine():
+    eng = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SQLModel.metadata.create_all(eng)
+    return eng
 
 
 class _FakeProducer:
@@ -32,8 +42,8 @@ class _FakeProducer:
 
 
 def test_outbox_relay_publishes_and_handles_failures() -> None:
-    init_db()
-    with Session(engine) as session:
+    eng = _make_engine()
+    with Session(eng) as session:
         # 1. Failing broker keeps row pending, records attempt + error, then marks failed at cap
         ev_fail = kafka_events.enqueue_outbox_event(
             session,
@@ -81,7 +91,7 @@ def test_outbox_relay_publishes_and_handles_failures() -> None:
 
 
 def test_ingest_raw_result_idempotent_and_dlq() -> None:
-    init_db()
+    eng = _make_engine()
     prod = _FakeProducer()
     applied: list[str] = []
 
@@ -98,7 +108,7 @@ def test_ingest_raw_result_idempotent_and_dlq() -> None:
         status="ok",
     ).model_dump_json().encode("utf-8")
 
-    with Session(engine) as session:
+    with Session(eng) as session:
         # 1st delivery processes
         assert kafka_events.ingest_raw_result_idempotent(
             session, raw_key="acme", raw_value=valid_bytes, apply_result=_apply, dlq_producer=prod

@@ -200,7 +200,15 @@ func (p *Processor) ProcessRecord(ctx context.Context, rawKey string, rawVal []b
 			partKey = r.Host
 		}
 		if err := p.Producer.Publish(ctx, TopicJobsRaw, partKey, payload); err != nil {
-			return err // do NOT commit offset!
+			if strings.Contains(err.Error(), "MESSAGE_TOO_LARGE") {
+				if p.Logger != nil {
+					p.Logger.Warn("oversized jobs.raw result routed to DLQ", "command_id", r.CommandID, "company", r.CompanyName, "bytes", len(payload))
+				}
+				summary := fmt.Sprintf(`{"command_id":%q,"run_id":%q,"company":%q,"source":%q,"postings":%d,"payload_bytes":%d}`,
+					r.CommandID, r.RunID, r.CompanyName, r.SourceName, len(r.Postings), len(payload))
+				return p.publishDLQ(ctx, partKey, []byte(summary), "message_too_large: "+err.Error(), 1)
+			}
+			return err // transient/broker error -> do NOT commit offset!
 		}
 		evt := contracts.FetchHealthEvent{
 			SchemaVersion: contracts.Version,
@@ -258,6 +266,8 @@ func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worke
 		kgo.ConsumeTopics(TopicSyncRequested),
 		kgo.DisableAutoCommit(),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.ProducerBatchCompression(kgo.GzipCompression()),
+		kgo.ProducerBatchMaxBytes(10<<20),
 	)
 	if err != nil {
 		return fmt.Errorf("kafkaworker: failed creating client: %w", err)
