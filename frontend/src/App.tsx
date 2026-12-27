@@ -215,6 +215,17 @@ function SidebarTaskBanner({
 
   const showSync = running || task.status !== 'idle';
   const showGemini = geminiRunning || geminiTask.status !== 'idle';
+  const announceText = useMemo(() => {
+    const parts: string[] = [];
+    if (showSync) {
+      parts.push(running ? `${task.title || 'Sync'}: ${phase || 'Running'}` : `${task.title || 'Task'} ${task.status}`);
+    }
+    if (showGemini) {
+      parts.push(geminiRunning ? `Gemini AI Verify: ${geminiTask.phase || 'Running'}` : `Gemini AI Verify ${geminiTask.status}`);
+    }
+    return parts.join('. ');
+  }, [showSync, running, task.title, task.status, phase, showGemini, geminiRunning, geminiTask.phase, geminiTask.status]);
+
   if (!showSync && !showGemini) return null;
 
   const syncTone = showSync ? getTaskBannerTone(task, running) : null;
@@ -246,17 +257,6 @@ function SidebarTaskBanner({
         : geminiTone && geminiTone.warningCount > 0
           ? `Gemini done (${geminiTone.warningCount} warn)`
           : 'Gemini verified';
-
-  const announceText = useMemo(() => {
-    const parts: string[] = [];
-    if (showSync) {
-      parts.push(running ? `${task.title || 'Sync'}: ${phase || 'Running'}` : `${task.title || 'Task'} ${task.status}`);
-    }
-    if (showGemini) {
-      parts.push(geminiRunning ? `Gemini AI Verify: ${geminiTask.phase || 'Running'}` : `Gemini AI Verify ${geminiTask.status}`);
-    }
-    return parts.join('. ');
-  }, [showSync, running, task.title, task.status, phase, showGemini, geminiRunning, geminiTask.phase, geminiTask.status]);
 
   return (
     <div className="rd-sidebar-task-banner">
@@ -1022,15 +1022,17 @@ export default function App() {
           </nav>
 
           <div className="sidebar-footer">
-            <SidebarTaskBanner
-              onOpenSources={() => {
-                setSettingsSection('sources');
-                setRoute('settings');
-              }}
-              onOpenJobs={() => setRoute('pipeline')}
-              lastRefreshAtRef={lastRefreshAtRef}
-              onQuietRefresh={refreshAll}
-            />
+            <ErrorBoundary resetKey="sidebar-task">
+              <SidebarTaskBanner
+                onOpenSources={() => {
+                  setSettingsSection('sources');
+                  setRoute('settings');
+                }}
+                onOpenJobs={() => setRoute('pipeline')}
+                lastRefreshAtRef={lastRefreshAtRef}
+                onQuietRefresh={refreshAll}
+              />
+            </ErrorBoundary>
             {(serpQuota || jsearchQuota) && (
               <div className="sidebar-quota">
                 <div className="sidebar-quota-head">

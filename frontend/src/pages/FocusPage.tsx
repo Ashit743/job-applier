@@ -14,6 +14,7 @@ import {
   isAiMatch,
   isAiMismatch,
   isClosedOutcome,
+  isGoTrackJob,
   isInPipeline,
   isVerifiedTier,
 } from '../utils/jobFilters';
@@ -94,6 +95,7 @@ function isEligibleUnreviewed(job: Job): boolean {
     !job.listing_closed &&
     getJobJdLength(job) >= MIN_FULL_JD_CHARS &&
     !isAiMismatch(job) &&
+    !isGoTrackJob(job) &&
     !hasHardMismatch(job)
   );
 }

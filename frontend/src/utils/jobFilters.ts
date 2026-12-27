@@ -95,7 +95,8 @@ export const isGoTrackJob = (j: Job): boolean => {
         /\b(golang|go\s+developer|go\s+engineer|go\/python|python\/go)\b/i.test(j.title || '')
       );
     }
-    if (/\bgo(?:lang)?\b/.test(lang)) return true;
+    // Verified true matches listing Go alongside Java/Python/etc. are normal matches, not Go Track.
+    if (av.is_true_match === false && /^\s*go(?:lang)?\s*$/i.test(lang)) return true;
     return false;
   }
   return /\b(golang|go\s+developer|go\s+engineer|go\/python|python\/go)\b/i.test(j.title || '');

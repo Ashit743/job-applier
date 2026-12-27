@@ -229,6 +229,7 @@ export function useJobFilters({
           !hideListingClosed &&
           j.is_active !== false &&
           isVerifiedTier(j) &&
+          !isGoTrackJob(j) &&
           !hasHardMismatch(j) &&
           j.match_score >= 35 &&
           getJobJdLength(j) >= MIN_FULL_JD_CHARS
@@ -314,6 +315,7 @@ export function useJobFilters({
         !listingClosedBlocked &&
         active &&
         verified &&
+        !isGoTrackJob(j) &&
         !hasHardMismatch(j) &&
         j.match_score >= 35 &&
         jdLen >= MIN_FULL_JD_CHARS
