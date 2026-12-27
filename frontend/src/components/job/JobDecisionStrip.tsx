@@ -268,7 +268,15 @@ export function JobDecisionStrip({
             <span className="muted" style={{ fontSize: 11.5 }}>
               Best story:{' '}
               <strong style={{ color: 'var(--text)', fontWeight: 500 }}>
-                {job.enrichment.best_resume_story}
+                {(() => {
+                  const s = job.enrichment.best_resume_story.trim();
+                  // Existing cached verdicts were previously sliced hard at 240 chars.
+                  if (s.length >= 235 && !/[.!?…"')]$/.test(s)) {
+                    const lastSp = s.lastIndexOf(' ');
+                    if (lastSp >= 120) return `${s.slice(0, lastSp).replace(/[,;:\-—\s]+$/, '')}…`;
+                  }
+                  return s;
+                })()}
               </strong>
               {recommendedResume ? ` (${recommendedResume.name})` : ''}
             </span>

@@ -6,6 +6,7 @@ import type { AnalyticsData, DueFollowUpItem, Job } from '../types';
 import { safeHttpUrl } from '../utils/urls';
 import { formatAge, formatShortDate } from '../utils/dates';
 import { getScoreBadgeStyle, getStatusMeta } from '../utils/jobMeta';
+import { canonicalCompanyGroupKey } from '../hooks/useJobFilters';
 import {
   type QuickFilter,
   MIN_FULL_JD_CHARS,
@@ -38,7 +39,7 @@ interface Props {
   notify: (msg: string, isError?: boolean) => void;
 }
 
-const MAX_PER_COMPANY = 2;
+const MAX_PER_COMPANY = 1;
 const MAX_FOCUS_ROLES = 5;
 const MAX_DUE_PREVIEW = 4;
 const STRONG_SCORE_THRESHOLD = 70;
@@ -52,10 +53,6 @@ const WORK_MODE_LABEL: Record<string, string> = {
 };
 
 type FollowUpUrgency = 'overdue' | 'applied_7d' | 'upcoming';
-
-function cssVar(token: string): string {
-  return token.startsWith('var(') ? token : `var(${token})`;
-}
 
 function getEffectiveChance(job: Job): number {
   return job.match_details?.acceptance_score ?? job.match_score ?? 0;
@@ -109,7 +106,7 @@ function pickDiverseRoles(
   const picked: Job[] = [];
   for (const job of candidates) {
     if (picked.length >= limit) break;
-    const key = (job.company_name || '').trim().toLowerCase() || `id:${job.id}`;
+    const key = canonicalCompanyGroupKey(job) || `id:${job.id}`;
     const used = counts.get(key) ?? 0;
     if (used >= MAX_PER_COMPANY) continue;
     counts.set(key, used + 1);
@@ -120,6 +117,7 @@ function pickDiverseRoles(
 
 function buildRoleMeta(job: Job): string[] {
   const parts: string[] = [];
+  if (job.company_name?.trim()) parts.push(job.company_name.trim());
   if (job.location?.trim()) parts.push(job.location.trim());
   const mode = WORK_MODE_LABEL[job.work_mode];
   if (mode && !job.location?.toLowerCase().includes(mode.toLowerCase())) {
@@ -155,12 +153,17 @@ export function FocusPage({
   const [pendingApplyJob, setPendingApplyJob] = useState<Job | null>(null);
   const [returnPromptJob, setReturnPromptJob] = useState<Job | null>(null);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
+  const [lastSyncRunAt, setLastSyncRunAt] = useState<string | null>(null);
 
   useEffect(() => {
     api
       .getGeminiStatus()
       .then((g) => setGeminiConfigured(Boolean(g.configured)))
       .catch(() => setGeminiConfigured(false));
+    api
+      .listSyncRuns(1)
+      .then((runs) => setLastSyncRunAt(runs[0]?.started_at || null))
+      .catch(() => setLastSyncRunAt(null));
   }, []);
 
   // Gently prompt AppliedCaptureModal when user returns after clicking external Apply
@@ -237,7 +240,7 @@ export function FocusPage({
       const selectedIds = new Set(selected.map((j) => j.id));
       const seedCounts = new Map<string, number>();
       for (const j of selected) {
-        const key = (j.company_name || '').trim().toLowerCase() || `id:${j.id}`;
+        const key = canonicalCompanyGroupKey(j) || `id:${j.id}`;
         seedCounts.set(key, (seedCounts.get(key) ?? 0) + 1);
       }
       const fallbackPool = eligible.filter((j) => !isVerifiedTier(j) && !selectedIds.has(j.id));
@@ -325,7 +328,8 @@ export function FocusPage({
   const totalJobs = analytics?.total_jobs ?? jobs.length;
   const avgRecChance = analytics?.avg_match_score_recommended;
   const lastSyncAdded = sync.summary?.added;
-  const lastSyncWhen = sync.task.finished_at ? formatShortDate(sync.task.finished_at) : null;
+  const lastSyncRef = sync.task.finished_at || lastSyncRunAt;
+  const lastSyncWhen = lastSyncRef ? formatAge(lastSyncRef) || formatShortDate(lastSyncRef) : null;
 
   if (loading && jobs.length === 0) {
     return (
@@ -378,9 +382,9 @@ export function FocusPage({
       <div className="rd-focus-sync-strip" role="region" aria-label="Sync status">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ fontWeight: 600 }}>
-            {sync.running ? `Syncing (${sync.doneCount}/${sync.totalCount || '?'})` : 'Last Sync'}
+            {sync.running ? `Syncing (${sync.doneCount}/${sync.totalCount || '?'})` : 'Last synced'}
           </span>
-          {lastSyncWhen && <span className="muted tabular">· {lastSyncWhen}</span>}
+          {lastSyncWhen && <span className="muted tabular">{lastSyncWhen}</span>}
           {typeof lastSyncAdded === 'number' && (
             <span style={{ color: 'var(--success)', fontWeight: 600 }} className="tabular">
               · +{lastSyncAdded} new
@@ -535,10 +539,7 @@ export function FocusPage({
                     className="rd-focus-row-main-btn"
                     onClick={() => onOpenPipelineJob(job)}
                   >
-                    <span className="rd-focus-row-title">
-                      <span>{job.title}</span>
-                      <span className="rd-muted"> · {job.company_name}</span>
-                    </span>
+                    <span className="rd-focus-row-title">{job.title}</span>
                     <span className="rd-focus-row-meta">
                       {metaParts.length > 0 && (
                         <span className="rd-muted">{metaParts.join(' · ')}</span>
@@ -722,27 +723,15 @@ export function FocusPage({
                     className="rd-focus-row-main-btn"
                     onClick={() => onOpenPipelineJob(job)}
                   >
-                    <span className="rd-focus-row-title">
-                      <span>{job.title}</span>
-                      <span className="rd-muted"> · {job.company_name}</span>
-                    </span>
+                    <span className="rd-focus-row-title">{job.title}</span>
                     <span className="rd-focus-row-meta">
-                      <span
-                        className={statusMeta.badgeClass}
-                        data-kind={job.status}
-                        style={{
-                          background: cssVar(statusMeta.softVar),
-                          color: cssVar(statusMeta.colorVar),
-                        }}
-                      >
-                        {statusMeta.label}
-                      </span>
+                      {job.company_name && <span>{job.company_name}</span>}
                       <span className="badge" style={urgencyBadgeStyle}>
                         {urgencyLabel}
                       </span>
                       {refDate && (
                         <span className="rd-muted tabular">
-                          {job.follow_up_at ? `Due ${refDate}` : `Applied ${refDate}`}
+                          {job.follow_up_at ? `Due ${refDate}` : `${statusMeta.label} ${refDate}`}
                         </span>
                       )}
                     </span>

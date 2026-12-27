@@ -85,7 +85,15 @@ export function SavedQueriesTab({
           </div>
           <div className="rd-inset" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <div>
-              <strong>Gemini JD Verification ({geminiInfo?.configured ? `Active · ${geminiInfo.model}` : 'GEMINI_API_KEY missing'}):</strong>{' '}
+              <strong>
+                Gemini JD Verification (
+                {geminiInfo === null
+                  ? 'Checking status…'
+                  : geminiInfo.configured
+                    ? `Active · ${geminiInfo.model}`
+                    : 'Key not configured'}
+                ):
+              </strong>{' '}
               Batch verification runs from <strong>Pipeline</strong> (paced ≤{geminiInfo?.rpm_cap ?? 11} RPM with Stop/Resume).
             </div>
             <span className="badge rd-chip-neutral tabular" style={{ fontSize: 'var(--text-xs)' }}>
@@ -134,7 +142,7 @@ export function SavedQueriesTab({
         </span>
       </div>
 
-      <form onSubmit={handleAddQuery} className="card">
+      <form onSubmit={handleAddQuery} className="card" style={{ minWidth: 0 }}>
         <h3 className="card-title">
           <span>Saved Search Queries</span>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -195,7 +203,7 @@ export function SavedQueriesTab({
         </button>
       </form>
 
-      <div className="table-wrap">
+      <div className="table-wrap" style={{ minWidth: 0, maxWidth: '100%' }}>
         <table>
           <thead>
             <tr>

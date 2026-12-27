@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { ATS_TYPES, JOB_STATUSES } from '../../types';
 import { getAtsLabel, getStatusMeta } from '../../utils/jobMeta';
@@ -36,6 +37,7 @@ interface PipelineFilterDrawerProps {
   hasActiveFilters: boolean;
   onReset: () => void;
   onClose: () => void;
+  triggerRef?: React.RefObject<HTMLButtonElement>;
 }
 
 export function PipelineFilterDrawer({
@@ -71,8 +73,21 @@ export function PipelineFilterDrawer({
   hasActiveFilters,
   onReset,
   onClose,
+  triggerRef,
 }: PipelineFilterDrawerProps) {
   const hideEvergreen60 = freshnessFilter === 'hide60';
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+        triggerRef?.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose, triggerRef]);
 
   return (
     <div className="filter-panel" role="region" aria-label="Advanced job filters" style={{ marginBottom: 4, flexShrink: 0 }}>

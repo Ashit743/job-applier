@@ -730,7 +730,7 @@ export function ApplicationsPage({
                             title="Set follow-up reminder for 5 days from now"
                             aria-label={`Schedule follow-up for ${job.company_name} in 5 days`}
                             onClick={() => void handleSnoozeFollowUp(job, 5)}
-                            style={{ minHeight: 26, height: 26, padding: '0 7px', fontSize: 'var(--text-xs)' }}
+                            style={{ minHeight: 26, height: 26, padding: '0 7px', fontSize: 'var(--text-xs)', marginLeft: 'auto' }}
                           >
                             +5d
                           </button>

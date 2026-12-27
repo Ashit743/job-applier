@@ -966,14 +966,29 @@ export default function App() {
           <nav className="nav-list" aria-label="Main navigation">
             <button
               className={`nav-item ${route === 'focus' ? 'active' : ''}`}
-              aria-label="Focus"
-              title="Focus"
+              aria-label={
+                dueFollowUpsCount > 0
+                  ? `Focus (${dueFollowUpsCount} follow-ups due)`
+                  : 'Focus'
+              }
+              title={
+                dueFollowUpsCount > 0
+                  ? `Focus · ${dueFollowUpsCount} follow-up${dueFollowUpsCount === 1 ? '' : 's'} due`
+                  : 'Focus'
+              }
               aria-current={route === 'focus' ? 'page' : undefined}
               onClick={() => setRoute('focus')}
             >
               <Target size={17} aria-hidden="true" />
               <span>Focus</span>
-              {dueFollowUpsCount > 0 && <span className="rd-nav-badge">{dueFollowUpsCount}</span>}
+              {dueFollowUpsCount > 0 && (
+                <span
+                  className="rd-nav-badge"
+                  title={`${dueFollowUpsCount} follow-up${dueFollowUpsCount === 1 ? '' : 's'} due`}
+                >
+                  {dueFollowUpsCount}
+                </span>
+              )}
             </button>
             <button
               className={`nav-item ${route === 'pipeline' ? 'active' : ''}`}

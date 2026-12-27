@@ -175,6 +175,7 @@ export function JobsPage({
 
   const sourcePopoverRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const filtersBtnRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const ignoreDialogContainers = useMemo(() => [sourcePopoverRef, moreMenuRef], []);
 
@@ -579,6 +580,7 @@ export function JobsPage({
       sourcePopoverRef={sourcePopoverRef}
       showFilters={showFilters}
       onToggleFilters={() => setShowFilters((s) => !s)}
+      filtersBtnRef={filtersBtnRef}
       activeExtraFilterCount={filters.activeExtraFilterCount}
       showMoreMenu={showMoreMenu}
       onShowMoreMenuChange={setShowMoreMenu}
@@ -632,6 +634,7 @@ export function JobsPage({
       hasActiveFilters={filters.activeExtraFilterCount > 0 || filters.directAtsOnly || filters.hideEvergreen60}
       onReset={filters.resetExtraFilters}
       onClose={() => setShowFilters(false)}
+      triggerRef={filtersBtnRef}
     />
   );
 

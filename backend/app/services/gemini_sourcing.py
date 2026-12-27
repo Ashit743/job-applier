@@ -75,6 +75,17 @@ def gemini_status() -> dict[str, Any]:
 GEMINI_PROMPT_VERSION = "v2_rubric"
 
 
+def _truncate_word_boundary(text: str, max_len: int = 240) -> str:
+    clean = " ".join((text or "").split())
+    if len(clean) <= max_len:
+        return clean
+    clipped = clean[: max_len - 1]
+    sp = clipped.rfind(" ")
+    if sp >= max_len // 2:
+        clipped = clipped[:sp]
+    return clipped.rstrip(" ,;:-—") + "…"
+
+
 def _clamp_int_0_100(val: Any, fallback: int = 0) -> int:
     try:
         if val is None or isinstance(val, bool):
@@ -265,7 +276,7 @@ JD:
         "comp_hint": str(parsed.get("comp_hint") or "")[:120],
         "must_have_skills": [str(x)[:40] for x in (parsed.get("must_have_skills") or [])[:5]],
         "dealbreakers": [str(x)[:60] for x in (parsed.get("dealbreakers") or [])[:3]],
-        "best_resume_story": str(parsed.get("best_resume_story") or "").strip()[:240],
+        "best_resume_story": _truncate_word_boundary(str(parsed.get("best_resume_story") or ""), 240),
         "company_category": raw_cat if raw_cat in {"gcc", "established_product", "early_startup", "service", "unknown"} else "unknown",
         "company_category_confidence": raw_conf if raw_conf in {"high", "medium", "low"} else "low",
         "verification_basis": "stub_metadata" if is_stub else "full_jd",

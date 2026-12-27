@@ -38,6 +38,7 @@
   --btn-primary-text: #ffffff;
   --toast-bg: #303134;
   --toast-text: #f8fafd;
+  --toast-error-text: #f8fafd;
   --control-h: 36px;
   --mono-font: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --focus-ring: 0 0 0 3px rgba(11, 87, 208, 0.16);
@@ -144,8 +145,9 @@
   --alert-info-bg: #102a4a;
   --alert-info-text: #d3e3fd;
   --btn-primary-text: #062e6f;
-  --toast-bg: #eceef2;
-  --toast-text: #111214;
+  --toast-bg: #242830;
+  --toast-text: #f1f5f9;
+  --toast-error-text: #111214;
   --focus-ring: 0 0 0 3px rgba(138, 180, 248, 0.24);
   --focus-outline-color: #8ab4f8;
   --backdrop: rgba(0, 0, 0, 0.62);
@@ -1523,6 +1525,7 @@ tr.clickable {
   transform: translateX(-50%);
   background: var(--toast-bg);
   color: var(--toast-text);
+  border: 1px solid var(--rd-hairline-strong);
   padding: 12px 20px;
   border-radius: 8px;
   box-shadow: var(--shadow-md);
@@ -1532,6 +1535,8 @@ tr.clickable {
 }
 .toast.error {
   background: var(--danger);
+  color: var(--toast-error-text);
+  border-color: transparent;
 }
 
 .empty-state {

@@ -49,6 +49,7 @@ interface PipelineToolbarProps {
   sourcePopoverRef: React.RefObject<HTMLDivElement>;
   showFilters: boolean;
   onToggleFilters: () => void;
+  filtersBtnRef?: React.RefObject<HTMLButtonElement>;
   activeExtraFilterCount: number;
   showMoreMenu: boolean;
   onShowMoreMenuChange: (v: boolean) => void;
@@ -87,6 +88,7 @@ export function PipelineToolbar({
   sourcePopoverRef,
   showFilters,
   onToggleFilters,
+  filtersBtnRef,
   activeExtraFilterCount,
   showMoreMenu,
   onShowMoreMenuChange,
@@ -134,9 +136,8 @@ export function PipelineToolbar({
         style={{
           marginBottom: 0,
           gap: 5,
-          flexWrap: 'nowrap',
-          overflowX: 'auto',
-          scrollbarWidth: 'none',
+          flexWrap: 'wrap',
+          rowGap: 6,
         }}
       >
         {pills.map((p) => (
@@ -287,6 +288,7 @@ export function PipelineToolbar({
         />
 
         <button
+          ref={filtersBtnRef}
           type="button"
           className="btn btn-sm"
           style={{
