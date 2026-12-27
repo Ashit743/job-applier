@@ -15,12 +15,18 @@ _TMPDIR = tempfile.mkdtemp(prefix="job_applier_phase1_int_")
 os.environ["DATA_DIR"] = _TMPDIR
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_TMPDIR) / 'test_p1.db').as_posix()}"
 
-from sqlmodel import Session, select  # noqa: E402
+from sqlmodel import Session, SQLModel, create_engine, select  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.contracts import CONTRACT_VERSION, FetchBatchResult, RawPosting  # noqa: E402
-from app.database import engine, init_db  # noqa: E402
 from app.models import Company, Job, Profile  # noqa: E402
 from app.services import ats_sync, sync_dispatcher  # noqa: E402
+
+
+def _make_engine():
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(eng)
+    return eng
 
 _FETCHER_BIN = (
     Path(__file__).resolve().parent.parent.parent / "services" / "fetcher-go" / "bin" / "fetcher.exe"
@@ -87,8 +93,8 @@ def test_python_calls_real_go_fetcher_binary_loopback() -> None:
 
 
 def test_go_result_ingests_cleanly_into_sqlite() -> None:
-    init_db()
-    with Session(engine) as session:
+    eng = _make_engine()
+    with Session(eng) as session:
         profile = Profile(
             id=1,
             target_roles_json='["Backend Engineer"]',

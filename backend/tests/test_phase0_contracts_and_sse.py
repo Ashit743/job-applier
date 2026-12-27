@@ -14,7 +14,8 @@ os.environ["DATA_DIR"] = _TMPDIR
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_TMPDIR) / 'test_contracts.db').as_posix()}"
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlmodel import Session  # noqa: E402
+from sqlmodel import Session, SQLModel, create_engine  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.contracts import (  # noqa: E402
     CONTRACT_MODELS,
@@ -24,10 +25,15 @@ from app.contracts import (  # noqa: E402
     FetchTarget,
     RawPosting,
 )
-from app.database import engine, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import enterprise_sync, ingestion, sync_dispatcher  # noqa: E402
 from app.services.app_config import get_setting  # noqa: E402
+
+
+def _make_engine():
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(eng)
+    return eng
 
 _CONTRACTS_DIR = Path(__file__).resolve().parent.parent.parent / "contracts" / "v1"
 
@@ -49,7 +55,6 @@ def test_contracts_v1_schemas_match_models_and_raw_posting_parity() -> None:
 
 
 def test_sitemap_batch_restores_etag_known_urls_and_304(monkeypatch: pytest.MonkeyPatch) -> None:
-    init_db()
     sm_url = "https://jobs.example-enterprise.test/sitemap.xml"
     seen_headers: list[dict[str, str]] = []
     seen_urls: list[str] = []
@@ -112,7 +117,8 @@ def test_sitemap_batch_restores_etag_known_urls_and_304(monkeypatch: pytest.Monk
     assert seen_headers[0].get("if-none-match") == '"v1-etag"'
     assert seen_headers[0].get("if-modified-since") == "Sat, 26 Dec 2026 00:00:00 GMT"
 
-    with Session(engine) as session:
+    eng = _make_engine()
+    with Session(eng) as session:
         res_304 = enterprise_sync.apply_enterprise_portal_batch(session, batch_304, profile=None)
         assert res_304["not_modified"] is True
         assert res_304["error"] is None
@@ -132,7 +138,7 @@ def test_sitemap_batch_restores_etag_known_urls_and_304(monkeypatch: pytest.Monk
     assert "https://jobs.example-enterprise.test/job/bengaluru-backend-engineer-2" in seen_urls
     assert batch_200["new_sitemap_meta"]["etag"] == '"v2-etag"'
 
-    with Session(engine) as session:
+    with Session(eng) as session:
         enterprise_sync.apply_enterprise_portal_batch(session, batch_200, profile=None)
         saved_cache = get_setting(session, "enterprise_sitemap_cache", {})
         assert saved_cache[sm_url]["etag"] == '"v2-etag"'
