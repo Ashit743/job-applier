@@ -583,6 +583,240 @@ def sync_gmail_alerts(
     }
 
 
+def plan_gmail_sync(session: Session) -> dict[str, Any]:
+    """Snapshot Gmail settings, processed IDs, and refreshed OAuth creds on main thread (ZERO Session in worker)."""
+    pcfg = get_personal_config(session)
+    cfg = get_gmail_config(session)
+    prev_ids_raw = get_setting(session, "gmail_processed_ids", [])
+    processed_list = [str(x) for x in prev_ids_raw] if isinstance(prev_ids_raw, list) else []
+    creds = _load_credentials(session)
+    return {
+        "pcfg": pcfg,
+        "label": _sanitize_label(cfg["label"]),
+        "lookback_days": max(1, min(60, int(cfg["lookback_days"]))),
+        "max_messages": max(1, min(250, int(pcfg.gmail_max_messages))),
+        "processed_list": processed_list,
+        "creds": creds,
+    }
+
+
+def fetch_gmail_alerts_batch(plan: dict[str, Any]) -> dict[str, Any]:
+    """Pure Gmail API read (ZERO DB session access — safe in worker thread!)."""
+    t0 = time.monotonic()
+    pcfg = plan["pcfg"]
+    use_label = plan["label"]
+    use_days = plan["lookback_days"]
+    use_max = plan["max_messages"]
+    processed_list = list(plan["processed_list"])
+    processed_set = set(processed_list)
+    collector = RejectionCollector("gmail_alert", f"label:{use_label}")
+
+    try:
+        if not _packages_available():
+            raise RuntimeError("Google OAuth libraries missing in backend/.venv.")
+        from googleapiclient.discovery import build
+
+        svc = build("gmail", "v1", credentials=plan["creds"], cache_discovery=False)
+        query = _build_query(use_label, use_days)
+        msg_refs = _list_all_message_refs(svc, query, use_max, collector=collector, label="primary")
+        seen_mids = {str(r.get("id") or "") for r in msg_refs}
+        try:
+            sec_q = f"{query} (from:naukri.com OR from:indeed.com OR from:instahyre.com)"
+            for r in _list_all_message_refs(svc, sec_q, 100, collector=collector, label="naukri_indeed_instahyre"):
+                rmid = str(r.get("id") or "")
+                if rmid and rmid not in seen_mids:
+                    seen_mids.add(rmid)
+                    msg_refs.append(r)
+        except Exception as exc:
+            logger.warning("Secondary Gmail sender query skipped", extra={"source": "gmail_alert", "error": str(exc)})
+        indeed_senders = [s.strip() for s in (pcfg.gmail_indeed_senders or []) if s.strip()]
+        if indeed_senders:
+            try:
+                ind_from = " OR ".join(f"from:{s}" for s in indeed_senders)
+                ind_q = f"({ind_from}) newer_than:{use_days}d"
+                for r in _list_all_message_refs(svc, ind_q, 100, collector=collector, label="indeed_unlabeled"):
+                    rmid = str(r.get("id") or "")
+                    if rmid and rmid not in seen_mids:
+                        seen_mids.add(rmid)
+                        msg_refs.append(r)
+            except Exception as exc:
+                logger.warning("Unlabeled Indeed Gmail query skipped", extra={"source": "gmail_alert", "error": str(exc)})
+    except Exception as exc:
+        return {
+            "label": use_label,
+            "status": "error",
+            "error": f"Gmail sync error: {exc}",
+            "postings": [],
+            "emails_checked": 0,
+            "emails_skipped_dup": 0,
+            "processed_list": processed_list,
+            "collector": collector,
+            "duration_ms": int((time.monotonic() - t0) * 1000),
+        }
+
+    emails_checked = 0
+    emails_dup = 0
+    postings: list[RawJobPosting] = []
+    seen_urls: set[str] = set()
+
+    for ref in msg_refs:
+        mid = str(ref.get("id") or "")
+        if not mid:
+            continue
+        if mid in processed_set:
+            emails_dup += 1
+            continue
+        try:
+            full = svc.users().messages().get(userId="me", id=mid, format="full").execute()
+            payload = full.get("payload") or {}
+            headers = payload.get("headers") or []
+            subject = _header_value(headers, "Subject")
+            sender = _header_value(headers, "From")
+            body = extract_email_body(payload)
+            cands = extract_job_candidates_from_alert(body, subject=subject)
+            emails_checked += 1
+            for c in cands:
+                u = str(c.get("url") or "").strip()
+                if not u or u in seen_urls:
+                    continue
+                seen_urls.add(u)
+                title = str(c.get("title") or "").strip()
+                company = str(c.get("company_name") or "Unknown Company").strip()
+                loc = str(c.get("location") or "").strip()
+                yoe_hint = str(c.get("yoe_hint") or "").strip()
+                snippet = str(c.get("snippet") or "").strip()
+                ats = str(c.get("ats_type") or "custom")
+                jd_stub = " ".join(
+                    p for p in (
+                        f"Gmail alert ({sender} · {subject[:100]}).",
+                        f"Experience: {yoe_hint}." if yoe_hint else "",
+                        snippet,
+                    ) if p
+                ).strip()
+                if not title or title.startswith("Job Posting ("):
+                    collector.add("missing_fields", company_name=company, url=u, title_raw=title, location_raw=loc)
+                    continue
+                if loc:
+                    loc_ok, loc_conf = evaluate_location_match(loc, f"{subject} {snippet}", cfg=pcfg)
+                    if not loc_ok:
+                        collector.add("not_blr", company_name=company, url=u, title_raw=title, location_raw=loc)
+                        continue
+                else:
+                    loc_conf = ""
+                if not matches_eng_title(title, cfg=pcfg):
+                    collector.add("title_miss", company_name=company, url=u, title_raw=title, location_raw=loc)
+                    continue
+                if not is_go_role(title, jd_stub, cfg=pcfg):
+                    bad_t, _bad_msg, bad_code = hard_mismatch_code(title, jd_stub, cfg=pcfg)
+                    if bad_t:
+                        collector.add(bad_code or "hard_mismatch_title", company_name=company, url=u, title_raw=title, location_raw=loc)
+                        continue
+                kind = "direct_ats" if (ats in PUBLIC_SYNC_ATS or ats in {"workday", "icims"}) else "board"
+                sub_src = str(c.get("sub_source") or "").strip().lower() or (
+                    ats if ats in {"indeed", "linkedin", "naukri", "instahyre", "wellfound", "cutshort"} else None
+                )
+                comp_hint = str(c.get("comp_hint") or "").strip()
+                postings.append(RawJobPosting(
+                    source_name="gmail_alert",
+                    sub_source=sub_src,
+                    external_id=mid,
+                    company_name=company,
+                    title=title,
+                    location=loc,
+                    work_mode=infer_work_mode(loc, jd_stub),
+                    apply_url=u,
+                    source_url=u,
+                    salary_text=comp_hint,
+                    jd_raw=jd_stub,
+                    ats_type=ats,
+                    primary_apply_kind=kind,
+                    location_confidence=loc_conf,
+                ))
+            processed_list.append(mid)
+            processed_set.add(mid)
+        except Exception as exc:
+            logger.warning("Failed to parse Gmail message", extra={"source": "gmail_alert", "message_id": mid, "error": str(exc)})
+
+    return {
+        "label": use_label,
+        "status": "ok",
+        "error": None,
+        "postings": postings,
+        "emails_checked": emails_checked,
+        "emails_skipped_dup": emails_dup,
+        "processed_list": processed_list,
+        "collector": collector,
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+    }
+
+
+def apply_gmail_alerts_batch(
+    session: Session,
+    batch: dict[str, Any],
+    *,
+    profile: Profile | None,
+) -> dict[str, Any]:
+    """Single serialized SQLite writer transaction for fetched Gmail alerts."""
+    use_label = batch["label"]
+    collector: RejectionCollector = batch["collector"]
+    if batch.get("status") != "ok":
+        msg = batch.get("error") or "Gmail sync error"
+        set_setting(session, "gmail_last_error", msg[:400])
+        record_sync_run(
+            session,
+            source_name="gmail_alert",
+            company_name=f"label:{use_label}",
+            status="error",
+            duration_ms=int(batch.get("duration_ms") or 0),
+            error=msg[:500],
+            page_logs_json=collector.page_logs_json(),
+        )
+        return {
+            "label": use_label,
+            "emails_checked": 0,
+            "emails_skipped_dup": 0,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "error": msg,
+            "duration_ms": int(batch.get("duration_ms") or 0),
+        }
+
+    postings: list[RawJobPosting] = batch.get("postings") or []
+    stats = ingest_postings(session, postings, profile=profile, source_label="gmail_alert", collector=collector)
+    set_setting(session, "gmail_processed_ids", list(batch.get("processed_list") or [])[-MAX_PROCESSED_IDS:])
+    set_setting(session, "gmail_last_sync_at", utcnow().isoformat())
+    set_setting(session, "gmail_last_error", "")
+    set_setting(session, "gmail_needs_reauth", False)
+    record_sync_run(
+        session,
+        source_name="gmail_alert",
+        company_name=f"label:{use_label} ({batch.get('emails_checked', 0)} emails)",
+        status="ok",
+        fetched=len(postings),
+        added=stats["added"],
+        merged=stats["merged"],
+        filtered=stats["filtered_out"],
+        duration_ms=int(batch.get("duration_ms") or 0),
+        rejection_counts=collector.counts,
+        rejection_samples=collector.samples,
+        page_logs_json=collector.page_logs_json(),
+    )
+    return {
+        "label": use_label,
+        "emails_checked": batch.get("emails_checked", 0),
+        "emails_skipped_dup": batch.get("emails_skipped_dup", 0),
+        "fetched": len(postings),
+        "added": stats["added"],
+        "merged": stats["merged"],
+        "filtered_out": stats["filtered_out"],
+        "resolved": {},
+        "error": None,
+        "duration_ms": int(batch.get("duration_ms") or 0),
+    }
+
+
 def backfill_indeed_emails(
     session: Session,
     profile: Profile | None = None,

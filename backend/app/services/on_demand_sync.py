@@ -1,6 +1,10 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, timezone
 import json
 import os
+import queue
+import threading
 import time
 from typing import Any, Callable, Iterator
 import httpx
@@ -9,16 +13,41 @@ from sqlmodel import Session, select
 from ..database import backup_sqlite_db
 from ..models import Company, DomainCooldown, Job, Profile, SavedQuery, SyncRun, utcnow
 from .app_config import get_personal_config
-from .aggregators import run_jsearch_auto_paced, run_saved_query
+from .aggregators import (
+    apply_jsearch_auto_paced_batch,
+    apply_saved_query_batch,
+    fetch_jsearch_auto_paced_batch,
+    fetch_saved_query_batch,
+    plan_jsearch_auto_paced,
+    run_jsearch_auto_paced,
+    run_saved_query,
+)
 from .ats import compute_dedup_hash, infer_work_mode, normalize_bengaluru_location, strip_title_job_id
-from .ats_sync import PUBLIC_SYNC_ATS, sync_company_jobs
+from .ats_sync import (
+    PUBLIC_SYNC_ATS,
+    apply_company_board_batch,
+    async_fetch_company_board,
+    sync_company_jobs,
+)
 from .alert_resolver import resolve_alert_jobs
 from .auto_discovery import auto_audit_registries, auto_promote_from_jobs
 from .classifier import classify_company
 from .company_intel import build_job_enrichment, canonicalize_company_name, compute_jd_fingerprint, infer_company_domain
-from .enterprise_sync import get_enterprise_portals, sync_enterprise_portal
+from .enterprise_sync import (
+    apply_enterprise_portal_batch,
+    fetch_enterprise_portal_batch,
+    get_enterprise_portals,
+    sync_enterprise_portal,
+)
 from .gemini_sourcing import gemini_status, verify_job_with_gemini
-from .gmail_sync import get_gmail_status, sync_gmail_alerts
+from .gmail_sync import (
+    apply_gmail_alerts_batch,
+    fetch_gmail_alerts_batch,
+    get_gmail_status,
+    plan_gmail_sync,
+    sync_gmail_alerts,
+)
+from .http_utils import HostRateLimiter, create_async_http_client
 from .ingestion import prune_noop_sync_runs, prune_raw_ingestion_events, record_sync_run
 from .jd_enricher import enrich_thin_jobs
 from .scoring import ENG_TITLE_KEYWORDS, is_bad_apply_domain, is_go_role, is_hard_mismatch_jd, score_job
@@ -369,295 +398,434 @@ def iter_on_demand_sync_events(
     query_results: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    # --- Stage 1A: Direct Official ATS Watchlist ---
-    skip_note = f" · Skipped {skipped_weekly_boards} weekly board(s) (synced <7d ago)" if skipped_weekly_boards > 0 else ""
-    yield {"type": "phase", "stage": "fetch_ats", "label": f"Stage 1/3 · Fetching {len(ats_targets)} official ATS boards{skip_note}"}
-    for company in ats_targets:
-        if should_cancel and should_cancel():
-            break
-        idx += 1
-        label = f"{company.ats_type} · {company.name}"
-        yield {
-            "type": "step_start",
-            "stage": "fetch_ats",
-            "index": idx,
-            "total": planned_total,
-            "label": label,
-            "detail": f"slug={company.board_slug}",
-        }
-        st0 = time.monotonic()
-        try:
-            res = sync_company_jobs(
-                session,
-                company,
-                profile,
-                location_keywords=loc_kws,
-                title_keywords=title_kws,
-                cfg=pcfg,
-            )
-        except Exception as exc:
-            session.rollback()
-            res = {
-                "company_id": company.id,
-                "company_name": company.name,
-                "ats_type": company.ats_type,
-                "fetched": 0,
-                "added": 0,
-                "merged": 0,
-                "filtered_out": 0,
-                "expired": 0,
-                "error": f"{label} crashed: {exc}",
-            }
-        ats_results.append(res)
-        err = res.get("error")
-        status = "ok"
-        if err:
-            status = "cooldown" if "cooldown" in err.lower() else "error"
-            errors.append(f"{label}: {err}")
-        yield {
-            "type": "step_done",
-            "stage": "fetch_ats",
-            "index": idx,
-            "total": planned_total,
-            "label": label,
-            "status": status,
-            "fetched": res.get("fetched", 0),
-            "added": res.get("added", 0),
-            "merged": res.get("merged", 0),
-            "filtered_out": res.get("filtered_out", 0),
-            "expired": res.get("expired", 0),
-            "duration_ms": int((time.monotonic() - st0) * 1000),
-            "error": err,
-        }
+    # --- Stage 1 (CONCURRENT): ATS + Enterprise Portals + Search Queries + JSearch + Gmail ---
+    # Pure network I/O runs concurrently under per-host/global limiters (ZERO DB locks held during HTTP).
+    # All results funnel into ONE serialized SQLite writer loop on the current thread/session.
+    now_cd = utcnow()
+    cooldown_map: dict[str, str] = {}
+    for cd in session.exec(select(DomainCooldown)).all():
+        until = _ensure_tz(cd.cooldown_until)
+        if until and until > now_cd:
+            cooldown_map[cd.domain.lower().strip()] = f"{cd.domain} is in cooldown until {until.isoformat()} ({cd.reason})."
 
-    # --- Stage 1B: Direct Official Tier-1 GCC Career Portals (zero SerpApi credits) ---
-    if enterprise_targets:
-        yield {"type": "phase", "stage": "fetch_enterprise", "label": f"Stage 1/3 · Fetching {len(enterprise_targets)} official Tier-1 GCC career portals"}
-    for portal in enterprise_targets:
-        if should_cancel and should_cancel():
-            break
-        idx += 1
-        label = portal["label"]
-        yield {
-            "type": "step_start",
-            "stage": "fetch_enterprise",
-            "index": idx,
-            "total": planned_total,
-            "label": label,
-            "detail": portal["host"],
-        }
-        st0 = time.monotonic()
-        try:
-            res = sync_enterprise_portal(session, portal, profile)
-        except Exception as exc:
-            session.rollback()
-            res = {
-                "portal": portal["key"],
-                "company_name": portal["company_name"],
-                "fetched": 0,
-                "added": 0,
-                "merged": 0,
-                "filtered_out": 0,
-                "error": f"{label} crashed: {exc}",
-            }
-        enterprise_results.append(res)
-        err = res.get("error")
-        status = "ok"
-        if err:
-            status = "cooldown" if "cooldown" in err.lower() else "error"
-            errors.append(f"{label}: {err}")
-        yield {
-            "type": "step_done",
-            "stage": "fetch_enterprise",
-            "index": idx,
-            "total": planned_total,
-            "label": label,
-            "status": status,
-            "fetched": res.get("fetched", 0),
-            "added": res.get("added", 0),
-            "merged": res.get("merged", 0),
-            "filtered_out": res.get("filtered_out", 0),
-            "expired": res.get("expired", 0),
-            "duration_ms": int((time.monotonic() - st0) * 1000),
-            "error": err,
-        }
-
-    # --- Stage 1C: Wide-Net Saved Search API Queries ---
-    if query_targets:
-        yield {"type": "phase", "stage": "fetch_queries", "label": f"Stage 1/3 · Running {len(query_targets)} search API queries"}
-    for q in query_targets:
-        if should_cancel and should_cancel():
-            break
-        idx += 1
-        short_q = q.query[:58] + ("..." if len(q.query) > 58 else "")
-        label = f"{q.provider} · {short_q}"
-        yield {
-            "type": "step_start",
-            "stage": "fetch_queries",
-            "index": idx,
-            "total": planned_total,
-            "label": label,
-            "detail": q.location,
-        }
-        st0 = time.monotonic()
-        try:
-            res = run_saved_query(session, q, profile)
-        except Exception as exc:
-            session.rollback()
-            res = {
-                "query_id": q.id,
-                "provider": q.provider,
-                "query": q.query,
-                "fetched": 0,
-                "added": 0,
-                "merged": 0,
-                "filtered_out": 0,
-                "error": f"{q.provider} crashed: {exc}",
-            }
-        query_results.append(res)
-        err = res.get("error")
-        status = "ok"
-        if err:
-            status = "cooldown" if "cooldown" in err.lower() else "error"
-            errors.append(f"{q.provider}: {err}")
-        yield {
-            "type": "step_done",
-            "stage": "fetch_queries",
-            "index": idx,
-            "total": planned_total,
-            "label": label,
-            "status": status,
-            "fetched": res.get("fetched", 0),
-            "added": res.get("added", 0),
-            "merged": res.get("merged", 0),
-            "filtered_out": res.get("filtered_out", 0),
-            "expired": res.get("expired", 0),
-            "duration_ms": int((time.monotonic() - st0) * 1000),
-            "error": err,
-        }
-
-    # --- Stage 1C-2: Additive Auto-Paced JSearch (lower merge precedence than Direct ATS/Enterprise/SerpApi) ---
-    if jsearch_auto_enabled and not (should_cancel and should_cancel()):
-        idx += 1
-        yield {
-            "type": "step_start",
-            "stage": "fetch_queries",
-            "index": idx,
-            "total": planned_total,
-            "label": "jsearch · Auto-paced rotated queries",
-            "detail": "additive discovery",
-        }
-        st0 = time.monotonic()
-        try:
-            jr = run_jsearch_auto_paced(session, profile, cfg=pcfg)
-            query_results.append({
-                "provider": "jsearch",
-                "fetched": jr.get("fetched", 0),
-                "added": jr.get("added", 0),
-                "merged": jr.get("merged", 0),
-                "filtered_out": jr.get("filtered_out", 0),
-                "error": "; ".join(jr.get("errors") or []) if jr.get("errors") else None,
-            })
-            if jr.get("errors"):
-                errors.extend(f"jsearch: {e}" for e in (jr.get("errors") or [])[:2])
-            yield {
-                "type": "step_done",
-                "stage": "fetch_queries",
-                "index": idx,
-                "total": planned_total,
-                "label": "jsearch · Auto-paced rotated queries",
-                "status": "skipped" if jr.get("skipped") else ("error" if (jr.get("errors") and not jr.get("fetched")) else "ok"),
-                "fetched": jr.get("fetched", 0),
-                "added": jr.get("added", 0),
-                "merged": jr.get("merged", 0),
-                "filtered_out": jr.get("filtered_out", 0),
-                "expired": 0,
-                "duration_ms": int((time.monotonic() - st0) * 1000),
-                "error": "; ".join(jr.get("errors") or []) if jr.get("errors") else None,
-                "note": jr.get("reason") if jr.get("skipped") else f"{jr.get('queries_run', 0)}q × {jr.get('num_pages', 1)}p ({jr.get('credits_planned', 0)} cr{' · surplus' if jr.get('surplus_mode') else ''})",
-            }
-        except Exception as exc:
-            session.rollback()
-            errors.append(f"jsearch auto-paced: {exc}")
-            yield {
-                "type": "step_done",
-                "stage": "fetch_queries",
-                "index": idx,
-                "total": planned_total,
-                "label": "jsearch · Auto-paced rotated queries",
-                "status": "error",
-                "fetched": 0,
-                "added": 0,
-                "merged": 0,
-                "filtered_out": 0,
-                "expired": 0,
-                "duration_ms": int((time.monotonic() - st0) * 1000),
-                "error": str(exc),
-            }
-
-    # --- Stage 1E: Read-Only Gmail JobAlerts (auto-runs only when OAuth token is connected) ---
+    companies_by_id = {c.id: c for c in ats_targets if c.id is not None}
+    ats_snaps = [
+        {"id": c.id, "name": c.name, "ats_type": c.ats_type, "board_slug": c.board_slug}
+        for c in ats_targets
+    ]
+    queries_by_id = {q.id: q for q in query_targets if q.id is not None}
+    query_snaps = [
+        {"id": q.id, "provider": q.provider, "query": q.query, "location": q.location, "max_age_days": q.max_age_days}
+        for q in query_targets
+    ]
+    jsearch_plan = plan_jsearch_auto_paced(session, cfg=pcfg) if jsearch_auto_enabled else None
+    gmail_plan: dict[str, Any] | None = None
+    gmail_plan_error: str | None = None
     if gmail_ready:
-        idx += 1
-        yield {
-            "type": "step_start",
-            "stage": "fetch_gmail",
-            "index": idx,
-            "total": planned_total,
-            "label": "Gmail OAuth · JobAlerts label",
-            "detail": "gmail.readonly",
-        }
-        st0 = time.monotonic()
         try:
-            # Skip inline post-hook here because Stage 1F runs Resolve Alerts visibly right below!
-            gr = sync_gmail_alerts(session, profile, auto_resolve=False)
-            if gr.get("error"):
-                errors.append(f"Gmail Alerts: {gr['error']}")
-            query_results.append({
-                "provider": "gmail_alert",
-                "fetched": gr.get("fetched", 0),
-                "added": gr.get("added", 0),
-                "merged": gr.get("merged", 0),
-                "filtered_out": gr.get("filtered_out", 0),
-                "error": gr.get("error"),
-            })
-            resolved_info = gr.get("resolved") or {}
-            res_suffix = ""
-            if resolved_info.get("upgraded_jobs_count") or resolved_info.get("auto_added_boards"):
-                res_suffix = f" · {resolved_info.get('upgraded_jobs_count', 0)} resolved, {len(resolved_info.get('auto_added_boards') or [])} new ATS"
-            yield {
-                "type": "step_done",
-                "stage": "fetch_gmail",
-                "index": idx,
-                "total": planned_total,
-                "label": f"Gmail OAuth · label:{gr['label']}",
-                "status": "error" if gr.get("error") else "ok",
-                "fetched": gr.get("fetched", 0),
-                "added": gr.get("added", 0),
-                "merged": gr.get("merged", 0),
-                "filtered_out": gr.get("filtered_out", 0),
-                "expired": 0,
-                "duration_ms": int((time.monotonic() - st0) * 1000),
-                "error": gr.get("error"),
-                "note": None if gr.get("error") else f"checked {gr['emails_checked']} email(s), +{gr['added']} new, {gr['merged']} merged{res_suffix}",
-            }
+            gmail_plan = plan_gmail_sync(session)
         except Exception as exc:
-            session.rollback()
-            errors.append(f"Gmail Alerts: {exc}")
+            gmail_plan_error = str(exc)
+
+    expected_stage1 = (
+        len(ats_snaps)
+        + len(enterprise_targets)
+        + len(query_snaps)
+        + (1 if jsearch_auto_enabled else 0)
+        + (1 if gmail_ready else 0)
+    )
+    if expected_stage1 > 0:
+        skip_note = f" · Skipped {skipped_weekly_boards} weekly board(s)/portal(s) (<7d ago)" if skipped_weekly_boards > 0 else ""
+        yield {
+            "type": "phase",
+            "stage": "fetch_parallel",
+            "label": (
+                f"Stage 1/3 · Parallel fetch: {len(ats_snaps)} ATS + {len(enterprise_targets)} portals"
+                f" + {len(query_snaps) + (1 if jsearch_auto_enabled else 0)} queries"
+                f"{' + Gmail' if gmail_ready else ''}{skip_note}"
+            ),
+        }
+
+    result_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+    cancel_evt = threading.Event()
+    bg_threads: list[threading.Thread] = []
+
+    if ats_snaps:
+        def _run_ats_lane() -> None:
+            async def _go() -> None:
+                limiter = HostRateLimiter(global_limit=14, default_per_host=2)
+                async with create_async_http_client(timeout=25.0) as client:
+                    async def _one(snap: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+                        if cancel_evt.is_set():
+                            return snap, {"status": "cancelled"}
+                        try:
+                            b = await async_fetch_company_board(
+                                client,
+                                limiter,
+                                snap,
+                                location_keywords=loc_kws,
+                                title_keywords=title_kws,
+                                cooldown_map=cooldown_map,
+                            )
+                            return snap, b
+                        except Exception as exc:
+                            return snap, {
+                                "company_id": snap["id"],
+                                "company_name": snap["name"],
+                                "ats_type": snap["ats_type"],
+                                "host": "",
+                                "status": "error",
+                                "rows": [],
+                                "pre_filtered": 0,
+                                "all_live_ids": None,
+                                "collector": None,
+                                "duration_ms": 0,
+                                "error": f"{snap['ats_type']} fetch crashed: {exc}",
+                                "http_status": None,
+                                "err_health": "error",
+                                "cooldown_code": None,
+                                "cooldown_msg": "",
+                            }
+
+                    tasks = [asyncio.create_task(_one(s)) for s in ats_snaps]
+                    for fut in asyncio.as_completed(tasks):
+                        snap, batch = await fut
+                        result_q.put(("ats", (snap, batch)))
+
+            try:
+                asyncio.run(_go())
+            except Exception as exc:
+                for snap in ats_snaps:
+                    result_q.put(("ats", (snap, {"company_id": snap["id"], "company_name": snap["name"], "ats_type": snap["ats_type"], "status": "error", "error": f"ATS loop error: {exc}"})))
+
+        t_ats = threading.Thread(target=_run_ats_lane, name="sync-ats-async", daemon=True)
+        bg_threads.append(t_ats)
+        t_ats.start()
+
+    ent_pool: ThreadPoolExecutor | None = None
+    if enterprise_targets:
+        ent_host_locks: dict[str, threading.Lock] = {}
+        ent_locks_guard = threading.Lock()
+
+        def _ent_host_lock(host_name: str) -> threading.Lock:
+            hk = (host_name or "").lower().strip()
+            with ent_locks_guard:
+                lk = ent_host_locks.get(hk)
+                if lk is None:
+                    lk = threading.Lock()
+                    ent_host_locks[hk] = lk
+                return lk
+
+        def _ent_worker(portal: dict[str, Any]) -> None:
+            if cancel_evt.is_set():
+                result_q.put(("enterprise", (portal, {"status": "cancelled"})))
+                return
+            try:
+                with _ent_host_lock(portal["host"]):
+                    if cancel_evt.is_set():
+                        result_q.put(("enterprise", (portal, {"status": "cancelled"})))
+                        return
+                    b = fetch_enterprise_portal_batch(portal, cooldown_map=cooldown_map, cfg=pcfg)
+                result_q.put(("enterprise", (portal, b)))
+            except Exception as exc:
+                result_q.put(("enterprise", (portal, {
+                    "portal": portal["key"],
+                    "company_name": portal["company_name"],
+                    "host": portal["host"],
+                    "label": portal.get("label") or portal["company_name"],
+                    "status": "error",
+                    "error": f"{portal.get('label') or portal['company_name']} crashed: {exc}",
+                    "duration_ms": 0,
+                })))
+
+        ent_pool = ThreadPoolExecutor(max_workers=min(10, len(enterprise_targets)), thread_name_prefix="sync-ent")
+        for portal in enterprise_targets:
+            ent_pool.submit(_ent_worker, portal)
+
+    qry_pool: ThreadPoolExecutor | None = None
+    if query_snaps:
+        def _qry_worker(q_snap: dict[str, Any]) -> None:
+            if cancel_evt.is_set():
+                result_q.put(("query", (q_snap, {"status": "cancelled"})))
+                return
+            try:
+                b = fetch_saved_query_batch(q_snap, cooldown_map=cooldown_map, cfg=pcfg)
+                result_q.put(("query", (q_snap, b)))
+            except Exception as exc:
+                result_q.put(("query", (q_snap, {
+                    "query_id": q_snap["id"],
+                    "provider": q_snap["provider"],
+                    "query": q_snap["query"],
+                    "host": q_snap["provider"],
+                    "status": "error",
+                    "error": f"{q_snap['provider']} crashed: {exc}",
+                    "duration_ms": 0,
+                })))
+
+        qry_pool = ThreadPoolExecutor(max_workers=min(3, len(query_snaps)), thread_name_prefix="sync-qry")
+        for qs in query_snaps:
+            qry_pool.submit(_qry_worker, qs)
+
+    if jsearch_auto_enabled and jsearch_plan is not None:
+        def _js_worker() -> None:
+            if cancel_evt.is_set():
+                result_q.put(("jsearch", {"status": "cancelled"}))
+                return
+            try:
+                result_q.put(("jsearch", fetch_jsearch_auto_paced_batch(jsearch_plan, cfg=pcfg)))
+            except Exception as exc:
+                result_q.put(("jsearch", {"skipped": False, "errors": [str(exc)], "postings": [], "queries_run": 0, "num_pages": 1, "credits_planned": 0, "duration_ms": 0}))
+
+        t_js = threading.Thread(target=_js_worker, name="sync-jsearch", daemon=True)
+        bg_threads.append(t_js)
+        t_js.start()
+
+    if gmail_ready:
+        if gmail_plan is not None:
+            def _gm_worker() -> None:
+                if cancel_evt.is_set():
+                    result_q.put(("gmail", {"status": "cancelled"}))
+                    return
+                try:
+                    result_q.put(("gmail", fetch_gmail_alerts_batch(gmail_plan)))
+                except Exception as exc:
+                    result_q.put(("gmail", {"status": "error", "label": gmail_plan["label"], "error": str(exc), "postings": [], "emails_checked": 0, "emails_skipped_dup": 0, "processed_list": [], "collector": None, "duration_ms": 0}))
+
+            t_gm = threading.Thread(target=_gm_worker, name="sync-gmail", daemon=True)
+            bg_threads.append(t_gm)
+            t_gm.start()
+        else:
+            result_q.put(("gmail", {"status": "error", "label": pcfg.gmail_alert_label, "error": gmail_plan_error or "Gmail auth unavailable", "postings": [], "emails_checked": 0, "emails_skipped_dup": 0, "processed_list": [], "collector": None, "duration_ms": 0}))
+
+    # Serialized single-writer drain loop (strictly monotonic `idx`, ZERO concurrent SQLite writes!)
+    remaining = expected_stage1
+    while remaining > 0:
+        if should_cancel and should_cancel():
+            cancel_evt.set()
+        try:
+            kind, payload = result_q.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        remaining -= 1
+
+        if kind == "ats":
+            snap, batch = payload
+            if batch.get("status") == "cancelled":
+                continue
+            idx += 1
+            label = f"{snap['ats_type']} · {snap['name']}"
+            co = companies_by_id.get(snap["id"])
+            if co is not None:
+                try:
+                    res = apply_company_board_batch(
+                        session, co, batch, profile=profile, location_keywords=loc_kws, title_keywords=title_kws, cfg=pcfg
+                    )
+                except Exception as exc:
+                    session.rollback()
+                    res = {"company_id": co.id, "company_name": co.name, "ats_type": co.ats_type, "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "expired": 0, "duration_ms": int(batch.get("duration_ms") or 0), "error": f"{label} write failed: {exc}"}
+            else:
+                res = {"company_id": snap["id"], "company_name": snap["name"], "ats_type": snap["ats_type"], "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "expired": 0, "duration_ms": int(batch.get("duration_ms") or 0), "error": batch.get("error")}
+            ats_results.append(res)
+            err = res.get("error")
+            st_lbl = "ok"
+            if err:
+                st_lbl = "cooldown" if "cooldown" in err.lower() else "error"
+                errors.append(f"{label}: {err}")
             yield {
                 "type": "step_done",
-                "stage": "fetch_gmail",
+                "stage": "fetch_ats",
                 "index": idx,
                 "total": planned_total,
-                "label": "Gmail OAuth · JobAlerts label",
-                "status": "error",
-                "fetched": 0,
-                "added": 0,
-                "merged": 0,
-                "filtered_out": 0,
-                "expired": 0,
-                "duration_ms": int((time.monotonic() - st0) * 1000),
-                "error": str(exc),
+                "label": label,
+                "status": st_lbl,
+                "fetched": res.get("fetched", 0),
+                "added": res.get("added", 0),
+                "merged": res.get("merged", 0),
+                "filtered_out": res.get("filtered_out", 0),
+                "expired": res.get("expired", 0),
+                "duration_ms": int(res.get("duration_ms") or 0),
+                "error": err,
             }
+
+        elif kind == "enterprise":
+            portal, batch = payload
+            if batch.get("status") == "cancelled":
+                continue
+            idx += 1
+            label = portal["label"]
+            try:
+                res = apply_enterprise_portal_batch(session, batch, profile=profile, cfg=pcfg)
+            except Exception as exc:
+                session.rollback()
+                res = {"portal": portal["key"], "company_name": portal["company_name"], "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "expired": 0, "duration_ms": int(batch.get("duration_ms") or 0), "error": f"{label} write failed: {exc}"}
+            enterprise_results.append(res)
+            err = res.get("error")
+            st_lbl = "ok"
+            if err:
+                st_lbl = "cooldown" if "cooldown" in err.lower() else "error"
+                errors.append(f"{label}: {err}")
+            yield {
+                "type": "step_done",
+                "stage": "fetch_enterprise",
+                "index": idx,
+                "total": planned_total,
+                "label": label,
+                "status": st_lbl,
+                "fetched": res.get("fetched", 0),
+                "added": res.get("added", 0),
+                "merged": res.get("merged", 0),
+                "filtered_out": res.get("filtered_out", 0),
+                "expired": res.get("expired", 0),
+                "duration_ms": int(res.get("duration_ms") or 0),
+                "error": err,
+            }
+
+        elif kind == "query":
+            q_snap, batch = payload
+            if batch.get("status") == "cancelled":
+                continue
+            idx += 1
+            short_q = q_snap["query"][:58] + ("..." if len(q_snap["query"]) > 58 else "")
+            label = f"{q_snap['provider']} · {short_q}"
+            q_obj = queries_by_id.get(q_snap["id"])
+            try:
+                res = apply_saved_query_batch(session, q_obj, batch, profile=profile)
+            except Exception as exc:
+                session.rollback()
+                res = {"query_id": q_snap["id"], "provider": q_snap["provider"], "query": q_snap["query"], "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "duration_ms": int(batch.get("duration_ms") or 0), "error": f"{q_snap['provider']} write failed: {exc}"}
+            query_results.append(res)
+            err = res.get("error")
+            st_lbl = "ok"
+            if err:
+                st_lbl = "cooldown" if "cooldown" in err.lower() else "error"
+                errors.append(f"{q_snap['provider']}: {err}")
+            yield {
+                "type": "step_done",
+                "stage": "fetch_queries",
+                "index": idx,
+                "total": planned_total,
+                "label": label,
+                "status": st_lbl,
+                "fetched": res.get("fetched", 0),
+                "added": res.get("added", 0),
+                "merged": res.get("merged", 0),
+                "filtered_out": res.get("filtered_out", 0),
+                "expired": 0,
+                "duration_ms": int(res.get("duration_ms") or 0),
+                "error": err,
+            }
+
+        elif kind == "jsearch":
+            if payload.get("status") == "cancelled":
+                continue
+            idx += 1
+            try:
+                jr = apply_jsearch_auto_paced_batch(session, payload, profile=profile)
+                query_results.append({
+                    "provider": "jsearch",
+                    "fetched": jr.get("fetched", 0),
+                    "added": jr.get("added", 0),
+                    "merged": jr.get("merged", 0),
+                    "filtered_out": jr.get("filtered_out", 0),
+                    "error": "; ".join(jr.get("errors") or []) if jr.get("errors") else None,
+                })
+                if jr.get("errors"):
+                    errors.extend(f"jsearch: {e}" for e in (jr.get("errors") or [])[:2])
+                yield {
+                    "type": "step_done",
+                    "stage": "fetch_queries",
+                    "index": idx,
+                    "total": planned_total,
+                    "label": "jsearch · Auto-paced rotated queries",
+                    "status": "skipped" if jr.get("skipped") else ("error" if (jr.get("errors") and not jr.get("fetched")) else "ok"),
+                    "fetched": jr.get("fetched", 0),
+                    "added": jr.get("added", 0),
+                    "merged": jr.get("merged", 0),
+                    "filtered_out": jr.get("filtered_out", 0),
+                    "expired": 0,
+                    "duration_ms": int(jr.get("duration_ms") or 0),
+                    "error": "; ".join(jr.get("errors") or []) if jr.get("errors") else None,
+                    "note": jr.get("reason") if jr.get("skipped") else f"{jr.get('queries_run', 0)}q × {jr.get('num_pages', 1)}p ({jr.get('credits_planned', 0)} cr{' · surplus' if jr.get('surplus_mode') else ''})",
+                }
+            except Exception as exc:
+                session.rollback()
+                errors.append(f"jsearch auto-paced: {exc}")
+                yield {
+                    "type": "step_done",
+                    "stage": "fetch_queries",
+                    "index": idx,
+                    "total": planned_total,
+                    "label": "jsearch · Auto-paced rotated queries",
+                    "status": "error",
+                    "fetched": 0,
+                    "added": 0,
+                    "merged": 0,
+                    "filtered_out": 0,
+                    "expired": 0,
+                    "duration_ms": 0,
+                    "error": str(exc),
+                }
+
+        elif kind == "gmail":
+            if payload.get("status") == "cancelled":
+                continue
+            idx += 1
+            try:
+                if payload.get("collector") is None:
+                    from .ingestion import RejectionCollector as _RC
+                    payload["collector"] = _RC("gmail_alert", f"label:{payload.get('label') or pcfg.gmail_alert_label}")
+                gr = apply_gmail_alerts_batch(session, payload, profile=profile)
+                if gr.get("error"):
+                    errors.append(f"Gmail Alerts: {gr['error']}")
+                query_results.append({
+                    "provider": "gmail_alert",
+                    "fetched": gr.get("fetched", 0),
+                    "added": gr.get("added", 0),
+                    "merged": gr.get("merged", 0),
+                    "filtered_out": gr.get("filtered_out", 0),
+                    "error": gr.get("error"),
+                })
+                yield {
+                    "type": "step_done",
+                    "stage": "fetch_gmail",
+                    "index": idx,
+                    "total": planned_total,
+                    "label": f"Gmail OAuth · label:{gr['label']}",
+                    "status": "error" if gr.get("error") else "ok",
+                    "fetched": gr.get("fetched", 0),
+                    "added": gr.get("added", 0),
+                    "merged": gr.get("merged", 0),
+                    "filtered_out": gr.get("filtered_out", 0),
+                    "expired": 0,
+                    "duration_ms": int(gr.get("duration_ms") or 0),
+                    "error": gr.get("error"),
+                    "note": None if gr.get("error") else f"checked {gr['emails_checked']} email(s), +{gr['added']} new, {gr['merged']} merged",
+                }
+            except Exception as exc:
+                session.rollback()
+                errors.append(f"Gmail Alerts: {exc}")
+                yield {
+                    "type": "step_done",
+                    "stage": "fetch_gmail",
+                    "index": idx,
+                    "total": planned_total,
+                    "label": "Gmail OAuth · JobAlerts label",
+                    "status": "error",
+                    "fetched": 0,
+                    "added": 0,
+                    "merged": 0,
+                    "filtered_out": 0,
+                    "expired": 0,
+                    "duration_ms": 0,
+                    "error": str(exc),
+                }
+
+    if ent_pool is not None:
+        ent_pool.shutdown(wait=True)
+    if qry_pool is not None:
+        qry_pool.shutdown(wait=True)
+    for t in bg_threads:
+        t.join(timeout=5.0)
 
     # --- Stage 1F: Resolve Gmail Alert Stubs -> Official ATS Boards & Full JDs ---
     if resolve_alerts_enabled:

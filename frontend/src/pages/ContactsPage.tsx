@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Check, ExternalLink, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { Contact } from '../types';
+import { InlineConfirm } from '../components/InlineConfirm';
+import { safeHttpUrl, safeMailtoHref } from '../utils/urls';
 
 interface Props {
   contacts: Contact[];
@@ -11,6 +13,7 @@ interface Props {
 }
 
 export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: Props) {
+  const idPrefix = useId();
   const [name, setName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [role, setRole] = useState('');
@@ -84,31 +87,82 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
     }
   };
 
+  const handleDelete = async (c: Contact) => {
+    try {
+      await api.deleteContact(c.id);
+      notify('Contact deleted.');
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete contact', true);
+    }
+  };
+
   return (
     <div
       className={embedded ? 'rd-embedded' : undefined}
       style={{ display: 'flex', flexDirection: 'column', gap: embedded ? 14 : 18 }}
     >
+      <style>{`
+        .rd-contact-row-1 {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 12px;
+        }
+        .rd-contact-row-2 {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto;
+          gap: 12px;
+          align-items: end;
+          margin-top: 12px;
+        }
+        @media (max-width: 960px) {
+          .rd-contact-row-1,
+          .rd-contact-row-2 {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+        }
+        @media (max-width: 560px) {
+          .rd-contact-row-1,
+          .rd-contact-row-2 {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+      `}</style>
       <form onSubmit={handleAdd} className="card" style={embedded ? { padding: '14px 16px' } : undefined}>
         <h3 className="card-title" style={embedded ? { fontSize: 14, marginBottom: 10 } : undefined}>
           {embedded ? 'Add Contact' : 'Add Recruiter, Hiring Manager, or Referral'}
         </h3>
-        <div className="field-grid">
+        <div className="rd-contact-row-1">
           <div className="field">
-            <label>Name *</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} required />
+            <label htmlFor={`${idPrefix}-name`}>Name *</label>
+            <input
+              id={`${idPrefix}-name`}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              autoComplete="off"
+            />
           </div>
           <div className="field">
-            <label>Company</label>
-            <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} />
+            <label htmlFor={`${idPrefix}-company`}>Company</label>
+            <input
+              id={`${idPrefix}-company`}
+              value={companyName}
+              onChange={(e) => setCompanyName(e.target.value)}
+            />
           </div>
           <div className="field">
-            <label>Role</label>
-            <input value={role} onChange={(e) => setRole(e.target.value)} placeholder="Technical Recruiter" />
+            <label htmlFor={`${idPrefix}-role`}>Role</label>
+            <input
+              id={`${idPrefix}-role`}
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              placeholder="Technical Recruiter"
+            />
           </div>
           <div className="field">
-            <label>Type</label>
-            <select value={relType} onChange={(e) => setRelType(e.target.value)}>
+            <label htmlFor={`${idPrefix}-type`}>Type</label>
+            <select id={`${idPrefix}-type`} value={relType} onChange={(e) => setRelType(e.target.value)}>
               <option value="recruiter">Recruiter</option>
               <option value="hiring_manager">Hiring Manager</option>
               <option value="referral">Referral</option>
@@ -116,21 +170,41 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
               <option value="other">Other</option>
             </select>
           </div>
-          <div className="field">
-            <label>Email</label>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>LinkedIn URL</label>
-            <input value={linkedinUrl} onChange={(e) => setLinkedinUrl(e.target.value)} />
-          </div>
         </div>
-        <div style={{ display: 'flex', gap: 12, marginTop: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <div className="field" style={{ flex: '1 1 240px' }}>
-            <label>Notes</label>
-            <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Outreach status, date, message context..." />
+        <div className="rd-contact-row-2">
+          <div className="field">
+            <label htmlFor={`${idPrefix}-email`}>Email</label>
+            <input
+              id={`${idPrefix}-email`}
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="off"
+            />
           </div>
-          <button type="submit" className="btn btn-primary">
+          <div className="field">
+            <label htmlFor={`${idPrefix}-linkedin`}>LinkedIn URL</label>
+            <input
+              id={`${idPrefix}-linkedin`}
+              value={linkedinUrl}
+              onChange={(e) => setLinkedinUrl(e.target.value)}
+              placeholder="https://linkedin.com/in/..."
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={`${idPrefix}-notes`}>Notes</label>
+            <input
+              id={`${idPrefix}-notes`}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Outreach status, date, message context..."
+            />
+          </div>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ height: 'var(--control-h)', whiteSpace: 'nowrap' }}
+          >
             <Plus size={15} /> Add Contact
           </button>
         </div>
@@ -145,7 +219,7 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
               <th>Type</th>
               <th>Email</th>
               <th>Notes</th>
-              <th style={{ width: 120 }}>Actions</th>
+              <th style={{ width: 136 }}>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -156,13 +230,15 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
             ) : (
               contacts.map((c) => {
                 const isEditing = editingId === c.id;
+                const linkedinHref = safeHttpUrl(c.linkedin_url);
+                const emailHref = safeMailtoHref(c.email);
                 return isEditing ? (
                   <tr key={c.id}>
                     <td>
                       <input
                         value={editDraft.name || ''}
                         onChange={(e) => setEditDraft((d) => ({ ...d, name: e.target.value }))}
-                        aria-label="Edit name"
+                        aria-label={`Edit name for ${c.name}`}
                         style={{ width: '100%' }}
                       />
                     </td>
@@ -172,11 +248,13 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
                           value={editDraft.company_name || ''}
                           onChange={(e) => setEditDraft((d) => ({ ...d, company_name: e.target.value }))}
                           placeholder="Company"
+                          aria-label={`Edit company for ${c.name}`}
                         />
                         <input
                           value={editDraft.role || ''}
                           onChange={(e) => setEditDraft((d) => ({ ...d, role: e.target.value }))}
                           placeholder="Role"
+                          aria-label={`Edit role for ${c.name}`}
                         />
                       </div>
                     </td>
@@ -184,6 +262,7 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
                       <select
                         value={editDraft.relationship_type || 'recruiter'}
                         onChange={(e) => setEditDraft((d) => ({ ...d, relationship_type: e.target.value }))}
+                        aria-label={`Edit relationship type for ${c.name}`}
                       >
                         <option value="recruiter">Recruiter</option>
                         <option value="hiring_manager">Hiring Manager</option>
@@ -194,9 +273,11 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
                     </td>
                     <td>
                       <input
+                        type="email"
                         value={editDraft.email || ''}
                         onChange={(e) => setEditDraft((d) => ({ ...d, email: e.target.value }))}
                         placeholder="Email"
+                        aria-label={`Edit email for ${c.name}`}
                         style={{ width: '100%' }}
                       />
                     </td>
@@ -205,16 +286,30 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
                         value={editDraft.notes || ''}
                         onChange={(e) => setEditDraft((d) => ({ ...d, notes: e.target.value }))}
                         placeholder="Notes"
-                        aria-label="Edit notes"
+                        aria-label={`Edit notes for ${c.name}`}
                         style={{ width: '100%' }}
                       />
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 4 }}>
-                        <button type="button" className="btn btn-primary btn-sm" onClick={() => saveEdit(c.id)} title="Save contact">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => void saveEdit(c.id)}
+                          title="Save contact"
+                          aria-label={`Save edits for ${c.name}`}
+                          style={{ minWidth: 28, minHeight: 28, padding: '0 8px' }}
+                        >
                           <Check size={14} />
                         </button>
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)} title="Cancel edit">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setEditingId(null)}
+                          title="Cancel edit"
+                          aria-label={`Cancel editing ${c.name}`}
+                          style={{ minWidth: 28, minHeight: 28, padding: '0 8px' }}
+                        >
                           <X size={14} />
                         </button>
                       </div>
@@ -228,12 +323,26 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
                       <div className="muted">{c.role}</div>
                     </td>
                     <td style={{ textTransform: 'capitalize' }}>{c.relationship_type.replace('_', ' ')}</td>
-                    <td className="muted">{c.email || '—'}</td>
+                    <td className="muted">
+                      {emailHref ? (
+                        <a href={emailHref}>{c.email}</a>
+                      ) : (
+                        c.email || '—'
+                      )}
+                    </td>
                     <td className="muted">{c.notes || '—'}</td>
                     <td>
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        {c.linkedin_url && (
-                          <a href={c.linkedin_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap' }}>
+                        {linkedinHref && (
+                          <a
+                            href={linkedinHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Open ${c.name} on LinkedIn`}
+                            title={`Open ${c.name} on LinkedIn`}
+                            style={{ minWidth: 28, minHeight: 28, padding: '0 6px' }}
+                          >
                             <ExternalLink size={14} />
                           </a>
                         )}
@@ -243,25 +352,20 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
                           title={`Edit ${c.name}`}
                           aria-label={`Edit ${c.name}`}
                           onClick={() => startEdit(c)}
+                          style={{ minWidth: 28, minHeight: 28, padding: '0 6px' }}
                         >
                           <Pencil size={14} />
                         </button>
-                        <button
-                          className="btn btn-ghost btn-sm"
-                          style={{ color: 'var(--danger)' }}
-                          onClick={async () => {
-                            if (!window.confirm(`Delete ${c.name}?`)) return;
-                            try {
-                              await api.deleteContact(c.id);
-                              notify('Contact deleted.');
-                              onRefresh();
-                            } catch (err) {
-                              notify(err instanceof Error ? err.message : 'Failed to delete contact', true);
-                            }
-                          }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        <InlineConfirm
+                          label={<Trash2 size={14} />}
+                          confirmLabel="Delete"
+                          cancelLabel="Cancel"
+                          variant="ghost"
+                          size="sm"
+                          ariaLabel={`Delete ${c.name}`}
+                          title={`Delete ${c.name}`}
+                          onConfirm={() => handleDelete(c)}
+                        />
                       </div>
                     </td>
                   </tr>

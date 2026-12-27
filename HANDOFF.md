@@ -556,3 +556,18 @@ cd frontend && npm run build
 - **Catalog / DB deltas:** `gcc` `153 → 218`, `established_product` `290 → 420`, `service_hint` `334 → 442`, `healthcare` `55 → 77`, `profile` `205 → 418`, `aliases` `57 → 60`, `profile_blocked` `313 → 421`, watchlisted `Company` `159 (123d/36w) → 183 (145d/38w)`, `enterprise_portals` `34 → 37`, `early_or_unverified` active jobs `119 → 117`, `service` leaks `0`, tier conflicts `0`.
 - **Backend pytest (`backend/`):** **`51 passed, 1 warning in 94.11s`** *(added `test_blr_corridor_csv_importer_idempotency_and_conflicts`, `test_ansys_not_blocked_by_volansys_and_emagine_blocked`, `test_corridor_aliases_resolution`, `test_company_catalog_seed_integrity` in `tests/test_sourcing_v2.py`)*.
 - **Note:** Restart `uvicorn` (PID `9500` on port `8000`) when ready so the running API process picks up the 3 new Eightfold portals, weekly portal cadence check, and expanded `DEFAULT_JSEARCH_TARGET_COMPANY_QUERIES`.
+
+---
+
+## 17. `2026-12-27` — Chrome Extension Removed (`extension/`)
+
+> **Preservation note:** Sections 1–16 above are preserved **verbatim** (zero lines deleted).
+
+- **Deleted `extension/` (`6` files):** `manifest.json`, `content.js`, `popup.html`, `popup.css`, `popup.js`, `README.md`.
+- **Rationale:** Read-only DB check showed `0` `clipper` jobs, `0` `clipper` `jobsource` rows, and `0` `clipper` timeline events. Application autofill is delegated to Simplify instead of maintaining brittle per-ATS DOM selectors locally.
+- **Docs & copy updated:**
+  - `README.md`: removed Chrome Extension mention.
+  - `frontend/src/pages/VaultPage.tsx`: removed `"used by Extension Autofill"` / `"for extension autofill"` copy from `Identity & Links` and `Match Keywords`.
+  - `backend/app/main.py`: removed `Extension Autofill` from FastAPI app description.
+  - `backend/app/services/ats_sync.py`: removed `Chrome Extension clipper` from the non-public ATS guidance string.
+- **Intentionally kept for compatibility / tests (optional future cleanup):** `CHROME_EXTENSION_ORIGIN_REGEX` in `backend/app/config.py` (tested by `test_sprint_a_safety_and_data_integrity`), `GET /api/autofill-payload` (tested by `test_api.py`), `POST /api/jobs/enrich-by-url` (tested by `test_sourcing_v2.py`), and the `"clipper"` source label in `models.py` / `ingestion.py` / `routers/jobs.py`.

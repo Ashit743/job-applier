@@ -29,6 +29,7 @@ from ..services.classifier import (
     get_service_company_hints,
 )
 from ..services.company_catalog import get_company_catalog_summary
+from ..services.company_intel import normalize_comp_tier
 from ..services.gemini_sourcing import gemini_status
 from ..services.gmail_sync import (
     disconnect_gmail,
@@ -84,6 +85,7 @@ class GmailSettingsRequest(BaseModel):
 def _reclassify_and_rescore(session: Session) -> dict[str, int]:
     """Re-classify & re-score all existing jobs after blocklist or YOE-ceiling changes."""
     profile = session.get(Profile, 1)
+    pcfg = get_personal_config(session, use_cache=False)
     companies_by_id = {c.id: c for c in session.exec(select(Company)).all() if c.id is not None}
     jobs = session.exec(select(Job)).all()
     blocked_now = 0
@@ -95,9 +97,32 @@ def _reclassify_and_rescore(session: Session) -> dict[str, int]:
         if ctype == "service":
             blocked_now += 1
         try:
-            prev_verdict = json.loads(j.match_details_json or "{}").get("ai_verdict")
-        except json.JSONDecodeError:
-            prev_verdict = None
+            prev_meta = json.loads(j.match_details_json or "{}")
+            if not isinstance(prev_meta, dict):
+                prev_meta = {}
+        except (json.JSONDecodeError, TypeError):
+            prev_meta = {}
+        prev_verdict = prev_meta.get("ai_verdict")
+        raw_sim = prev_meta.get("embedding_sim")
+        prev_sim = float(raw_sim) if isinstance(raw_sim, (int, float)) and not isinstance(raw_sim, bool) else None
+
+        try:
+            existing_enr = json.loads(j.enrichment_json or "{}")
+            if not isinstance(existing_enr, dict):
+                existing_enr = {}
+        except (json.JSONDecodeError, TypeError):
+            existing_enr = {}
+        raw_tier = str(existing_enr.get("comp_tier") or "")
+        norm_tier, _norm_band, norm_est_25 = normalize_comp_tier(
+            raw_tier, str(existing_enr.get("comp_band_lpa") or "")
+        )
+        comp_tier = norm_tier if raw_tier else ""
+        est_25l_plus = (
+            bool(existing_enr.get("est_25l_plus"))
+            if "est_25l_plus" in existing_enr
+            else norm_est_25
+        )
+
         score, details = score_job(
             profile,
             company_name=j.company_name,
@@ -109,7 +134,11 @@ def _reclassify_and_rescore(session: Session) -> dict[str, int]:
             date_posted=j.date_posted,
             primary_apply_kind=j.primary_apply_kind,
             company_type=ctype,
-            existing_ai_verdict=prev_verdict,
+            existing_ai_verdict=prev_verdict if isinstance(prev_verdict, dict) else None,
+            comp_tier=comp_tier,
+            est_25l_plus=est_25l_plus,
+            embedding_sim=prev_sim,
+            cfg=pcfg,
         )
         j.match_score = score
         j.match_details_json = json.dumps(details)

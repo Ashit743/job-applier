@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -25,7 +25,36 @@ import {
   type SyncResult,
   type SyncRunItem,
 } from '../types';
-import { AtsBadge, formatShortDate } from '../components/StatusBadge';
+import { AtsBadge } from '../components/StatusBadge';
+import { InlineConfirm } from '../components/InlineConfirm';
+import { formatShortDate } from '../utils/dates';
+import { safeHttpUrl } from '../utils/urls';
+
+function readHashSearchQuery(): string {
+  if (typeof window === 'undefined') return '';
+  const hash = window.location.hash || '';
+  const qIdx = hash.indexOf('?');
+  if (qIdx === -1) return '';
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  return (params.get('q') || '').trim();
+}
+
+function splitInternalNoteTags(raw: string): { display: string; tags: string[] } {
+  if (!raw) return { display: '', tags: [] };
+  const tags: string[] = [];
+  const cleaned = raw
+    .replace(/\[([a-z0-9_.:-]{4,})\]/gi, (match, inner: string) => {
+      if (/[_\d]/.test(inner)) {
+        tags.push(match);
+        return '';
+      }
+      return match;
+    })
+    .replace(/^[\s·\-;,]+|[\s·\-;,]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return { display: cleaned, tags };
+}
 
 interface Props {
   companies: Company[];
@@ -44,6 +73,7 @@ export function CompaniesPage({
   onRefresh,
   notify,
 }: Props) {
+  const idPrefix = useId();
   const setSubTab = onSubTabChange;
 
   // Companies form
@@ -135,10 +165,10 @@ export function CompaniesPage({
   const enrichBusy = sync.runningKind === 'enrich_thin';
   const pruneBusy = sync.runningKind === 'prune';
 
-  // Bulk import / add form toggles (keeps Companies & ATS uncluttered!)
+  // Bulk import / add form toggles (keeps Watchlist & ATS uncluttered)
   const [showAddForm, setShowAddForm] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
-  const [companySearch, setCompanySearch] = useState('');
+  const [companySearch, setCompanySearch] = useState<string>(() => readHashSearchQuery());
   const [companyAtsFilter, setCompanyAtsFilter] = useState('');
   const [companyCadenceFilter, setCompanyCadenceFilter] = useState<'' | 'daily' | 'weekly'>('');
   const [companyPage, setCompanyPage] = useState(1);
@@ -147,6 +177,18 @@ export function CompaniesPage({
   const [syncRunsLoadingMore, setSyncRunsLoadingMore] = useState(false);
   const [csvText, setCsvText] = useState('name,careers_url,ats_type,board_slug,notes\n');
   const [autoDetectBulk, setAutoDetectBulk] = useState(true);
+
+  useEffect(() => {
+    const onHash = () => {
+      const nextQ = readHashSearchQuery();
+      if (nextQ) {
+        setCompanySearch(nextQ);
+        setCompanyPage(1);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   // Sourcing v2 state
   const [sourcing, setSourcing] = useState<SourcingStatus | null>(null);
@@ -340,7 +382,6 @@ export function CompaniesPage({
   };
 
   const handleDelete = async (c: Company) => {
-    if (!window.confirm(`Remove ${c.name} from companies?`)) return;
     try {
       await api.deleteCompany(c.id);
       notify('Company removed.');
@@ -376,6 +417,7 @@ export function CompaniesPage({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {subTab === 'search' && (
       <div className="card" style={{ padding: '14px 18px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
           <div>
@@ -723,6 +765,7 @@ export function CompaniesPage({
           );
         })()}
       </div>
+      )}
 
       {!hideHeaderTabs && (
         <div className="tabs">
@@ -760,11 +803,12 @@ export function CompaniesPage({
         const weeklyCount = companies.filter((c) => (c.sync_cadence || 'daily') === 'weekly').length;
         return (
         <>
-          <div className="toolbar" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 4 }}>
+          <div className="toolbar" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
             <input
               type="search"
-              style={{ flex: 1, minWidth: 210 }}
-              placeholder="Search companies, slug..."
+              aria-label="Search target companies"
+              style={{ flex: '1 1 130px', minWidth: 130, maxWidth: 240 }}
+              placeholder="Search companies…"
               value={companySearch}
               onChange={(e) => { setCompanySearch(e.target.value); setCompanyPage(1); }}
             />
@@ -772,8 +816,9 @@ export function CompaniesPage({
               value={companyAtsFilter}
               onChange={(e) => { setCompanyAtsFilter(e.target.value); setCompanyPage(1); }}
               aria-label="Filter by ATS platform"
+              style={{ width: 'auto', minWidth: 118, padding: '0 24px 0 10px', fontSize: 12 }}
             >
-              <option value="">All Platforms ({companies.length})</option>
+              <option value="">Platforms ({companies.length})</option>
               {ATS_TYPES.filter((a) => companies.some((c) => c.ats_type === a)).map((a) => (
                 <option key={a} value={a}>{a} ({companies.filter((c) => c.ats_type === a).length})</option>
               ))}
@@ -782,18 +827,19 @@ export function CompaniesPage({
               value={companyCadenceFilter}
               onChange={(e) => { setCompanyCadenceFilter(e.target.value as '' | 'daily' | 'weekly'); setCompanyPage(1); }}
               aria-label="Filter by sync cadence"
+              style={{ width: 'auto', minWidth: 102, padding: '0 24px 0 10px', fontSize: 12 }}
             >
-              <option value="">All Cadences</option>
+              <option value="">Cadence</option>
               <option value="daily">Daily ({dailyCount})</option>
               <option value="weekly">Weekly ({weeklyCount})</option>
             </select>
-            <button type="button" className="btn btn-sm" onClick={handleSyncAll} disabled={odRunning || syncingId !== null}>
-              <RefreshCw size={13} className={sync.runningKind === 'sync_all' ? 'spin' : ''} /> {sync.runningKind === 'sync_all' ? 'Syncing...' : 'Sync All ATS'}
+            <button type="button" className="btn btn-sm" style={{ padding: '0 10px', fontSize: 12 }} onClick={handleSyncAll} disabled={odRunning || syncingId !== null}>
+              <RefreshCw size={13} className={sync.runningKind === 'sync_all' ? 'spin' : ''} /> {sync.runningKind === 'sync_all' ? 'Syncing...' : 'Sync All'}
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setShowBulk((v) => !v)}>
+            <button type="button" className="btn btn-sm" style={{ padding: '0 10px', fontSize: 12 }} onClick={() => setShowBulk((v) => !v)}>
               <Upload size={13} /> CSV
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowAddForm((v) => !v)}>
+            <button type="button" className="btn btn-primary btn-sm" style={{ padding: '0 12px', fontSize: 12, whiteSpace: 'nowrap' }} onClick={() => setShowAddForm((v) => !v)}>
               <Plus size={14} /> {showAddForm ? 'Hide Form' : 'Add Company'}
             </button>
           </div>
@@ -805,34 +851,35 @@ export function CompaniesPage({
             </h3>
             <div className="field-grid">
               <div className="field">
-                <label>Company Name *</label>
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Atlassian" required />
+                <label htmlFor={`${idPrefix}-co-name`}>Company Name *</label>
+                <input id={`${idPrefix}-co-name`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Atlassian" required />
               </div>
               <div className="field">
-                <label>ATS / Platform</label>
-                <select value={atsType} onChange={(e) => setAtsType(e.target.value as AtsType)}>
+                <label htmlFor={`${idPrefix}-co-ats`}>ATS / Platform</label>
+                <select id={`${idPrefix}-co-ats`} value={atsType} onChange={(e) => setAtsType(e.target.value as AtsType)}>
                   {ATS_TYPES.map((a) => (
                     <option key={a} value={a}>{a}</option>
                   ))}
                 </select>
               </div>
               <div className="field">
-                <label>{needsSlug ? 'Board Slug (for API sync)' : 'Board Slug (optional)'}</label>
+                <label htmlFor={`${idPrefix}-co-slug`}>{needsSlug ? 'Board Slug (for API sync)' : 'Board Slug (optional)'}</label>
                 <input
+                  id={`${idPrefix}-co-slug`}
                   value={boardSlug}
                   onChange={(e) => setBoardSlug(e.target.value)}
                   placeholder={needsSlug ? 'e.g. stripe, Swiggy, poppulo' : 'Leave blank to auto-detect from URL'}
                 />
               </div>
               <div className="field">
-                <label>Careers URL</label>
-                <input value={careersUrl} onChange={(e) => setCareersUrl(e.target.value)} placeholder="https://company.com/careers" />
+                <label htmlFor={`${idPrefix}-co-url`}>Careers URL</label>
+                <input id={`${idPrefix}-co-url`} value={careersUrl} onChange={(e) => setCareersUrl(e.target.value)} placeholder="https://company.com/careers" />
               </div>
             </div>
             <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', marginTop: 12, flexWrap: 'wrap' }}>
               <div className="field" style={{ flex: 1, minWidth: 200 }}>
-                <label>Notes</label>
-                <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Referral contact, teams of interest..." />
+                <label htmlFor={`${idPrefix}-co-notes`}>Notes</label>
+                <input id={`${idPrefix}-co-notes`} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Referral contact, teams of interest..." />
               </div>
               <button type="submit" className="btn btn-primary">
                 <Plus size={15} /> Add Company
@@ -853,8 +900,8 @@ export function CompaniesPage({
             <form onSubmit={handleBulkImport} className="card">
               <h3 className="card-title">Bulk Import Companies (CSV)</h3>
               <div className="field">
-                <label>Columns: name, careers_url, ats_type, board_slug, notes</label>
-                <textarea rows={5} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
+                <label htmlFor={`${idPrefix}-csv`}>Columns: name, careers_url, ats_type, board_slug, notes</label>
+                <textarea id={`${idPrefix}-csv`} rows={5} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
               </div>
               <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 10 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
@@ -887,12 +934,12 @@ export function CompaniesPage({
               <thead>
                 <tr>
                   <th>Company</th>
-                  <th>Platform</th>
-                  <th>Board Slug</th>
-                  <th>Jobs</th>
-                  <th>Watchlist</th>
-                  <th>Last Synced</th>
-                  <th style={{ width: 260 }}>Actions</th>
+                  <th>ATS</th>
+                  <th>Slug</th>
+                  <th style={{ width: 48 }}>Jobs</th>
+                  <th style={{ width: 48 }} title="Watchlisted">On</th>
+                  <th style={{ width: 82 }}>Synced</th>
+                  <th style={{ width: 224, whiteSpace: 'nowrap' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -923,6 +970,7 @@ export function CompaniesPage({
                         </td>
                         <td>
                           <select
+                            aria-label={`Edit ATS platform for ${c.name}`}
                             value={editCoDraft.ats_type || 'custom'}
                             onChange={(e) => setEditCoDraft((d) => ({ ...d, ats_type: e.target.value as AtsType }))}
                           >
@@ -958,11 +1006,11 @@ export function CompaniesPage({
                         </td>
                         <td className="muted">{formatShortDate(c.last_synced_at)}</td>
                         <td>
-                          <div style={{ display: 'flex', gap: 5 }}>
-                            <button type="button" className="btn btn-primary btn-sm" onClick={() => saveEditCompany(c.id)} title="Save company">
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'nowrap' }}>
+                            <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveEditCompany(c.id)} title="Save company" aria-label={`Save ${c.name}`} style={{ minHeight: 28, padding: '0 9px' }}>
                               <Check size={13} /> Save
                             </button>
-                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingCoId(null)} title="Cancel edit">
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingCoId(null)} title="Cancel edit" aria-label={`Cancel editing ${c.name}`} style={{ minWidth: 28, minHeight: 28, padding: '0 6px' }}>
                               <X size={13} />
                             </button>
                           </div>
@@ -1021,11 +1069,50 @@ export function CompaniesPage({
                             </button>
                           )}
                           {(c.roles_matched_ever ?? 0) > 0 && <span>Matched: <strong>{c.roles_matched_ever}</strong></span>}
-                          {c.notes && <span>{c.notes}</span>}
+                          {c.notes && (() => {
+                            const { display, tags } = splitInternalNoteTags(c.notes);
+                            if (!display && tags.length === 0) return null;
+                            return (
+                              <>
+                                {display && (
+                                  <span
+                                    title={tags.length > 0 ? `${display} (${tags.join(' ')})` : display}
+                                    style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' }}
+                                  >
+                                    {display}
+                                  </span>
+                                )}
+                                {tags.length > 0 && (
+                                  <span
+                                    className="badge"
+                                    title={`Internal tag: ${tags.join(' ')}`}
+                                    aria-label={`Internal tag ${tags.join(' ')}`}
+                                    style={{
+                                      fontSize: 10,
+                                      padding: '1px 6px',
+                                      background: 'var(--surface-alt)',
+                                      color: 'var(--text-subtle)',
+                                      border: '1px solid var(--border)',
+                                      cursor: 'help',
+                                    }}
+                                  >
+                                    note
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </td>
                       <td><AtsBadge ats={c.ats_type} /></td>
-                      <td><code>{c.board_slug || '—'}</code></td>
+                      <td>
+                        <code
+                          title={c.board_slug || ''}
+                          style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block', verticalAlign: 'middle' }}
+                        >
+                          {c.board_slug || '—'}
+                        </code>
+                      </td>
                       <td>{c.job_count}</td>
                       <td>
                         <input
@@ -1037,21 +1124,30 @@ export function CompaniesPage({
                       </td>
                       <td className="muted">{formatShortDate(c.last_synced_at)}</td>
                       <td>
-                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap', whiteSpace: 'nowrap' }}>
                           {c.supports_public_sync && c.board_slug ? (
                             <>
-                              <button className="btn btn-sm" onClick={() => handleSyncOne(c)} disabled={odRunning || syncingId !== null}>
-                                <RefreshCw size={13} /> {syncingId === c.id ? '...' : 'Sync'}
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleSyncOne(c)}
+                                disabled={odRunning || syncingId !== null}
+                                aria-label={`Sync ${c.name}`}
+                                style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
+                              >
+                                <RefreshCw size={12} /> {syncingId === c.id ? '...' : 'Sync'}
                               </button>
                               {c.board_health === 'slug_404' && (c.careers_url || c.website) && (
                                 <button
+                                  type="button"
                                   className="btn btn-sm"
-                                  style={{ color: 'var(--warning)' }}
-                                  onClick={() => handleDiscoverAts(c)}
+                                  style={{ color: 'var(--warning)', height: 28, padding: '0 7px', fontSize: 11.5 }}
+                                  onClick={() => void handleDiscoverAts(c)}
                                   disabled={odRunning || syncingId !== null}
                                   title="Board returned 404/410 — re-discover migrated ATS slug"
+                                  aria-label={`Re-discover ATS slug for ${c.name}`}
                                 >
-                                  <Sparkles size={13} /> Re-discover
+                                  <Sparkles size={12} /> Rediscover
                                 </button>
                               )}
                             </>
@@ -1059,33 +1155,68 @@ export function CompaniesPage({
                             <>
                               {(c.careers_url || c.website) && (
                                 <>
-                                  <button className="btn btn-sm" onClick={() => handleDiscoverAts(c)} disabled={odRunning || syncingId !== null} title="Auto-detect ATS from careers page">
-                                    <Sparkles size={13} /> Detect
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => void handleDiscoverAts(c)}
+                                    disabled={odRunning || syncingId !== null}
+                                    title="Auto-detect ATS from careers page"
+                                    aria-label={`Detect ATS for ${c.name}`}
+                                    style={{ height: 28, padding: '0 7px', fontSize: 11.5 }}
+                                  >
+                                    <Sparkles size={12} /> Detect
                                   </button>
-                                  <button className="btn btn-sm" onClick={() => handleCrawlJsonld(c)} disabled={odRunning || syncingId !== null} title="Polite sitemap + JobPosting JSON-LD crawl">
-                                    <Globe size={13} /> JSON-LD
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => void handleCrawlJsonld(c)}
+                                    disabled={odRunning || syncingId !== null}
+                                    title="Polite sitemap + JobPosting JSON-LD crawl"
+                                    aria-label={`Crawl JSON-LD for ${c.name}`}
+                                    style={{ height: 28, padding: '0 7px', fontSize: 11.5 }}
+                                  >
+                                    <Globe size={12} /> JSON-LD
                                   </button>
                                 </>
                               )}
                             </>
                           )}
-                          {c.careers_url && (
-                            <a href={c.careers_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
-                              <ExternalLink size={14} />
-                            </a>
-                          )}
+                          {(() => {
+                            const careersHref = safeHttpUrl(c.careers_url);
+                            return careersHref ? (
+                              <a
+                                href={careersHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn-ghost btn-sm"
+                                title={`Open ${c.name} careers page`}
+                                aria-label={`Open ${c.name} careers page`}
+                                style={{ width: 28, height: 28, padding: 0 }}
+                              >
+                                <ExternalLink size={13} />
+                              </a>
+                            ) : null;
+                          })()}
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
                             title={`Edit ${c.name}`}
                             aria-label={`Edit ${c.name}`}
                             onClick={() => startEditCompany(c)}
+                            style={{ width: 28, height: 28, padding: 0 }}
                           >
-                            <Pencil size={14} />
+                            <Pencil size={13} />
                           </button>
-                          <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={() => handleDelete(c)}>
-                            <Trash2 size={14} />
-                          </button>
+                          <InlineConfirm
+                            label={<Trash2 size={13} />}
+                            confirmLabel="Remove"
+                            cancelLabel="Cancel"
+                            variant="ghost"
+                            size="sm"
+                            ariaLabel={`Remove ${c.name}`}
+                            title={`Remove ${c.name}`}
+                            onConfirm={() => handleDelete(c)}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1122,7 +1253,7 @@ export function CompaniesPage({
       {subTab === 'search' && (
         <>
           <div className="alert alert-info">
-            <strong>Wide-Net Aggregators (Catches Workday, Indeed, LinkedIn, Amazon, Microsoft, Uber, startups):</strong> Add any free API key below to <code>backend/.env</code> and restart the backend — keys never leave your machine and are never echoed to the UI.
+            <strong>Wide-Net Aggregators (Catches Workday, Indeed, LinkedIn, Amazon, Microsoft, Uber, startups):</strong> Configure free API keys in your local <code>backend/.env</code> (status shown in <strong>Settings &rarr; Quotas &amp; Gmail</strong>) and restart the backend — keys never leave your machine and are never echoed to the UI.
           </div>
 
           <div className="alert alert-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -1145,7 +1276,7 @@ export function CompaniesPage({
           <div className="alert alert-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <div>
               <strong>Gemini JD Verification ({geminiInfo?.configured ? `Active · ${geminiInfo.model}` : 'GEMINI_API_KEY missing'}):</strong>{' '}
-              JD verification lives in <strong>Job Pipeline</strong> (<code>Verify All Unverified</code> · paced ≤{geminiInfo?.rpm_cap ?? 11} RPM with Stop/Continue). Stage 3 inside <strong>On-Demand Sync</strong> above still auto-verifies new arrivals.
+              JD verification lives in <strong>Pipeline</strong> (<code>Verify All</code> · paced ≤{geminiInfo?.rpm_cap ?? 11} RPM with Stop/Continue). Stage 3 inside <strong>On-Demand Sync</strong> above still auto-verifies new arrivals.
             </div>
             <span className="badge" style={{ background: 'var(--surface-alt)', color: 'var(--text-muted)' }}>
               {geminiInfo?.unverified_eligible_count ?? 0} unverified
@@ -1176,7 +1307,7 @@ export function CompaniesPage({
                 </span>
               ))}
             <span className="muted" style={{ fontSize: 12, marginLeft: 'auto' }}>
-              Manage keys &amp; quota refresh in <strong>Configuration → Quotas &amp; Gmail</strong>.
+              Manage keys &amp; quota refresh in <strong>Settings → Quotas &amp; Gmail</strong>.
             </span>
           </div>
 
@@ -1207,24 +1338,24 @@ export function CompaniesPage({
             </h3>
             <div className="field-grid">
               <div className="field">
-                <label>Provider</label>
-                <select value={qProvider} onChange={(e) => setQProvider(e.target.value as 'serpapi_gjobs' | 'serpapi_workday' | 'jsearch')}>
+                <label htmlFor={`${idPrefix}-q-provider`}>Provider</label>
+                <select id={`${idPrefix}-q-provider`} value={qProvider} onChange={(e) => setQProvider(e.target.value as 'serpapi_gjobs' | 'serpapi_workday' | 'jsearch')}>
                   <option value="serpapi_gjobs">SerpApi Google Jobs</option>
                   <option value="serpapi_workday">SerpApi Workday &amp; GCC X-Ray</option>
                   <option value="jsearch">JSearch (RapidAPI /search-v2)</option>
                 </select>
               </div>
               <div className="field">
-                <label>Search Query *</label>
-                <input value={qText} onChange={(e) => setQText(e.target.value)} placeholder="Node.js Fastify Backend" required />
+                <label htmlFor={`${idPrefix}-q-text`}>Search Query *</label>
+                <input id={`${idPrefix}-q-text`} value={qText} onChange={(e) => setQText(e.target.value)} placeholder="Node.js Fastify Backend" required />
               </div>
               <div className="field">
-                <label>Location</label>
-                <input value={qLocation} onChange={(e) => setQLocation(e.target.value)} />
+                <label htmlFor={`${idPrefix}-q-loc`}>Location</label>
+                <input id={`${idPrefix}-q-loc`} value={qLocation} onChange={(e) => setQLocation(e.target.value)} />
               </div>
               <div className="field">
-                <label>Max Age (days)</label>
-                <input type="number" min={1} max={90} value={qAge} onChange={(e) => setQAge(Number(e.target.value))} />
+                <label htmlFor={`${idPrefix}-q-age`}>Max Age (days)</label>
+                <input id={`${idPrefix}-q-age`} type="number" min={1} max={90} value={qAge} onChange={(e) => setQAge(Number(e.target.value))} />
               </div>
             </div>
             <button type="submit" className="btn btn-sm" style={{ marginTop: 10 }}>
@@ -1257,11 +1388,15 @@ export function CompaniesPage({
                         <button className="btn btn-sm" onClick={() => handleRunQueries(q.id)} disabled={odRunning}>
                           <Play size={12} /> {sync.runningKind === 'run_queries' ? '...' : 'Run'}
                         </button>
-                        <button
-                          className="btn btn-ghost btn-sm"
-                          style={{ color: 'var(--danger)' }}
-                          onClick={async () => {
-                            if (!window.confirm(`Delete saved query "${q.query}"?`)) return;
+                        <InlineConfirm
+                          label={<Trash2 size={14} />}
+                          confirmLabel="Delete"
+                          cancelLabel="Cancel"
+                          variant="ghost"
+                          size="sm"
+                          ariaLabel={`Delete saved query ${q.query}`}
+                          title={`Delete saved query "${q.query}"`}
+                          onConfirm={async () => {
                             try {
                               await api.deleteSavedQuery(q.id);
                               notify('Saved query deleted.');
@@ -1270,9 +1405,7 @@ export function CompaniesPage({
                               notify(err instanceof Error ? err.message : 'Failed to delete saved query', true);
                             }
                           }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        />
                       </div>
                     </td>
                   </tr>
@@ -1287,7 +1420,7 @@ export function CompaniesPage({
         <>
           <div className="grid-2">
             <div className="card">
-              <h3 className="card-title">
+              <h3 className="card-title" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <span>Product vs Service Breakdown</span>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button
@@ -1310,16 +1443,17 @@ export function CompaniesPage({
                   >
                     Export Backup JSON
                   </button>
-                  <button
-                    className="btn btn-sm"
+                  <InlineConfirm
+                    label={sync.runningKind === 'purge_mismatches' ? 'Purging...' : 'Purge AI Mismatches'}
+                    confirmLabel="Purge"
+                    cancelLabel="Cancel"
+                    variant="warning"
+                    size="sm"
                     disabled={odRunning}
-                    onClick={() => {
-                      if (!window.confirm('Delete untouched discovered jobs explicitly flagged as AI Mismatch? (Go/Golang Future Track roles are ALWAYS kept.)')) return;
-                      sync.startPurgeMismatches();
-                    }}
-                  >
-                    {sync.runningKind === 'purge_mismatches' ? 'Purging...' : 'Purge AI Mismatches'}
-                  </button>
+                    ariaLabel="Purge untouched AI mismatch jobs"
+                    title="Delete untouched discovered jobs flagged as AI Mismatch (Go/Golang track roles are kept)"
+                    onConfirm={() => { sync.startPurgeMismatches(); }}
+                  />
                   <button
                     className="btn btn-sm"
                     disabled={odRunning}
@@ -1470,7 +1604,7 @@ export function CompaniesPage({
           {syncRunsHasMore && (
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>
               <button type="button" className="btn btn-sm" onClick={handleLoadMoreSyncRuns} disabled={syncRunsLoadingMore}>
-                {syncRunsLoadingMore ? 'Loading...' : `Load 40 more (showing ${syncRuns.length})`}
+                {syncRunsLoadingMore ? 'Loading...' : `Load more (showing ${syncRuns.length})`}
               </button>
             </div>
           )}

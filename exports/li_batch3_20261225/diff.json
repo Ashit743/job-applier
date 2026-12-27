@@ -1,0 +1,1545 @@
+{
+  "blocked": [
+    [
+      "Duruper",
+      "duruper",
+      "Matched blocked company 'duruper'."
+    ]
+  ],
+  "live_covered": [
+    [
+      "Cargill",
+      "gcc",
+      "EP:sitemap_jsonld"
+    ],
+    [
+      "Coface",
+      "gcc",
+      "WL:smartrecruiters:coface(weekly)"
+    ],
+    [
+      "GE HealthCare",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "Honeywell Technologies",
+      "gcc",
+      "EP:oracle_cloud"
+    ],
+    [
+      "JPMorganChase",
+      "gcc",
+      "EP:oracle_cloud"
+    ],
+    [
+      "Morgan Stanley",
+      "gcc",
+      "EP:eightfold_pcsx"
+    ],
+    [
+      "Pearson",
+      "gcc",
+      "EP:oracle_cloud"
+    ],
+    [
+      "Point72",
+      "gcc",
+      "WL:greenhouse:point72(daily)"
+    ],
+    [
+      "SIXT Research & Development India",
+      "gcc",
+      "WL:smartrecruiters:SIXT(weekly)"
+    ],
+    [
+      "6sense",
+      "established_product",
+      "WL:greenhouse:6sense(daily)"
+    ],
+    [
+      "Abnormal AI",
+      "established_product",
+      "WL:ashby:abnormal.ai(daily)"
+    ],
+    [
+      "Acceldata",
+      "established_product",
+      "WL:lever:acceldata(daily)"
+    ],
+    [
+      "AiDASH",
+      "established_product",
+      "WL:greenhouse:aidashinc(weekly)"
+    ],
+    [
+      "Altimate AI",
+      "established_product",
+      "WL:ashby:altimate(daily)"
+    ],
+    [
+      "Amazon",
+      "gcc",
+      "EP:amazon_jobs"
+    ],
+    [
+      "Ambient.ai",
+      "established_product",
+      "WL:ashby:ambient.ai(daily)"
+    ],
+    [
+      "Arista Networks",
+      "gcc",
+      "WL:smartrecruiters:AristaNetworks(daily)"
+    ],
+    [
+      "athenahealth",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "Avoca",
+      "established_product",
+      "WL:ashby:avoca(daily)"
+    ],
+    [
+      "BitGo",
+      "established_product",
+      "WL:greenhouse:bitgo(daily)"
+    ],
+    [
+      "Cardboard",
+      "established_product",
+      "WL:ashby:cardboard(daily)"
+    ],
+    [
+      "CertifyOS",
+      "established_product",
+      "WL:ashby:certifyos(daily)"
+    ],
+    [
+      "Cisco",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "ClickHouse",
+      "established_product",
+      "WL:ashby:clickhouse(weekly)"
+    ],
+    [
+      "CLO Virtual Fashion",
+      "established_product",
+      "WL:lever:clovirtualfashion(daily)"
+    ],
+    [
+      "Cloudflare",
+      "established_product",
+      "WL:greenhouse:cloudflare(weekly)"
+    ],
+    [
+      "CodeRabbit",
+      "established_product",
+      "WL:ashby:coderabbit(daily)"
+    ],
+    [
+      "Cognite",
+      "gcc",
+      "WL:greenhouse:cognite(daily)"
+    ],
+    [
+      "Commvault",
+      "established_product",
+      "WL:greenhouse:commvault(weekly)"
+    ],
+    [
+      "Coram AI",
+      "established_product",
+      "WL:ashby:coram-ai(daily)"
+    ],
+    [
+      "Couchbase",
+      "established_product",
+      "WL:greenhouse:couchbaseinc(weekly)"
+    ],
+    [
+      "Coupang",
+      "established_product",
+      "WL:greenhouse:coupang(weekly)"
+    ],
+    [
+      "Cyberhaven",
+      "established_product",
+      "WL:ashby:cyberhaven(daily)"
+    ],
+    [
+      "Databricks",
+      "established_product",
+      "WL:greenhouse:databricks(weekly)"
+    ],
+    [
+      "Diagrid",
+      "established_product",
+      "WL:ashby:diagrid(daily)"
+    ],
+    [
+      "eBay",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "Eightfold AI",
+      "established_product",
+      "EP:eightfold_pcsx"
+    ],
+    [
+      "Ema",
+      "established_product",
+      "WL:ashby:ema(daily)"
+    ],
+    [
+      "Enterpret",
+      "established_product",
+      "WL:greenhouse:enterpret(daily)"
+    ],
+    [
+      "Everbridge",
+      "established_product",
+      "WL:lever:everbridge(daily)"
+    ],
+    [
+      "Fortanix",
+      "established_product",
+      "WL:workable:fortanix(daily)"
+    ],
+    [
+      "GitLab",
+      "established_product",
+      "WL:greenhouse:gitlab(daily)"
+    ],
+    [
+      "HackerRank",
+      "established_product",
+      "WL:greenhouse:hackerrank(daily)"
+    ],
+    [
+      "Harvey",
+      "established_product",
+      "WL:ashby:harvey(weekly)"
+    ],
+    [
+      "Hewlett Packard Enterprise",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "Hinge Health",
+      "established_product",
+      "WL:ashby:hinge-health(daily)"
+    ],
+    [
+      "IDFC FIRST Bank",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "Kong",
+      "established_product",
+      "WL:ashby:kong(daily)"
+    ],
+    [
+      "Konovo",
+      "established_product",
+      "WL:greenhouse:konovo(daily)"
+    ],
+    [
+      "LogicMonitor",
+      "established_product",
+      "WL:greenhouse:logicmonitor(daily)"
+    ],
+    [
+      "Lyzr AI",
+      "established_product",
+      "WL:ashby:lyzr(daily)"
+    ],
+    [
+      "Menlo Security Inc.",
+      "established_product",
+      "WL:ashby:menlosecurity(daily)"
+    ],
+    [
+      "Meraki Labs",
+      "established_product",
+      "WL:ashby:meraki-labs(daily)"
+    ],
+    [
+      "Mercari",
+      "gcc",
+      "WL:workable:mercari-india(daily)"
+    ],
+    [
+      "Microsoft",
+      "gcc",
+      "EP:eightfold_pcsx"
+    ],
+    [
+      "Motive",
+      "established_product",
+      "WL:greenhouse:gomotive(daily)"
+    ],
+    [
+      "Navan",
+      "established_product",
+      "WL:greenhouse:tripactions(weekly)"
+    ],
+    [
+      "Nexla",
+      "established_product",
+      "WL:greenhouse:nexla(weekly)"
+    ],
+    [
+      "NIELSEN",
+      "early_or_unverified",
+      "WL:smartrecruiters:TheNielsenCompany(daily)"
+    ],
+    [
+      "Nightfall AI",
+      "established_product",
+      "WL:ashby:nightfall-ai(daily)"
+    ],
+    [
+      "NuPlay AI",
+      "established_product",
+      "WL:ashby:meraki-labs(daily)"
+    ],
+    [
+      "NVIDIA",
+      "gcc",
+      "EP:eightfold_pcsx"
+    ],
+    [
+      "Okta",
+      "established_product",
+      "WL:greenhouse:okta(daily)"
+    ],
+    [
+      "Oracle",
+      "gcc",
+      "EP:oracle_cloud"
+    ],
+    [
+      "Palo Alto Networks",
+      "established_product",
+      "EP:sitemap_jsonld"
+    ],
+    [
+      "PayPal",
+      "gcc",
+      "EP:eightfold_pcsx"
+    ],
+    [
+      "PhonePe",
+      "established_product",
+      "WL:smartrecruiters:PhonePeLimited(daily)"
+    ],
+    [
+      "project44",
+      "established_product",
+      "WL:greenhouse:project44(weekly)"
+    ],
+    [
+      "Qualcomm",
+      "gcc",
+      "EP:eightfold_pcsx"
+    ],
+    [
+      "Razorpay",
+      "established_product",
+      "WL:greenhouse:razorpaysoftwareprivatelimited(weekly)"
+    ],
+    [
+      "Rippling",
+      "established_product",
+      "EP:rippling_ats"
+    ],
+    [
+      "Rubrik",
+      "established_product",
+      "WL:greenhouse:rubrik(daily)"
+    ],
+    [
+      "SAIGroup",
+      "early_or_unverified",
+      "WL:greenhouse:saigroup(daily)"
+    ],
+    [
+      "SAP",
+      "gcc",
+      "WL:smartrecruiters:SAPITBusinessSysteme(daily)"
+    ],
+    [
+      "Sarvam",
+      "early_or_unverified",
+      "WL:ashby:sarvam(daily)"
+    ],
+    [
+      "Scopely",
+      "established_product",
+      "WL:greenhouse:scopely(daily)"
+    ],
+    [
+      "smallest.ai",
+      "established_product",
+      "WL:ashby:smallest(daily)"
+    ],
+    [
+      "Smartsheet",
+      "established_product",
+      "WL:greenhouse:smartsheet(daily)"
+    ],
+    [
+      "Snowflake",
+      "established_product",
+      "WL:ashby:snowflake(weekly)"
+    ],
+    [
+      "SolarWinds",
+      "established_product",
+      "WL:greenhouse:solarwinds(daily)"
+    ],
+    [
+      "Starburst",
+      "established_product",
+      "WL:greenhouse:starburst(daily)"
+    ],
+    [
+      "Stripe",
+      "established_product",
+      "WL:greenhouse:stripe(weekly)"
+    ],
+    [
+      "Syndigo",
+      "established_product",
+      "WL:greenhouse:syndigo(daily)"
+    ],
+    [
+      "WEX",
+      "gcc",
+      "EP:phenom_official"
+    ],
+    [
+      "Zeta Global",
+      "established_product",
+      "WL:greenhouse:zetaglobal(daily)"
+    ],
+    [
+      "Zscaler",
+      "established_product",
+      "WL:greenhouse:zscaler(daily)"
+    ]
+  ],
+  "cat_only": [
+    [
+      "A.P. Moller - Maersk",
+      "a.p. moller - maersk",
+      "gcc"
+    ],
+    [
+      "Barclays",
+      "barclays",
+      "gcc"
+    ],
+    [
+      "Blackstone",
+      "blackstone",
+      "gcc"
+    ],
+    [
+      "BT Group",
+      "bt group",
+      "gcc"
+    ],
+    [
+      "Chevron",
+      "chevron",
+      "gcc"
+    ],
+    [
+      "Commonwealth Bank",
+      "commonwealth bank",
+      "gcc"
+    ],
+    [
+      "GE Vernova",
+      "ge vernova",
+      "gcc"
+    ],
+    [
+      "Giant Eagle GCC",
+      "giant eagle gcc",
+      "gcc"
+    ],
+    [
+      "Goldman Sachs",
+      "goldman sachs",
+      "gcc"
+    ],
+    [
+      "HARMAN India",
+      "harman",
+      "gcc"
+    ],
+    [
+      "Levi Strauss & Co.",
+      "levi strauss",
+      "gcc"
+    ],
+    [
+      "Lowe's India",
+      "lowes",
+      "gcc"
+    ],
+    [
+      "LSEG",
+      "lseg",
+      "gcc"
+    ],
+    [
+      "Moody's Corporation",
+      "moodys",
+      "gcc"
+    ],
+    [
+      "Rakuten India",
+      "rakuten",
+      "gcc"
+    ],
+    [
+      "Rocket India",
+      "rocket companies",
+      "gcc"
+    ],
+    [
+      "Schneider Electric",
+      "schneider electric",
+      "gcc"
+    ],
+    [
+      "Solventum",
+      "solventum",
+      "gcc"
+    ],
+    [
+      "Swiss Re",
+      "swiss re",
+      "gcc"
+    ],
+    [
+      "Tesco",
+      "tesco",
+      "gcc"
+    ],
+    [
+      "Thales",
+      "thales",
+      "gcc"
+    ],
+    [
+      "The Standard India",
+      "the standard",
+      "gcc"
+    ],
+    [
+      "The Walt Disney Company",
+      "the walt disney company",
+      "gcc"
+    ],
+    [
+      "Thermo Fisher Scientific",
+      "thermo fisher scientific",
+      "gcc"
+    ],
+    [
+      "Thomson Reuters",
+      "thomson reuters",
+      "established_product"
+    ],
+    [
+      "Walmart Global Tech India",
+      "walmart",
+      "gcc"
+    ],
+    [
+      "Warner Music Group",
+      "warner music",
+      "gcc"
+    ],
+    [
+      "Wells Fargo",
+      "wells fargo",
+      "gcc"
+    ],
+    [
+      "ZEISS India",
+      "carl zeiss",
+      "gcc"
+    ],
+    [
+      "73 Strings",
+      "73 strings",
+      "established_product"
+    ],
+    [
+      "Aerospike",
+      "aerospike",
+      "gcc"
+    ],
+    [
+      "Alegeus",
+      "alegeus",
+      "established_product"
+    ],
+    [
+      "Allegion",
+      "allegion",
+      "gcc"
+    ],
+    [
+      "Amadeus",
+      "amadeus",
+      "gcc"
+    ],
+    [
+      "Angel One",
+      "angel one",
+      "established_product"
+    ],
+    [
+      "AppLogic Networks",
+      "applogic networks",
+      "established_product"
+    ],
+    [
+      "AppsForBharat",
+      "firstprinciple appsforbharat",
+      "established_product"
+    ],
+    [
+      "Appy Monkeys Software",
+      "appy monkeys",
+      "established_product"
+    ],
+    [
+      "Apple",
+      "apple",
+      "gcc"
+    ],
+    [
+      "Arctic Wolf",
+      "arctic wolf",
+      "gcc"
+    ],
+    [
+      "Beroe Inc",
+      "beroe",
+      "established_product"
+    ],
+    [
+      "BlinkRx",
+      "blinkrx",
+      "established_product"
+    ],
+    [
+      "Botsync",
+      "botsync",
+      "established_product"
+    ],
+    [
+      "Bright Money",
+      "bright money",
+      "established_product"
+    ],
+    [
+      "Cadence",
+      "cadence",
+      "gcc"
+    ],
+    [
+      "Comviva",
+      "comviva",
+      "established_product"
+    ],
+    [
+      "Convin",
+      "convin",
+      "established_product"
+    ],
+    [
+      "Conviva",
+      "conviva",
+      "established_product"
+    ],
+    [
+      "Corridor Platforms",
+      "corridor platforms",
+      "established_product"
+    ],
+    [
+      "Curefit",
+      "cult.fit",
+      "established_product"
+    ],
+    [
+      "Cyble",
+      "cyble",
+      "established_product"
+    ],
+    [
+      "Ditto Insurance",
+      "ditto insurance",
+      "established_product"
+    ],
+    [
+      "Docusign",
+      "docusign",
+      "established_product"
+    ],
+    [
+      "Duck Creek Technologies",
+      "duck creek",
+      "gcc"
+    ],
+    [
+      "Eltropy",
+      "eltropy",
+      "established_product"
+    ],
+    [
+      "Ericsson",
+      "ericsson",
+      "gcc"
+    ],
+    [
+      "Esko",
+      "esko",
+      "gcc"
+    ],
+    [
+      "Ethos",
+      "ethos",
+      "established_product"
+    ],
+    [
+      "Google",
+      "google",
+      "gcc"
+    ],
+    [
+      "Guidewire Software",
+      "guidewire",
+      "established_product"
+    ],
+    [
+      "HID",
+      "hid",
+      "gcc"
+    ],
+    [
+      "Itron, Inc.",
+      "itron",
+      "gcc"
+    ],
+    [
+      "Ivanti",
+      "ivanti",
+      "established_product"
+    ],
+    [
+      "JioStar",
+      "jiostar",
+      "established_product"
+    ],
+    [
+      "Keka HR",
+      "keka hr",
+      "established_product"
+    ],
+    [
+      "Kobie",
+      "kobie",
+      "established_product"
+    ],
+    [
+      "LetsTransport",
+      "letstransport",
+      "established_product"
+    ],
+    [
+      "Licious",
+      "licious",
+      "established_product"
+    ],
+    [
+      "Locus",
+      "locus",
+      "established_product"
+    ],
+    [
+      "MakeMyTrip",
+      "makemytrip",
+      "established_product"
+    ],
+    [
+      "Material Depot",
+      "material depot",
+      "established_product"
+    ],
+    [
+      "McAfee",
+      "mcafee",
+      "gcc"
+    ],
+    [
+      "Meril",
+      "meril",
+      "established_product"
+    ],
+    [
+      "MoEngage",
+      "moengage",
+      "established_product"
+    ],
+    [
+      "Moneyview",
+      "moneyview",
+      "established_product"
+    ],
+    [
+      "Motorola Solutions",
+      "motorola",
+      "gcc"
+    ],
+    [
+      "Multiplier",
+      "multiplier",
+      "established_product"
+    ],
+    [
+      "Myntra",
+      "myntra",
+      "established_product"
+    ],
+    [
+      "Nemetschek Group",
+      "nemetschek",
+      "gcc"
+    ],
+    [
+      "OnePay",
+      "onepay",
+      "established_product"
+    ],
+    [
+      "peopleHum",
+      "peoplehum",
+      "established_product"
+    ],
+    [
+      "Planview",
+      "planview",
+      "established_product"
+    ],
+    [
+      "Porter",
+      "porter",
+      "established_product"
+    ],
+    [
+      "Postman",
+      "postman",
+      "established_product"
+    ],
+    [
+      "Practo",
+      "practo",
+      "established_product"
+    ],
+    [
+      "Q2",
+      "q2ebanking",
+      "established_product"
+    ],
+    [
+      "Rupeek",
+      "rupeek",
+      "established_product"
+    ],
+    [
+      "Sabre",
+      "sabre",
+      "gcc"
+    ],
+    [
+      "Sage",
+      "sage",
+      "gcc"
+    ],
+    [
+      "Scapia",
+      "scapia",
+      "established_product"
+    ],
+    [
+      "Siemens Digital Industries Software",
+      "siemens",
+      "gcc"
+    ],
+    [
+      "Snapmint",
+      "snapmint",
+      "established_product"
+    ],
+    [
+      "Strac",
+      "strac",
+      "established_product"
+    ],
+    [
+      "super.money",
+      "super.money",
+      "established_product"
+    ],
+    [
+      "TheSocials",
+      "thesocials",
+      "established_product"
+    ],
+    [
+      "Tilt",
+      "tilt",
+      "established_product"
+    ],
+    [
+      "Tradl AI",
+      "tradl ai",
+      "established_product"
+    ],
+    [
+      "Trellint",
+      "trellint",
+      "established_product"
+    ],
+    [
+      "Trendlyne.com",
+      "trendlyne.com",
+      "established_product"
+    ],
+    [
+      "Vendavo",
+      "vendavo",
+      "established_product"
+    ],
+    [
+      "Visa",
+      "visa",
+      "gcc"
+    ],
+    [
+      "Vodex.ai",
+      "vodex.ai",
+      "established_product"
+    ],
+    [
+      "Wayfair",
+      "wayfair",
+      "established_product"
+    ],
+    [
+      "Whatfix",
+      "whatfix",
+      "established_product"
+    ],
+    [
+      "Zadara",
+      "zadara",
+      "established_product"
+    ],
+    [
+      "Zamp",
+      "zamp",
+      "established_product"
+    ],
+    [
+      "Zillow",
+      "zillow",
+      "gcc"
+    ]
+  ],
+  "net_new": [
+    [
+      "Anko GCC",
+      "anko gcc",
+      "gcc"
+    ],
+    [
+      "Bayer",
+      "bayer",
+      "gcc"
+    ],
+    [
+      "BNP Paribas",
+      "bnp paribas",
+      "gcc"
+    ],
+    [
+      "Bridgestone Americas",
+      "bridgestone americas",
+      "gcc"
+    ],
+    [
+      "Delta Technology Hub",
+      "delta technology hub",
+      "gcc"
+    ],
+    [
+      "DHL",
+      "dhl",
+      "gcc"
+    ],
+    [
+      "Empower India",
+      "empower",
+      "gcc"
+    ],
+    [
+      "Eurofins",
+      "eurofins",
+      "gcc"
+    ],
+    [
+      "Euronext",
+      "euronext",
+      "gcc"
+    ],
+    [
+      "Fox Corporation",
+      "fox",
+      "gcc"
+    ],
+    [
+      "Halliburton",
+      "halliburton",
+      "gcc"
+    ],
+    [
+      "Hexagon India",
+      "hexagon",
+      "gcc"
+    ],
+    [
+      "Overhead Door Corporation",
+      "overhead door",
+      "gcc"
+    ],
+    [
+      "Prudential plc",
+      "prudential",
+      "gcc"
+    ],
+    [
+      "RELX",
+      "relx",
+      "gcc"
+    ],
+    [
+      "AbleCredit",
+      "ablecredit",
+      "established_product"
+    ],
+    [
+      "ACI Worldwide",
+      "aci worldwide",
+      "established_product"
+    ],
+    [
+      "AI Accountant",
+      "ai accountant",
+      "established_product"
+    ],
+    [
+      "AiSensy",
+      "aisensy",
+      "established_product"
+    ],
+    [
+      "Apica",
+      "apica",
+      "established_product"
+    ],
+    [
+      "Arcana",
+      "arcana",
+      "established_product"
+    ],
+    [
+      "Archer",
+      "archer",
+      "established_product"
+    ],
+    [
+      "Arintra",
+      "arintra",
+      "established_product"
+    ],
+    [
+      "Autonomize AI",
+      "autonomize ai",
+      "established_product"
+    ],
+    [
+      "Availity",
+      "availity",
+      "established_product"
+    ],
+    [
+      "Bajaj Broking",
+      "bajaj broking",
+      "established_product"
+    ],
+    [
+      "Blue Machines AI",
+      "blue machines ai",
+      "established_product"
+    ],
+    [
+      "BMC Software",
+      "bmc",
+      "established_product"
+    ],
+    [
+      "Bugcrowd",
+      "bugcrowd",
+      "established_product"
+    ],
+    [
+      "Candescent",
+      "candescent",
+      "established_product"
+    ],
+    [
+      "Circle",
+      "circle",
+      "established_product"
+    ],
+    [
+      "Ciroos",
+      "ciroos",
+      "established_product"
+    ],
+    [
+      "Clearwater Analytics",
+      "clearwater analytics",
+      "established_product"
+    ],
+    [
+      "ConnectWise",
+      "connectwise",
+      "established_product"
+    ],
+    [
+      "EngRadar",
+      "engradar",
+      "established_product"
+    ],
+    [
+      "Esper",
+      "esper",
+      "established_product"
+    ],
+    [
+      "FANPLAY IoT",
+      "fanplay iot",
+      "established_product"
+    ],
+    [
+      "FiduraAI",
+      "fiduraai",
+      "established_product"
+    ],
+    [
+      "FloBiz",
+      "flobiz",
+      "established_product"
+    ],
+    [
+      "GeneralMind",
+      "generalmind",
+      "established_product"
+    ],
+    [
+      "GoGuardian",
+      "goguardian",
+      "established_product"
+    ],
+    [
+      "GoKwik",
+      "gokwik",
+      "established_product"
+    ],
+    [
+      "GoSats",
+      "gosats",
+      "established_product"
+    ],
+    [
+      "GoTymeX",
+      "gotymex",
+      "established_product"
+    ],
+    [
+      "GreenStitch.io",
+      "greenstitch.io",
+      "established_product"
+    ],
+    [
+      "HDFC Bank",
+      "hdfc bank",
+      "established_product"
+    ],
+    [
+      "Hitachi Vantara",
+      "hitachi vantara",
+      "established_product"
+    ],
+    [
+      "HotelHub",
+      "hotelhub",
+      "established_product"
+    ],
+    [
+      "Infios",
+      "infios",
+      "established_product"
+    ],
+    [
+      "Integral Development Corp.",
+      "integral development",
+      "established_product"
+    ],
+    [
+      "iTCart",
+      "itcart",
+      "established_product"
+    ],
+    [
+      "Kinexcs",
+      "kinexcs",
+      "established_product"
+    ],
+    [
+      "LG Ad Solutions",
+      "lg ad",
+      "established_product"
+    ],
+    [
+      "LightFury Games",
+      "lightfury games",
+      "established_product"
+    ],
+    [
+      "Loop AI",
+      "loop ai",
+      "established_product"
+    ],
+    [
+      "Microchip Technology Inc.",
+      "microchip",
+      "established_product"
+    ],
+    [
+      "MishiPay",
+      "mishipay",
+      "established_product"
+    ],
+    [
+      "Mitigata",
+      "mitigata",
+      "established_product"
+    ],
+    [
+      "MumStars Tech India Pvt Ltd",
+      "mumstars tech",
+      "established_product"
+    ],
+    [
+      "Mumzworld.com",
+      "mumzworld.com",
+      "established_product"
+    ],
+    [
+      "myHQ by ANAROCK",
+      "myhq by anarock",
+      "established_product"
+    ],
+    [
+      "N-able",
+      "n-able",
+      "established_product"
+    ],
+    [
+      "Neo",
+      "neo",
+      "established_product"
+    ],
+    [
+      "Nirvana Insurance",
+      "nirvana insurance",
+      "established_product"
+    ],
+    [
+      "Nudge",
+      "nudge",
+      "established_product"
+    ],
+    [
+      "NxtWave",
+      "nxtwave",
+      "established_product"
+    ],
+    [
+      "Omnissa",
+      "omnissa",
+      "established_product"
+    ],
+    [
+      "OpenFX",
+      "openfx",
+      "established_product"
+    ],
+    [
+      "Osfin.ai",
+      "osfin.ai",
+      "established_product"
+    ],
+    [
+      "Outcomes",
+      "outcomes",
+      "established_product"
+    ],
+    [
+      "PDI Technologies",
+      "pdi",
+      "established_product"
+    ],
+    [
+      "Phyllo",
+      "phyllo",
+      "established_product"
+    ],
+    [
+      "Playo",
+      "playo",
+      "established_product"
+    ],
+    [
+      "Portcast",
+      "portcast",
+      "established_product"
+    ],
+    [
+      "Prescience Insilico",
+      "prescience insilico",
+      "established_product"
+    ],
+    [
+      "Proofpoint",
+      "proofpoint",
+      "established_product"
+    ],
+    [
+      "Qualitrol",
+      "qualitrol",
+      "established_product"
+    ],
+    [
+      "Quince",
+      "quince",
+      "established_product"
+    ],
+    [
+      "Quoqo",
+      "quoqo",
+      "established_product"
+    ],
+    [
+      "Radancy",
+      "radancy",
+      "established_product"
+    ],
+    [
+      "Radware",
+      "radware",
+      "established_product"
+    ],
+    [
+      "Recrew AI",
+      "recrew ai",
+      "established_product"
+    ],
+    [
+      "Refold AI",
+      "refold ai",
+      "established_product"
+    ],
+    [
+      "Resideo",
+      "resideo",
+      "established_product"
+    ],
+    [
+      "Richpanel",
+      "richpanel",
+      "established_product"
+    ],
+    [
+      "RingCentral",
+      "ringcentral",
+      "established_product"
+    ],
+    [
+      "Rohde & Schwarz",
+      "rohde & schwarz",
+      "established_product"
+    ],
+    [
+      "Rox",
+      "rox",
+      "established_product"
+    ],
+    [
+      "RSA Security",
+      "rsa security",
+      "established_product"
+    ],
+    [
+      "Safe Security",
+      "safe security",
+      "established_product"
+    ],
+    [
+      "SatSure",
+      "satsure",
+      "established_product"
+    ],
+    [
+      "Securonix",
+      "securonix",
+      "established_product"
+    ],
+    [
+      "SentinelOne",
+      "sentinelone",
+      "established_product"
+    ],
+    [
+      "Side by Side",
+      "side by side",
+      "established_product"
+    ],
+    [
+      "Simplismart",
+      "simplismart",
+      "established_product"
+    ],
+    [
+      "Skylo",
+      "skylo",
+      "established_product"
+    ],
+    [
+      "Spotnana",
+      "spotnana",
+      "established_product"
+    ],
+    [
+      "SurveyMonkey",
+      "surveymonkey",
+      "established_product"
+    ],
+    [
+      "SwishX",
+      "swishx",
+      "established_product"
+    ],
+    [
+      "Tailored AI",
+      "tailored ai",
+      "established_product"
+    ],
+    [
+      "Tario",
+      "tario",
+      "established_product"
+    ],
+    [
+      "Testsigma",
+      "testsigma",
+      "established_product"
+    ],
+    [
+      "Tradelab Technologies",
+      "tradelab",
+      "established_product"
+    ],
+    [
+      "Transaction Network Services",
+      "transaction network services",
+      "established_product"
+    ],
+    [
+      "Trintech",
+      "trintech",
+      "established_product"
+    ],
+    [
+      "Uplabh",
+      "uplabh",
+      "established_product"
+    ],
+    [
+      "Veeam Software",
+      "veeam",
+      "established_product"
+    ],
+    [
+      "Wand AI",
+      "wand ai",
+      "established_product"
+    ],
+    [
+      "Wego.com",
+      "wego.com",
+      "established_product"
+    ],
+    [
+      "WeRize",
+      "werize",
+      "established_product"
+    ],
+    [
+      "WirelessCar",
+      "wirelesscar",
+      "established_product"
+    ],
+    [
+      "YouTrip",
+      "youtrip",
+      "established_product"
+    ],
+    [
+      "Zoca",
+      "zoca",
+      "established_product"
+    ]
+  ]
+}

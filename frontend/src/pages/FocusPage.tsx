@@ -1,9 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
-import { ArrowRight, Plus, Sparkles, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Plus, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
 import type { AnalyticsData, Job } from '../types';
-import { formatShortDate } from '../components/StatusBadge';
+import { safeHttpUrl } from '../utils/urls';
+import { formatShortDate } from '../utils/dates';
+import { getScoreTone, getStatusMeta } from '../utils/jobMeta';
 import {
+  type QuickFilter,
   hasHardMismatch,
   isAiMatch,
   isAiMismatch,
@@ -12,14 +15,19 @@ import {
   isVerifiedTier,
 } from '../utils/jobFilters';
 
-export type FocusQuickFilter =
-  | 'recommended'
-  | 'top'
-  | 'direct_ats'
-  | 'stretch'
-  | 'go'
-  | 'pipeline'
-  | 'all';
+export type FocusQuickFilter = QuickFilter;
+
+interface DueFollowUpItem extends Job {
+  is_overdue?: boolean;
+}
+
+type ExtendedAnalyticsData = AnalyticsData & {
+  overdue_follow_ups_count?: number;
+  upcoming_follow_ups_count?: number;
+  due_follow_ups_total?: number;
+  due_follow_ups_items?: DueFollowUpItem[];
+  avg_match_score_recommended?: number;
+};
 
 interface Props {
   jobs: Job[];
@@ -39,10 +47,12 @@ interface Props {
 }
 
 const MAX_PER_COMPANY = 2;
-const MAX_FOCUS_ROLES = 8;
+const MAX_FOCUS_ROLES = 5;
+const MAX_DUE_PREVIEW = 4;
 const MIN_FULL_JD_CHARS = 300;
 const STRONG_SCORE_THRESHOLD = 70;
 const FOLLOW_UP_SNOOZE_DAYS = 5;
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 const WORK_MODE_LABEL: Record<string, string> = {
   remote: 'Remote',
@@ -50,8 +60,14 @@ const WORK_MODE_LABEL: Record<string, string> = {
   onsite: 'Onsite',
 };
 
+type FollowUpUrgency = 'overdue' | 'applied_7d' | 'upcoming';
+
+function cssVar(token: string): string {
+  return token.startsWith('var(') ? token : `var(${token})`;
+}
+
 function getJdLength(job: Job): number {
-  return job.jd_len ?? job.jd_raw?.length ?? 0;
+  return job.jd_len ?? (job.jd_raw || '').trim().length;
 }
 
 function getEffectiveScore(job: Job): number {
@@ -60,8 +76,9 @@ function getEffectiveScore(job: Job): number {
 
 function getScoreToneClass(score: number, blocked?: boolean): string {
   if (blocked) return 'rd-score-muted';
-  if (score >= 75) return 'rd-score-high';
-  if (score >= 55) return 'rd-score-mid';
+  const tone = getScoreTone(score);
+  if (tone === 'high') return 'rd-score-high';
+  if (tone === 'mid') return 'rd-score-mid';
   return 'rd-score-low';
 }
 
@@ -70,6 +87,26 @@ function getDateValue(job: Job): number {
   if (!ref) return 0;
   const ts = new Date(ref).getTime();
   return Number.isNaN(ts) ? 0 : ts;
+}
+
+function classifyFollowUp(job: DueFollowUpItem, nowMs: number): FollowUpUrgency {
+  if (job.is_overdue === true) return 'overdue';
+  if (job.follow_up_at) {
+    const dueTs = new Date(job.follow_up_at).getTime();
+    if (!Number.isNaN(dueTs) && dueTs <= nowMs) return 'overdue';
+    return 'upcoming';
+  }
+  if (job.applied_at) {
+    const appTs = new Date(job.applied_at).getTime();
+    if (!Number.isNaN(appTs) && nowMs - appTs >= SEVEN_DAYS_MS) return 'applied_7d';
+  }
+  return 'upcoming';
+}
+
+function followUpSortRank(urgency: FollowUpUrgency): number {
+  if (urgency === 'overdue') return 0;
+  if (urgency === 'applied_7d') return 1;
+  return 2;
 }
 
 function isEligibleUnreviewed(job: Job): boolean {
@@ -83,7 +120,11 @@ function isEligibleUnreviewed(job: Job): boolean {
   );
 }
 
-function pickDiverseRoles(candidates: Job[], seedCounts?: Map<string, number>, limit = MAX_FOCUS_ROLES): Job[] {
+function pickDiverseRoles(
+  candidates: Job[],
+  seedCounts?: Map<string, number>,
+  limit = MAX_FOCUS_ROLES,
+): Job[] {
   const counts = new Map<string, number>(seedCounts);
   const picked: Job[] = [];
   for (const job of candidates) {
@@ -104,10 +145,8 @@ function buildRoleMeta(job: Job): string[] {
   if (mode && !job.location?.toLowerCase().includes(mode.toLowerCase())) {
     parts.push(mode);
   }
-  if (job.date_posted) {
-    const formatted = formatShortDate(job.date_posted);
-    if (formatted !== '—') parts.push(formatted);
-  }
+  const formatted = formatShortDate(job.date_posted || job.discovered_at);
+  if (formatted !== '—') parts.push(formatted);
   return parts;
 }
 
@@ -130,7 +169,38 @@ export function FocusPage({
   const dueSectionRef = useRef<HTMLElement | null>(null);
   const [busyJobId, setBusyJobId] = useState<number | null>(null);
 
-  const dueFollowUps = analytics?.due_follow_ups ?? [];
+  const extAnalytics = analytics as ExtendedAnalyticsData | null;
+
+  const { duePreview, dueTotal, overdueCount, upcomingCount } = useMemo(() => {
+    const nowMs = Date.now();
+    const rawItems: DueFollowUpItem[] = Array.isArray(extAnalytics?.due_follow_ups_items)
+      ? extAnalytics.due_follow_ups_items
+      : (analytics?.due_follow_ups ?? []);
+
+    const enriched = rawItems
+      .map((item) => ({ item, urgency: classifyFollowUp(item, nowMs) }))
+      .sort((a, b) => {
+        const rankDiff = followUpSortRank(a.urgency) - followUpSortRank(b.urgency);
+        if (rankDiff !== 0) return rankDiff;
+        const aRef = a.item.follow_up_at || a.item.applied_at || '';
+        const bRef = b.item.follow_up_at || b.item.applied_at || '';
+        const aTs = aRef ? new Date(aRef).getTime() : Number.MAX_SAFE_INTEGER;
+        const bTs = bRef ? new Date(bRef).getTime() : Number.MAX_SAFE_INTEGER;
+        return aTs - bTs;
+      });
+
+    const total = extAnalytics?.due_follow_ups_total ?? rawItems.length;
+    const computedOverdue = enriched.filter((e) => e.urgency === 'overdue').length;
+    const overdue = extAnalytics?.overdue_follow_ups_count ?? computedOverdue;
+    const upcoming = extAnalytics?.upcoming_follow_ups_count ?? Math.max(0, total - overdue);
+
+    return {
+      duePreview: enriched.slice(0, MAX_DUE_PREVIEW),
+      dueTotal: total,
+      overdueCount: overdue,
+      upcomingCount: upcoming,
+    };
+  }, [analytics?.due_follow_ups, extAnalytics]);
 
   const { activeCount, strongUnreviewedCount, worthReviewing, relaxedTierFallback } = useMemo(() => {
     const active = jobs.filter(isInPipeline).length;
@@ -233,7 +303,7 @@ export function FocusPage({
   };
 
   const handleDueCounterClick = () => {
-    if (dueFollowUps.length > 0 && dueSectionRef.current) {
+    if (dueTotal > 0 && dueSectionRef.current) {
       dueSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
       onNavigateApplications();
@@ -241,10 +311,11 @@ export function FocusPage({
   };
 
   const totalJobs = analytics?.total_jobs ?? jobs.length;
+  const avgRecScore = extAnalytics?.avg_match_score_recommended;
 
   if (loading && jobs.length === 0) {
     return (
-      <div className="rd-focus" aria-busy="true" aria-label="Loading Focus workspace">
+      <div className="rd-focus" style={{ gap: 16 }} aria-busy="true" aria-label="Loading Focus workspace">
         <div className="rd-focus-metrics">
           {[0, 1, 2].map((i) => (
             <div key={i} className="rd-focus-metric" style={{ cursor: 'default' }}>
@@ -264,7 +335,7 @@ export function FocusPage({
 
   if (jobs.length === 0 && totalJobs === 0) {
     return (
-      <div className="rd-focus">
+      <div className="rd-focus" style={{ gap: 16 }}>
         <div className="rd-card">
           <div className="rd-empty" style={{ padding: '44px 24px', textAlign: 'center' }}>
             <h2 style={{ margin: '0 0 8px', fontSize: 18, fontWeight: 600 }}>
@@ -288,113 +359,36 @@ export function FocusPage({
   }
 
   return (
-    <div className="rd-focus">
+    <div className="rd-focus" style={{ gap: 16 }}>
       {/* Compact inline counters */}
       <div className="rd-focus-metrics" role="region" aria-label="Focus summary">
-        <button type="button" className="rd-focus-metric" onClick={onNavigateApplications}>
-          <span className="rd-focus-metric-val tabular">{activeCount}</span>
-          <span className="rd-focus-metric-lbl">Active</span>
-        </button>
-        <button type="button" className="rd-focus-metric" onClick={handleDueCounterClick}>
-          <span className="rd-focus-metric-val tabular">{dueFollowUps.length}</span>
-          <span className="rd-focus-metric-lbl">Follow-ups Due</span>
-        </button>
         <button
           type="button"
           className="rd-focus-metric"
           onClick={() => onNavigatePipeline('recommended')}
         >
           <span className="rd-focus-metric-val tabular">{strongUnreviewedCount}</span>
-          <span className="rd-focus-metric-lbl">Strong Unreviewed</span>
+          <span className="rd-focus-metric-lbl">
+            Strong Unreviewed
+            {typeof avgRecScore === 'number' && Number.isFinite(avgRecScore)
+              ? ` · Avg ${Math.round(avgRecScore)}%`
+              : ''}
+          </span>
+        </button>
+        <button type="button" className="rd-focus-metric" onClick={handleDueCounterClick}>
+          <span className="rd-focus-metric-val tabular">{dueTotal}</span>
+          <span className="rd-focus-metric-lbl">
+            Follow-ups Due
+            {dueTotal > 0 ? ` · ${overdueCount} overdue` : ''}
+          </span>
+        </button>
+        <button type="button" className="rd-focus-metric" onClick={onNavigateApplications}>
+          <span className="rd-focus-metric-val tabular">{activeCount}</span>
+          <span className="rd-focus-metric-lbl">Active Tracked</span>
         </button>
       </div>
 
-      {/* Section 1: Due Follow-ups */}
-      {dueFollowUps.length > 0 ? (
-        <section
-          ref={dueSectionRef}
-          id="focus-due-followups"
-          className="rd-focus-section"
-          aria-label="Due follow-ups"
-        >
-          <div className="rd-section-title">
-            <span>Due Follow-ups</span>
-            <span className="rd-muted tabular">{dueFollowUps.length} due</span>
-          </div>
-          <div className="rd-card">
-            <div className="rd-focus-list">
-              {dueFollowUps.map((job) => {
-                const isBusy = busyJobId === job.id;
-                const refDate = formatShortDate(job.follow_up_at || job.applied_at);
-                return (
-                  <div className="rd-focus-row" key={job.id}>
-                    <div
-                      className="rd-focus-row-main"
-                      role="button"
-                      tabIndex={0}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => onOpenPipelineJob(job)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onOpenPipelineJob(job);
-                        }
-                      }}
-                    >
-                      <div className="rd-focus-row-title">
-                        <span>{job.title}</span>
-                        <span className="rd-muted"> · {job.company_name}</span>
-                      </div>
-                      <div className="rd-focus-row-meta">
-                        <span className="badge badge-status" data-kind={job.status}>
-                          {job.status}
-                        </span>
-                        {refDate !== '—' && (
-                          <span className="rd-muted tabular">
-                            {job.follow_up_at ? `Due ${refDate}` : `Applied ${refDate}`}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="rd-focus-row-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isBusy}
-                        onClick={() => handleFollowUpAction(job, 'followed_up')}
-                      >
-                        Followed Up
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={isBusy}
-                        onClick={() => handleFollowUpAction(job, 'heard_back')}
-                      >
-                        Heard Back
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        disabled={isBusy}
-                        onClick={() => handleFollowUpAction(job, 'rejected')}
-                      >
-                        Rejected
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-      ) : (
-        <div className="rd-muted" style={{ fontSize: 13 }}>
-          No follow-ups due today.
-        </div>
-      )}
-
-      {/* Section 2: Worth Reviewing Now */}
+      {/* Section 1 (above the fold): Top 5 Worth Reviewing Now */}
       <section className="rd-focus-section" aria-label="Worth reviewing now">
         <div className="rd-section-title">
           <span>Worth Reviewing Now</span>
@@ -406,7 +400,7 @@ export function FocusPage({
               : 'Up to date'}
           </span>
         </div>
-        <div className="rd-card">
+        <div className="rd-focus-list">
           {worthReviewing.length === 0 ? (
             <div className="rd-empty">
               <div style={{ marginBottom: 10 }}>
@@ -415,107 +409,287 @@ export function FocusPage({
               <button
                 type="button"
                 className="btn btn-sm"
+                style={{ minHeight: 28 }}
                 onClick={() => onNavigatePipeline('recommended')}
               >
                 Open full Pipeline <ArrowRight size={14} />
               </button>
             </div>
           ) : (
-            <div className="rd-focus-list">
-              {worthReviewing.map((job) => {
-                const score = getEffectiveScore(job);
-                const scoreCls = getScoreToneClass(score, job.match_details?.blocked);
-                const metaParts = buildRoleMeta(job);
-                const showHealthcare = Boolean(job.enrichment?.healthcare_edge);
-                const showAiMatch = !showHealthcare && isAiMatch(job);
-                const isBusy = busyJobId === job.id;
+            worthReviewing.map((job) => {
+              const score = getEffectiveScore(job);
+              const scoreCls = getScoreToneClass(score, job.match_details?.blocked);
+              const metaParts = buildRoleMeta(job);
+              const showHealthcare = Boolean(job.enrichment?.healthcare_edge);
+              const showAiMatch = !showHealthcare && isAiMatch(job);
+              const applyUrl = safeHttpUrl(job.apply_url || job.canonical_url);
+              const isBusy = busyJobId === job.id;
 
-                return (
-                  <div className="rd-focus-row" key={job.id}>
-                    <span
-                      className={`rd-focus-score tabular ${scoreCls}`}
-                      title={`Match acceptability score: ${score}%`}
-                    >
-                      {job.match_details?.blocked ? '—' : `${score}`}
-                    </span>
-                    <div
-                      className="rd-focus-row-main"
-                      role="button"
-                      tabIndex={0}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => onOpenPipelineJob(job)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onOpenPipelineJob(job);
-                        }
-                      }}
-                    >
-                      <div className="rd-focus-row-title">
-                        <span>{job.title}</span>
-                        <span className="rd-muted"> · {job.company_name}</span>
-                      </div>
-                      <div className="rd-focus-row-meta">
-                        {metaParts.length > 0 && (
-                          <span className="rd-muted">{metaParts.join(' · ')}</span>
-                        )}
-                        {showHealthcare && (
-                          <span className="badge" style={{ fontSize: 11 }}>
-                            Healthcare Edge
-                          </span>
-                        )}
-                        {showAiMatch && (
-                          <span className="badge" style={{ fontSize: 11 }}>
-                            AI ✓
-                          </span>
-                        )}
-                      </div>
+              return (
+                <div className="rd-focus-row" key={job.id} style={{ padding: '11px 16px' }}>
+                  <span
+                    className={`rd-focus-score tabular ${scoreCls}`}
+                    title={`Best Chance: ${score}% · Rule Match: ${job.match_details?.rule_score ?? job.match_score}%`}
+                  >
+                    {job.match_details?.blocked ? '—' : `${score}`}
+                  </span>
+                  <div
+                    className="rd-focus-row-main"
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => onOpenPipelineJob(job)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenPipelineJob(job);
+                      }
+                    }}
+                  >
+                    <div className="rd-focus-row-title">
+                      <span>{job.title}</span>
+                      <span className="rd-muted"> · {job.company_name}</span>
                     </div>
-                    <div className="rd-focus-row-actions">
+                    <div className="rd-focus-row-meta">
+                      {metaParts.length > 0 && (
+                        <span className="rd-muted">{metaParts.join(' · ')}</span>
+                      )}
+                      {showHealthcare && (
+                        <span
+                          className="badge"
+                          style={{
+                            background: 'var(--success-soft)',
+                            color: 'var(--success)',
+                            fontSize: 11,
+                          }}
+                        >
+                          Healthcare Edge
+                        </span>
+                      )}
+                      {showAiMatch && (
+                        <span
+                          className="badge"
+                          style={{
+                            background: 'var(--primary-soft)',
+                            color: 'var(--primary-soft-text)',
+                            fontSize: 11,
+                          }}
+                        >
+                          AI ✓
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="rd-focus-row-actions">
+                    {applyUrl ? (
+                      <a
+                        href={applyUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-sm btn-primary"
+                        style={{ minHeight: 28 }}
+                      >
+                        Apply <ArrowUpRight size={13} />
+                      </a>
+                    ) : (
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
+                        style={{ minHeight: 28 }}
                         disabled={isBusy}
                         onClick={() => onOpenPipelineJob(job)}
                       >
                         Review <ArrowRight size={13} />
                       </button>
+                    )}
+                    {applyUrl && (
                       <button
                         type="button"
-                        className="btn btn-sm btn-ghost"
+                        className="btn btn-sm"
+                        style={{ minHeight: 28 }}
                         disabled={isBusy}
-                        onClick={() => onRequestMarkApplied(job)}
+                        onClick={() => onOpenPipelineJob(job)}
                       >
-                        Applied
+                        Review
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        disabled={isBusy}
-                        title="Skip this role"
-                        aria-label={`Skip ${job.title} at ${job.company_name}`}
-                        onClick={() => handleSkipJob(job)}
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ minHeight: 28 }}
+                      disabled={isBusy}
+                      onClick={() => onRequestMarkApplied(job)}
+                    >
+                      Applied
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ minHeight: 28, minWidth: 28, padding: '0 6px' }}
+                      disabled={isBusy}
+                      title="Skip this role"
+                      aria-label={`Skip ${job.title} at ${job.company_name}`}
+                      onClick={() => handleSkipJob(job)}
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
-          {worthReviewing.length > 0 && (
-            <div className="rd-focus-footer">
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => onNavigatePipeline('recommended')}
-              >
-                Open full Pipeline <ArrowRight size={14} />
-              </button>
-            </div>
+                </div>
+              );
+            })
           )}
         </div>
+        {worthReviewing.length > 0 && (
+          <div className="rd-focus-footer" style={{ paddingTop: 0 }}>
+            <span className="rd-muted" style={{ fontSize: 12 }}>
+              Showing top {worthReviewing.length} full-JD (≥300 chars) unreviewed roles.
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ minHeight: 28 }}
+              onClick={() => onNavigatePipeline('recommended')}
+            >
+              Open full Pipeline <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Section 2: Capped Due Follow-ups */}
+      <section
+        ref={dueSectionRef}
+        id="focus-due-followups"
+        className="rd-focus-section"
+        aria-label="Due follow-ups"
+      >
+        <div className="rd-section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>Due Follow-ups</span>
+            {dueTotal > 0 && (
+              <span className="rd-muted tabular" style={{ fontWeight: 400, fontSize: 12 }}>
+                {overdueCount > 0 ? `${overdueCount} overdue` : ''}
+                {overdueCount > 0 && upcomingCount > 0 ? ' · ' : ''}
+                {upcomingCount > 0 ? `${upcomingCount} upcoming` : ''}
+              </span>
+            )}
+          </span>
+          {dueTotal > 0 && (
+            <a
+              href="#/applications"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigateApplications();
+              }}
+              style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' }}
+            >
+              View all ({dueTotal}) →
+            </a>
+          )}
+        </div>
+
+        {duePreview.length === 0 ? (
+          <div className="rd-muted" style={{ fontSize: 13 }}>
+            No follow-ups due today.
+          </div>
+        ) : (
+          <div className="rd-focus-list">
+            {duePreview.map(({ item: job, urgency }) => {
+              const isBusy = busyJobId === job.id;
+              const statusMeta = getStatusMeta(job.status);
+              const refDate = formatShortDate(job.follow_up_at || job.applied_at);
+              const urgencyBadgeStyle =
+                urgency === 'overdue'
+                  ? { background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 11 }
+                  : urgency === 'applied_7d'
+                    ? { background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 11 }
+                    : {
+                        background: 'var(--surface-alt)',
+                        color: 'var(--text-muted)',
+                        border: '1px solid var(--border)',
+                        fontSize: 11,
+                      };
+              const urgencyLabel =
+                urgency === 'overdue'
+                  ? 'Overdue'
+                  : urgency === 'applied_7d'
+                    ? 'Applied ≥7d'
+                    : 'Upcoming';
+
+              return (
+                <div className="rd-focus-row" key={job.id} style={{ padding: '11px 16px' }}>
+                  <div
+                    className="rd-focus-row-main"
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => onOpenPipelineJob(job)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenPipelineJob(job);
+                      }
+                    }}
+                  >
+                    <div className="rd-focus-row-title">
+                      <span>{job.title}</span>
+                      <span className="rd-muted"> · {job.company_name}</span>
+                    </div>
+                    <div className="rd-focus-row-meta">
+                      <span
+                        className={statusMeta.badgeClass}
+                        data-kind={job.status}
+                        style={{
+                          background: cssVar(statusMeta.softVar),
+                          color: cssVar(statusMeta.colorVar),
+                        }}
+                      >
+                        {statusMeta.label}
+                      </span>
+                      <span className="badge" style={urgencyBadgeStyle}>
+                        {urgencyLabel}
+                      </span>
+                      {refDate !== '—' && (
+                        <span className="rd-muted tabular">
+                          {job.follow_up_at ? `Due ${refDate}` : `Applied ${refDate}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="rd-focus-row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ minHeight: 28 }}
+                      disabled={isBusy}
+                      onClick={() => handleFollowUpAction(job, 'followed_up')}
+                    >
+                      Followed Up
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ minHeight: 28 }}
+                      disabled={isBusy}
+                      onClick={() => handleFollowUpAction(job, 'heard_back')}
+                    >
+                      Heard Back
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ minHeight: 28 }}
+                      disabled={isBusy}
+                      onClick={() => handleFollowUpAction(job, 'rejected')}
+                    >
+                      Rejected
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Quiet bottom sync status line */}
@@ -527,7 +701,12 @@ export function FocusPage({
             : ''}
           {` · ${activeCount} active tracked`}
         </span>
-        <button type="button" className="btn btn-sm btn-ghost" onClick={onNavigateSettings}>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          style={{ minHeight: 28 }}
+          onClick={onNavigateSettings}
+        >
           Sync &amp; Sources <ArrowRight size={13} />
         </button>
       </footer>

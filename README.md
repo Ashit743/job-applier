@@ -1,6 +1,6 @@
-# Job Applier & Career Hub (`v0.4.0`)
+# RoleSignal (`v0.4.0`)
 
-A local-first **Job Discovery, Data Enrichment & Application Tracker** built with **FastAPI + SQLite WAL + React/TypeScript + Google Material 3 UI** (plus an optional MV3 Chrome Extension `v0.3.0`).
+A local-first **Job Discovery, Data Enrichment & Application Tracker** built with **FastAPI + SQLite WAL + React/TypeScript + Google Material 3 UI**.
 
 - **No background CRON** — manual **On-Demand Sync** with real-time progress bar & persistent cross-tab state.
 - **98 direct official free sources** — `78` ATS boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee) + `20` Tier-1 GCC & Rippling career portals (`Amazon`, `Atlassian`, `Rippling`, `Microsoft`, `PayPal`, `Morgan Stanley`, `NVIDIA`, `Qualcomm`, `Cisco`, `Adobe`, `GE HealthCare`, `Mastercard`, `HPE`, `Philips`, `Booking.com`, `Schneider Electric`, `JPMorgan Chase`, `Oracle`, `Honeywell`, `Nokia`).

@@ -72,51 +72,16 @@ def gemini_status() -> dict[str, Any]:
     }
 
 
-_YOE_CLAIM_RE = re.compile(
-    r"\b(?:meets?|exceeds?|satisfies?|fulfills?|comfortably\s+(?:meets?|fits?))\s+"
-    r"(?:the\s+|this\s+|all\s+)?(?:minimum\s+|required\s+|stated\s+|role's\s+)?(?:(?:>=|≥)\s*|at\s+least\s+)?"
-    r"(\d+(?:\.\d+)?)\s*\+?\s*(?:(?:[-–]|\s+to\s+)\s*\d+(?:\.\d+)?)?[-\s]*(?:years?|yrs?|y\b)",
-    re.I,
-)
-_YOE_RANGE_FIT_RE = re.compile(
-    r"\b(?:fits?|within)\s+(?:the\s+)?(?:(?:>=|≥)\s*|at\s+least\s+)?"
-    r"(\d+(?:\.\d+)?)\s*(?:[-–]|\s+to\s+)\s*\d+(?:\.\d+)?[-\s]*(?:years?|yrs?|y\b)",
-    re.I,
-)
-_YOE_NEGATION_RE = re.compile(
-    r"\b(?:not|never|doesn't|does\s+not|didn't|did\s+not|don't|do\s+not|cannot|can't|"
-    r"fails?\s+to|failed\s+to|unable\s+to|below|under|short\s+of|hardly|barely)\b[^,.;!?]{0,16}$",
-    re.I,
-)
+GEMINI_PROMPT_VERSION = "v2_rubric"
 
 
-def _annotate_yoe_overclaim(verdict_text: str, candidate_yoe: float) -> str:
-    """Append a warning note if Gemini's verdict claims candidate meets >= X years where X >= candidate_yoe + 1.0."""
-    text = (verdict_text or "").strip()
-    if not text:
-        return text
-    overclaimed: float | None = None
-    for pat in (_YOE_CLAIM_RE, _YOE_RANGE_FIT_RE):
-        for m in pat.finditer(text):
-            prefix = text[max(0, m.start() - 32) : m.start()]
-            if _YOE_NEGATION_RE.search(prefix):
-                continue
-            try:
-                claimed_x = float(m.group(1))
-            except ValueError:
-                continue
-            if claimed_x >= candidate_yoe + 1.0:
-                if overclaimed is None or claimed_x > overclaimed:
-                    overclaimed = claimed_x
-    if overclaimed is None:
-        return text
-    note = (
-        f"[Note: candidate has {candidate_yoe:g}y experience — "
-        f"verify the {overclaimed:g}+y threshold claimed above]"
-    )
-    if note in text:
-        return text
-    return f"{text} {note}"
+def _clamp_int_0_100(val: Any, fallback: int = 0) -> int:
+    try:
+        if val is None or isinstance(val, bool):
+            return max(0, min(100, int(fallback)))
+        return max(0, min(100, int(round(float(val)))))
+    except (TypeError, ValueError):
+        return max(0, min(100, int(fallback)))
 
 
 def verify_job_with_gemini(
@@ -175,6 +140,11 @@ Return ONLY valid JSON with exact keys:
 - "role_track": string (e.g. "Backend SWE", "Full Stack", "Data Eng", "DevOps/Infra", "Security/IAM", "ML/AI", "QA/SDET", "Product Manager", "Hardware")
 - "is_true_match": boolean
 - "fit_score": integer 0-100
+- "stack_fit": integer 0-100 (backend stack alignment based strictly on JD evidence)
+- "seniority_fit": integer 0-100 (YOE & level alignment vs candidate_yoe)
+- "role_depth": integer 0-100 (true backend/distributed systems SWE vs support/QA/devops/frontend)
+- "evidence_quote": string (1 short verbatim quote <=200 chars from JD supporting the verdict, or empty string if stub)
+- "confidence": string (EXACTLY one of "high", "medium", "low")
 - "verdict": string (concise 1-sentence explanation, never just one word)
 - "reject_reason": string (empty if is_true_match is true)
 - "team_domain": string (e.g. "Payments", "Platform", "Cloud Infra", "Identity/Auth", "Gaming", "Developer Tools", "Fintech", "Marketplace", "Observability", "E-commerce", "Security", "Core Backend")
@@ -189,8 +159,10 @@ Return ONLY valid JSON with exact keys:
 - "company_category_confidence": string (EXACTLY one of "high", "medium", "low")
 
 CANDIDATE RULES (STRICT, derived from Profile & Config):
+- EVIDENCE-ONLY RULE: Judge STRICTLY from the provided JD text. NEVER assume or reject a company (such as Amazon, Google, Microsoft, Oracle, Apple, Uber, PayPal) requires Java, C++, Go, or Scala when the provided JD does NOT explicitly require those languages!
 - Experience (candidate_yoe): EXACTLY {candidate_yoe:g} years ({curr_title} at {curr_co}). Notice period: {notice}. NEVER claim or imply the candidate meets or exceeds a higher YOE threshold (if a role requires >= {candidate_yoe + 1:g} years, explicitly state the gap, e.g. "{candidate_yoe:g}y vs {candidate_yoe + 1:g}+y required").
 - YOE ceiling: min_yoe up to {stretch_yoe} years is acceptable (mark {stretch_yoe}+ as a stretch fit with apply_timing="referral_first" if stack matches strongly). Hard reject ONLY if overall min_yoe >= {hard_max_yoe}.
+- Reject over-level titles such as Developer III, Backend Developer III, SDE III, SDE 3, Staff, Principal, Architect, LMTS, Engineering Manager, or SDM unless clearly scoped as SWE II / mid-level 2-6y.
 - Primary skills from Profile: {skills_str}.
 {"- Python backend roles (FastAPI, Django, Flask, or general Python SDE/Backend Engineer) ARE FULLY ACCEPTABLE — do NOT reject a Python backend role just because primary production language is Node.js! Only reject Python roles if they are Data Engineer, ETL, Spark/Databricks, MLOps, or ML/Data Science." if has_node_python_profile else ""}
 - Future-track ({future_skills}) primary-language roles: STILL set is_true_match=false (no production experience yet) and primary_backend_lang="Go", BUT set apply_timing="future_go_track" and reject_reason="Go/Golang primary stack (kept for Future Go Track)". NEVER mark a Go-primary role as is_true_match=true!
@@ -248,18 +220,46 @@ JD:
         raise ValueError("Unexpected non-object JSON response from Gemini.")
     raw_cat = str(parsed.get("company_category") or "unknown").strip().lower()
     raw_conf = str(parsed.get("company_category_confidence") or "low").strip().lower()
-    verdict_text = _annotate_yoe_overclaim(str(parsed.get("verdict") or ""), candidate_yoe)
-    return {
+    raw_rubric_conf = str(parsed.get("confidence") or "").strip().lower()
+    confidence = raw_rubric_conf if raw_rubric_conf in {"high", "medium", "low"} else "medium"
+    fit_score = _clamp_int_0_100(parsed.get("fit_score"), 0)
+    stack_fit = _clamp_int_0_100(parsed.get("stack_fit"), fit_score)
+    seniority_fit = _clamp_int_0_100(parsed.get("seniority_fit"), fit_score)
+    role_depth = _clamp_int_0_100(parsed.get("role_depth"), fit_score)
+    evidence_quote = str(parsed.get("evidence_quote") or "")[:220].strip()
+    primary_lang = str(parsed.get("primary_backend_lang") or "")
+    apply_timing = (
+        str(parsed.get("apply_timing") or "")
+        if parsed.get("apply_timing") in {"apply_9am_ist", "referral_first", "future_go_track", "skip"}
+        else ""
+    )
+    is_true_match = bool(parsed.get("is_true_match", False))
+    reject_reason = str(parsed.get("reject_reason") or "")
+    is_go_track = (
+        apply_timing == "future_go_track"
+        or bool(re.match(r"^(?:go|golang)(?:\s|$|/|,|\()", primary_lang.strip(), re.I))
+    )
+    if is_go_track:
+        is_true_match = False
+        apply_timing = "future_go_track"
+        if not reject_reason:
+            reject_reason = "Go/Golang primary stack (kept for Future Go Track)"
+    verdict_dict: dict[str, Any] = {
         "min_yoe": parsed.get("min_yoe"),
         "max_yoe": parsed.get("max_yoe"),
-        "primary_backend_lang": str(parsed.get("primary_backend_lang") or ""),
+        "primary_backend_lang": primary_lang,
         "role_track": str(parsed.get("role_track") or ""),
-        "is_true_match": bool(parsed.get("is_true_match", False)),
-        "fit_score": max(0, min(100, int(parsed.get("fit_score") or 0))),
-        "verdict": verdict_text,
-        "reject_reason": str(parsed.get("reject_reason") or ""),
+        "is_true_match": is_true_match,
+        "fit_score": fit_score,
+        "stack_fit": stack_fit,
+        "seniority_fit": seniority_fit,
+        "role_depth": role_depth,
+        "evidence_quote": evidence_quote,
+        "confidence": confidence,
+        "verdict": str(parsed.get("verdict") or "").strip(),
+        "reject_reason": reject_reason,
         "team_domain": str(parsed.get("team_domain") or "")[:60],
-        "apply_timing": str(parsed.get("apply_timing") or "") if parsed.get("apply_timing") in {"apply_9am_ist", "referral_first", "future_go_track", "skip"} else "",
+        "apply_timing": apply_timing,
         "notice_flag": str(parsed.get("notice_flag") or "not_stated") if parsed.get("notice_flag") in {"immediate_30d", "standard_60d_ok", "not_stated"} else "not_stated",
         "work_mode": str(parsed.get("work_mode") or "unknown").lower() if str(parsed.get("work_mode") or "").lower() in {"remote", "hybrid", "onsite", "unknown"} else "unknown",
         "comp_hint": str(parsed.get("comp_hint") or "")[:120],
@@ -269,8 +269,11 @@ JD:
         "company_category": raw_cat if raw_cat in {"gcc", "established_product", "early_startup", "service", "unknown"} else "unknown",
         "company_category_confidence": raw_conf if raw_conf in {"high", "medium", "low"} else "low",
         "verification_basis": "stub_metadata" if is_stub else "full_jd",
+        "prompt_version": GEMINI_PROMPT_VERSION,
         "model": model,
     }
+    annotated = scoring.flag_ai_yoe_hallucination(verdict_dict, candidate_yoe)
+    return annotated if isinstance(annotated, dict) else verdict_dict
 
 
 def apply_gemini_company_category(

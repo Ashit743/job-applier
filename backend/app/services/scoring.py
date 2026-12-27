@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import math
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -518,11 +519,23 @@ def _matches_skill(haystack: str, skill: str) -> bool:
     return False
 
 
+_REQ_HEADING_RE = re.compile(
+    r"(?im)^[ \t#*•-]{0,4}(?:what you bring|what we(?:'re| are) looking for|"
+    r"skills\s*(?:&|and)\s*(?:experience|abilities|qualifications)|"
+    r"skills,\s*attitude and knowledge|skills,\s*and abilities|"
+    r"required qualifications|basic qualifications|minimum qualifications|"
+    r"must[- ]have(?:s)?|qualifications|requirements)\b[^\n]{0,40}:?\s*$"
+)
+
+
 def extract_requirements_section(jd_raw: str) -> str:
     """Isolate Qualifications / Requirements / What You Bring section so marketing fluff doesn't fool scoring."""
     text = jd_raw or ""
     if len(text) < 400:
         return text
+    heading_match = _REQ_HEADING_RE.search(text)
+    if heading_match is not None:
+        return text[heading_match.start() : heading_match.start() + 3500]
     low = text.lower()
     markers = (
         "what you bring",
@@ -534,6 +547,9 @@ def extract_requirements_section(jd_raw: str) -> str:
         "skills and abilities",
         "required qualifications",
         "basic qualifications",
+        "minimum qualifications",
+        "must-haves",
+        "must haves",
         "must-have",
         "must have",
         "qualifications:",
@@ -545,11 +561,10 @@ def extract_requirements_section(jd_raw: str) -> str:
     for m in markers:
         idx = low.find(m)
         if idx >= 0 and (best_idx == -1 or idx < best_idx):
-            # Ignore early heading words inside first 40 chars if a better section marker follows
             best_idx = idx
     if best_idx >= 0:
-        return text[best_idx : best_idx + 2000]
-    return text[:2000]
+        return text[best_idx : best_idx + 3500]
+    return text[:2500]
 
 
 def extract_min_yoe(jd_raw: str, title: str = "") -> int | None:
@@ -691,13 +706,19 @@ def _parse_max_salary_inr(salary_text: str) -> int | None:
 
 
 _YOE_CLAIM_RE = re.compile(
-    r"\b(?:meets?|satisf(?:y|ies)|matches?|fits?|fulfills?|exceeds?|has|with\s+your|your)\s+"
-    r"(?:the\s+|all\s+|required\s+|minimum\s+)?"
-    r"(\d{1,2}(?:\.\d)?)\s*\+?\s*(?:[-–]\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?|[-–]?year)\b",
+    r"\b(?:meets?|satisf(?:y|ies)|matches?|fits?|fulfills?|exceeds?|comfortably\s+(?:meets?|fits?)|has|with\s+your|your)\s+"
+    r"(?:the\s+|this\s+|all\s+)?(?:minimum\s+|required\s+|stated\s+|role's\s+)?(?:(?:>=|≥)\s*|at\s+least\s+)?"
+    r"(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:(?:[-–]|\s+to\s+)\s*\d{1,2}(?:\.\d+)?\s*\+?\s*)?[-\s]*(?:years?|yrs?|y\b)",
+    re.I,
+)
+_YOE_RANGE_FIT_RE = re.compile(
+    r"\b(?:fits?|within)\s+(?:the\s+)?(?:(?:>=|≥)\s*|at\s+least\s+)?"
+    r"(\d{1,2}(?:\.\d+)?)\s*(?:[-–]|\s+to\s+)\s*\d{1,2}(?:\.\d+)?[-\s]*(?:years?|yrs?|y\b)",
     re.I,
 )
 _YOE_NEGATION_RE = re.compile(
-    r"\b(?:not|doesn'?t|didn'?t|don'?t|cannot|can'?t|unable\s+to|fails?\s+to|below|short\s+of|under)\s*$",
+    r"\b(?:not|never|doesn'?t|does\s+not|didn'?t|did\s+not|don'?t|do\s+not|cannot|can'?t|"
+    r"fails?\s+to|failed\s+to|unable\s+to|below|under|short\s+of|hardly|barely)\b[^,.;!?]{0,16}$",
     re.I,
 )
 
@@ -717,19 +738,23 @@ def flag_ai_yoe_hallucination(
     except (TypeError, ValueError):
         return ai_verdict
     claimed: float | None = None
-    for m in _YOE_CLAIM_RE.finditer(verdict_text):
-        left = verdict_text[max(0, m.start() - 20) : m.start()]
-        if _YOE_NEGATION_RE.search(left):
-            continue
-        val = float(m.group(1))
-        if val >= yoe + 1.0 and (claimed is None or val > claimed):
-            claimed = val
+    for pat in (_YOE_CLAIM_RE, _YOE_RANGE_FIT_RE):
+        for m in pat.finditer(verdict_text):
+            left = verdict_text[max(0, m.start() - 32) : m.start()]
+            if _YOE_NEGATION_RE.search(left):
+                continue
+            try:
+                val = float(m.group(1))
+            except ValueError:
+                continue
+            if val >= yoe + 1.0 and (claimed is None or val > claimed):
+                claimed = val
     if claimed is None:
         return ai_verdict
     updated = dict(ai_verdict)
     note = f" [Note: verify YOE — your profile is {yoe:g}y]"
     updated["yoe_warning"] = f"Verdict claims candidate meets {claimed:g}+y, but profile is {yoe:g}y."
-    if "[Note: verify YOE" not in verdict_text and "[Note: candidate has " not in verdict_text:
+    if "[Note: verify YOE" not in verdict_text and "[Note: candidate has" not in verdict_text:
         updated["verdict"] = f"{verdict_text.rstrip()}{note}"
     return updated
 
@@ -748,6 +773,8 @@ def _compute_acceptability(
     min_yoe: int | None,
     ai_verdict: dict[str, Any] | None = None,
     cfg: "PersonalConfig | None" = None,
+    comp_tier: str = "",
+    est_25l_plus: bool = False,
 ) -> tuple[int, list[str]]:
     eff = _eff_cfg(cfg)
     ai_cap = int(eff.ai_mismatch_score_cap) if eff is not None else 25
@@ -769,19 +796,25 @@ def _compute_acceptability(
         dt = date_posted if date_posted.tzinfo else date_posted.replace(tzinfo=timezone.utc)
         age_days = max(0, (datetime.now(timezone.utc) - dt).days)
         if age_days <= fresh_days:
-            pts += 20.0
+            pts += 16.0
             reasons.append(f"Very fresh ({age_days}d old).")
         elif age_days <= 7:
-            pts += 16.0
+            pts += 13.0
             reasons.append(f"Recent ({age_days}d old).")
         elif age_days <= 14:
-            pts += 10.0
+            pts += 9.0
         elif age_days <= 21:
-            pts += 5.0
-        else:
+            pts += 6.0
+        elif age_days <= 45:
+            pts += 3.0
+        elif age_days <= 60:
+            pts += 0.0
             reasons.append(f"Older posting ({age_days}d old).")
+        else:
+            pts -= 4.0
+            reasons.append(f"Evergreen/older posting ({age_days}d old).")
     else:
-        pts += 8.0
+        pts += 4.0
 
     if primary_apply_kind == "direct_ats":
         pts += 14.0
@@ -798,15 +831,20 @@ def _compute_acceptability(
         pts -= 16.0
         reasons.append("Unverified or early-stage company.")
 
-    cand_yoe = float(profile.years_experience or (eff.candidate_yoe if eff is not None else 4))
+    cand_yoe = (
+        float(profile.years_experience)
+        if profile.years_experience is not None
+        else float(eff.candidate_yoe if eff is not None else 4.0)
+    )
     if min_yoe is not None:
-        if min_yoe <= cand_yoe:
+        yoe_gap = min_yoe - cand_yoe
+        if yoe_gap <= 0:
             pts += 14.0
             reasons.append(f"YOE ({min_yoe}+ yrs) squarely matches your {cand_yoe:g} yrs.")
-        elif min_yoe == cand_yoe + 1:
+        elif yoe_gap <= 1.0:
             pts += 8.0
-            reasons.append(f"YOE ({min_yoe}+ yrs) is a slight +1 yr stretch.")
-        elif min_yoe == cand_yoe + 2:
+            reasons.append(f"YOE ({min_yoe}+ yrs) is a slight +{yoe_gap:g} yr stretch.")
+        elif yoe_gap <= 2.0:
             pts -= 6.0
             reasons.append(f"Stretch ({min_yoe}+ yrs vs your {cand_yoe:g} yrs — best via referral).")
         else:
@@ -827,14 +865,19 @@ def _compute_acceptability(
         pts -= 25.0
         reasons.append("JD mentions Tier-1/IIT college restriction.")
 
+    parsed_max = _parse_max_salary_inr(salary_text)
     min_sal_floor = profile.salary_min or (eff.target_min_lpa * 100_000 if eff is not None else None)
     if min_sal_floor and (profile.salary_currency or "INR").upper() == "INR":
-        parsed_max = _parse_max_salary_inr(salary_text)
         if parsed_max and parsed_max < min_sal_floor:
             pts -= 25.0
             reasons.append(
                 f"Listed max comp (₹{parsed_max/100_000:.0f}L) is below ₹{min_sal_floor/100_000:.0f}L floor."
             )
+    if (not (salary_text or "").strip() or parsed_max is None) and (
+        est_25l_plus or comp_tier in {"tier1_35_plus", "strong_tier2_25_42", "tier2_25_45"}
+    ):
+        pts += 4.0
+        reasons.append("Est. ≥₹25L comp tier.")
 
     min_jd_chars = int(eff.min_jd_chars_for_ai) if eff is not None else 300
     if len((jd_raw or "").strip()) < min_jd_chars:
@@ -858,9 +901,13 @@ def score_job(
     company_type: str = "unknown",
     existing_ai_verdict: dict[str, Any] | None = None,
     cfg: "PersonalConfig | None" = None,
+    comp_tier: str = "",
+    est_25l_plus: bool = False,
+    embedding_sim: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Scoring v5: Requirements-section language gate + configurable YOE ceiling + JD specialty disqualifiers."""
+    """Scoring v6: Heading-anchored requirements + gap-based YOE + smooth freshness + bounded embedding signal."""
     eff = _eff_cfg(cfg)
+    emb_out = round(float(embedding_sim), 4) if embedding_sim is not None else None
     if not profile:
         return 0, {
             "matched_skills": [],
@@ -871,22 +918,38 @@ def score_job(
             "acceptance_reasons": [],
             "min_yoe": None,
             "ai_verdict": existing_ai_verdict,
+            "rule_score": 0,
+            "score_version": "v6",
+            "yoe_gap": None,
+            "comp_tier": comp_tier,
+            "embedding_sim": emb_out,
         }
 
     blocked_companies = [c for c in _load_list(profile.blocked_companies_json) if c]
-    comp_low = (company_name or "").lower()
-    for b in blocked_companies:
-        if _contains_phrase(comp_low, b):
-            return 0, {
-                "matched_skills": [],
-                "missing_skills": [],
-                "reasons": [f"Company '{company_name}' matches blocked entry '{b}'."],
-                "blocked": True,
-                "acceptance_score": 0,
-                "acceptance_reasons": ["Blocked company."],
-                "min_yoe": None,
-                "ai_verdict": existing_ai_verdict,
-            }
+    comp_low = (company_name or "").strip().lower()
+    if blocked_companies:
+        from .classifier import _matches_company_token
+        from .company_intel import canonicalize_company_name
+
+        comp_canon = canonicalize_company_name(company_name)
+        comp_candidates = [comp_low] if not comp_canon or comp_canon == comp_low else [comp_low, comp_canon]
+        for b in blocked_companies:
+            if any(_matches_company_token(c, b) for c in comp_candidates):
+                return 0, {
+                    "matched_skills": [],
+                    "missing_skills": [],
+                    "reasons": [f"Company '{company_name}' matches blocked entry '{b}'."],
+                    "blocked": True,
+                    "acceptance_score": 0,
+                    "acceptance_reasons": ["Blocked company."],
+                    "min_yoe": None,
+                    "ai_verdict": existing_ai_verdict,
+                    "rule_score": 0,
+                    "score_version": "v6",
+                    "yoe_gap": None,
+                    "comp_tier": comp_tier,
+                    "embedding_sim": emb_out,
+                }
 
     skills = _load_list(profile.skills_json)
     target_roles = _load_list(profile.target_roles_json)
@@ -903,11 +966,17 @@ def score_job(
             "acceptance_reasons": [],
             "min_yoe": None,
             "ai_verdict": existing_ai_verdict,
+            "rule_score": 50,
+            "score_version": "v6",
+            "yoe_gap": None,
+            "comp_tier": comp_tier,
+            "embedding_sim": emb_out,
         }
 
     req_sec = extract_requirements_section(jd_raw)
     req_hay = f"{title}\n{req_sec}".lower()
     full_hay = f"{title}\n{jd_raw}".lower()
+    skill_hay = req_hay if len((jd_raw or "").strip()) >= 400 else full_hay
     loc_low = (location or "").lower()
     title_low = (title or "").lower()
     reasons: list[str] = []
@@ -989,21 +1058,37 @@ def score_job(
             lang_pts = 30.0
             reasons.append("Primary profile stack found in requirements.")
 
-    # 3. Supporting Skills & Resume Architecture Concepts (25 pts)
+    # 3. Supporting Skills & Resume Architecture Concepts (25 pts) — scoped to req_hay (fallback full_hay for <400c JDs)
     matched_skills: list[str] = []
     missing_skills: list[str] = []
     for skill in skills:
-        if _matches_skill(full_hay, skill):
+        if _matches_skill(skill_hay, skill):
             matched_skills.append(skill)
         elif skill.lower() in HIGH_PRIORITY_SKILLS:
             missing_skills.append(skill)
 
-    arch_hits = [t for t in RESUME_ARCHITECTURE_TERMS if t in full_hay]
+    arch_hits = [t for t in RESUME_ARCHITECTURE_TERMS if t in skill_hay]
     if len(skills) <= 6:
         skill_pts = 25.0 * min(1.0, len(matched_skills) / max(1, len(skills)))
     else:
         skill_pts = 13.0 * min(1.0, len(matched_skills) / 6.0)
         skill_pts += 12.0 * min(1.0, len(arch_hits) / 4.0)
+
+    parsed_req = parse_structured_requirements(title, jd_raw, existing_ai_verdict)
+    pref_skills = parsed_req.get("skills_preferred") or []
+    pref_matched = [
+        s for s in pref_skills
+        if any(
+            ps.lower() == s.lower()
+            or _matches_skill(ps.lower(), s)
+            or _matches_skill(s.lower(), ps)
+            for ps in skills
+        )
+    ]
+    if pref_matched:
+        skill_pts = min(25.0, skill_pts + min(3.0, float(len(pref_matched))))
+        reasons.append(f"Preferred skills match: {', '.join(pref_matched[:4])}.")
+    skill_pts = min(25.0, skill_pts)
     if arch_hits:
         reasons.append(f"Resume concepts: {', '.join(arch_hits[:5])}.")
 
@@ -1031,13 +1116,41 @@ def score_job(
     else:
         loc_pts += 12.0
 
-    final_score = max(0, min(100, round(role_pts + lang_pts + skill_pts + loc_pts)))
+    has_competing_cap = (
+        user_has_node_profile
+        and len(jd_raw or "") > 100
+        and (
+            ts_only_frontend
+            or (has_competing and not (has_node_backend or has_py_req or (has_ts_req and not ts_only_frontend)))
+        )
+    )
+    embed_pts = 0.0
+    if (
+        embedding_sim is not None
+        and not mismatch_hit
+        and company_type != "service"
+        and not has_competing_cap
+        and (lang_pts == 4.0 or (len(jd_raw or "") >= 300 and lang_pts >= 0.0))
+    ):
+        sim_val = float(embedding_sim)
+        if math.isfinite(sim_val):
+            embed_pts = max(0.0, min(8.0, ((sim_val - 0.35) / 0.50) * 8.0))
+            if embed_pts > 0.0:
+                reasons.append(f"Semantic similarity +{embed_pts:.1f} pts ({sim_val:.2f}).")
+
+    final_score = max(0, min(100, round(role_pts + lang_pts + skill_pts + loc_pts + embed_pts)))
     if mismatch_hit:
         final_score = min(final_score, 32)
-    elif user_has_node_profile and len(jd_raw or "") > 100 and (ts_only_frontend or (has_competing and not (has_node_backend or has_py_req or (has_ts_req and not ts_only_frontend)))):
+    elif has_competing_cap:
         final_score = min(final_score, 40)
 
-    cand_yoe = float(profile.years_experience or (eff.candidate_yoe if eff is not None else 4))
+    rule_score = final_score
+
+    cand_yoe = (
+        float(profile.years_experience)
+        if profile.years_experience is not None
+        else float(eff.candidate_yoe if eff is not None else 4.0)
+    )
     annotated_verdict = flag_ai_yoe_hallucination(existing_ai_verdict, cand_yoe)
 
     # If a Gemini AI verifier verdict exists, blend/surface it explicitly!
@@ -1068,6 +1181,8 @@ def score_job(
         min_yoe=min_yoe,
         ai_verdict=annotated_verdict,
         cfg=eff,
+        comp_tier=comp_tier,
+        est_25l_plus=est_25l_plus,
     )
 
     return final_score, {
@@ -1079,4 +1194,9 @@ def score_job(
         "acceptance_reasons": acc_reasons,
         "min_yoe": min_yoe,
         "ai_verdict": annotated_verdict,
+        "rule_score": rule_score,
+        "score_version": "v6",
+        "yoe_gap": round(min_yoe - cand_yoe, 1) if min_yoe is not None else None,
+        "comp_tier": comp_tier,
+        "embedding_sim": emb_out,
     }

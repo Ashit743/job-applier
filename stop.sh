@@ -22,4 +22,4 @@ for port in 8000 5173; do
   fi
 done
 
-echo "Stopped Job Applier servers on ports 8000 and 5173."
+echo "Stopped RoleSignal servers on ports 8000 and 5173."

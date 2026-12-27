@@ -1,5 +1,5 @@
 /* ============================================================================
-   Clean-Slate Redesign (R1 + R2 + R3) — Job Applier & Career Hub
+   Clean-Slate Redesign (R1 + R2 + R3) — RoleSignal
    Calm, high-craft tonal elevation inspired by Linear, Attio & Google Workspace.
    Loaded after index.css; reuses theme variables for Light & Dark modes.
    ============================================================================ */
@@ -10,33 +10,39 @@
   --rd-hairline-strong: rgba(15, 23, 42, 0.14);
   --rd-elevated: #fcfdff;
   --rd-row-selected: #eef4ff;
+  --rd-row-selected-hover: #e3edff;
+  --rd-row-selected-ring: rgba(11, 87, 208, 0.18);
   --rd-bar-neutral: #64748b;
   --rd-bar-muted: #cbd5e1;
   --rd-bar-track: rgba(15, 23, 42, 0.06);
   --rd-mark-bg: rgba(19, 115, 51, 0.13);
   --rd-mark-text: #0d5524;
-  --rd-backdrop: rgba(15, 23, 42, 0.36);
+  --rd-backdrop: var(--backdrop, rgba(15, 23, 42, 0.36));
   --rd-shadow-float: 0 20px 48px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08);
   --rd-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03);
   --rd-scroll-thumb: rgba(15, 23, 42, 0.16);
   --rd-scroll-thumb-hover: rgba(15, 23, 42, 0.28);
+  --rd-edge-shadow: rgba(15, 23, 42, 0.14);
 }
 
 [data-theme="dark"] {
   --rd-hairline: rgba(255, 255, 255, 0.08);
   --rd-hairline-strong: rgba(255, 255, 255, 0.15);
   --rd-elevated: #1d1f24;
-  --rd-row-selected: rgba(138, 180, 248, 0.12);
+  --rd-row-selected: rgba(138, 180, 248, 0.14);
+  --rd-row-selected-hover: rgba(138, 180, 248, 0.2);
+  --rd-row-selected-ring: rgba(138, 180, 248, 0.32);
   --rd-bar-neutral: #7c8698;
   --rd-bar-muted: #3b404b;
   --rd-bar-track: rgba(255, 255, 255, 0.07);
   --rd-mark-bg: rgba(125, 211, 154, 0.18);
   --rd-mark-text: #b8f0c8;
-  --rd-backdrop: rgba(0, 0, 0, 0.62);
+  --rd-backdrop: var(--backdrop, rgba(0, 0, 0, 0.62));
   --rd-shadow-float: 0 24px 60px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.4);
   --rd-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
   --rd-scroll-thumb: rgba(255, 255, 255, 0.16);
   --rd-scroll-thumb-hover: rgba(255, 255, 255, 0.28);
+  --rd-edge-shadow: rgba(0, 0, 0, 0.42);
 }
 
 /* Soften nested borders slightly for tonal elevation inside .content */
@@ -52,7 +58,7 @@
   box-shadow: none;
 }
 
-/* Calm focus-visible styling across redesign controls */
+/* Calm focus-visible styling across redesign controls (forced-colors safe) */
 .rd-cmd-trigger:focus-visible,
 .rd-palette-item:focus-visible,
 .rd-channel-pill:focus-visible,
@@ -61,9 +67,32 @@
 .rd-split-row:focus-visible,
 .rd-apps-rejected-toggle:focus-visible,
 .rd-settings-rail-item:focus-visible,
-.rd-apps-tabs button:focus-visible {
-  outline: none;
+.rd-apps-tabs button:focus-visible,
+.rd-sidebar-task-link:focus-visible,
+.rd-sidebar-task-dismiss:focus-visible,
+button.rd-card:focus-visible,
+.rd-card[role="button"]:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   box-shadow: var(--focus-ring);
+}
+@media (forced-colors: active) {
+  .rd-cmd-trigger:focus-visible,
+  .rd-palette-item:focus-visible,
+  .rd-channel-pill:focus-visible,
+  .rd-sheet-close:focus-visible,
+  .rd-focus-row:focus-visible,
+  .rd-split-row:focus-visible,
+  .rd-apps-rejected-toggle:focus-visible,
+  .rd-settings-rail-item:focus-visible,
+  .rd-apps-tabs button:focus-visible,
+  .rd-sidebar-task-link:focus-visible,
+  .rd-sidebar-task-dismiss:focus-visible,
+  button.rd-card:focus-visible,
+  .rd-card[role="button"]:focus-visible {
+    outline: 2px solid Highlight;
+    box-shadow: none;
+  }
 }
 
 /* Subtle custom scrollbars for split panes & palette */
@@ -163,6 +192,116 @@
   margin-left: auto;
 }
 
+/* Unified sidebar background task banner (sync + Gemini AI verify) */
+.rd-sidebar-task-banner {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rd-sidebar-task {
+  width: 100%;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  border: 1px solid var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-soft-text);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.rd-sidebar-task.is-success {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success);
+}
+.rd-sidebar-task.is-warning {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+.rd-sidebar-task.is-error {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.rd-sidebar-task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rd-sidebar-task-link {
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rd-sidebar-task-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rd-sidebar-task-dismiss {
+  background: transparent;
+  border: none;
+  min-width: 28px;
+  min-height: 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+.rd-sidebar-task-dismiss:hover {
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.rd-sidebar-task-detail {
+  font-size: 10.5px;
+  line-height: 1.35;
+  opacity: 0.92;
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rd-sidebar-task-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.rd-sidebar-task-bar > div {
+  height: 100%;
+  background: currentColor;
+  transition: width 0.25s ease;
+}
+
 /* ============================================================================
    Main Content Layout Modes
    ============================================================================ */
@@ -179,24 +318,40 @@
   overflow: hidden;
 }
 
-.content.apps-board-mode {
-  padding: 16px 24px 14px;
+.content.table-mode {
+  padding: 16px 24px 40px;
   max-width: none;
   width: 100%;
   min-width: 0;
-  height: calc(100vh - var(--rd-topbar-h));
-  max-height: calc(100vh - var(--rd-topbar-h));
+}
+
+.rd-table-shell {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  gap: 14px;
+  min-width: 0;
+  width: 100%;
 }
-.content.apps-board-mode .rd-apps {
-  flex: 1 1 0%;
+
+.content.apps-board-mode {
+  padding: 16px 24px 28px;
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: visible;
+}
+.content.apps-board-mode .rd-apps,
+.content.apps-board-mode > div {
+  flex: 0 0 auto;
   min-height: 0;
   min-width: 0;
   max-width: none;
   display: flex;
   flex-direction: column;
+  gap: 16px;
 }
 .content.apps-board-mode .rd-apps-header,
 .content.apps-board-mode .rd-apps-tabs,
@@ -205,8 +360,21 @@
   flex-shrink: 0;
 }
 .content.apps-board-mode .kanban-wrap {
-  flex: 1 1 0%;
-  min-height: 320px;
+  height: clamp(420px, 66vh, 720px);
+  max-height: calc(100vh - 200px);
+  min-height: 360px;
+  flex: 0 0 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-right: 16px;
+  scroll-padding-right: 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rd-scroll-thumb) transparent;
+  background:
+    linear-gradient(to right, var(--bg) 28%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--bg) 28%, transparent) right center / 24px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--rd-edge-shadow), transparent) left center / 14px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--rd-edge-shadow), transparent) right center / 14px 100% no-repeat scroll;
 }
 
 /* ============================================================================
@@ -221,13 +389,15 @@
   box-shadow: var(--rd-shadow-card);
   min-width: 0;
 }
-
-.rd-card-subtle {
-  background: var(--surface-alt);
-  border: 1px solid var(--rd-hairline);
-  border-radius: var(--radius-sm);
-  padding: 14px 16px;
-  min-width: 0;
+button.rd-card,
+.rd-card[role="button"] {
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+button.rd-card:hover,
+.rd-card[role="button"]:hover {
+  border-color: var(--primary);
+  background: var(--row-hover);
 }
 
 .rd-card-header {
@@ -257,10 +427,11 @@
   font-size: 12.5px;
 }
 
-.rd-divider {
-  border: none;
-  border-top: 1px solid var(--rd-hairline);
-  margin: 0;
+.rd-inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .rd-empty {
@@ -315,7 +486,7 @@
 .rd-palette-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 120;
+  z-index: var(--z-palette);
   background: var(--rd-backdrop);
   backdrop-filter: blur(4px);
   display: flex;
@@ -481,7 +652,7 @@
   border: 1px solid var(--rd-hairline-strong);
   background: var(--surface-alt);
   color: var(--text-subtle);
-  font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono-font);
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
@@ -513,13 +684,13 @@
 }
 
 /* ============================================================================
-   Applied Capture Micro-Sheet
+   Unified Modal Sheet (AddJob, ImportAlert, AppliedCapture, etc.)
    ============================================================================ */
 
 .rd-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 110;
+  z-index: var(--z-modal);
   background: var(--rd-backdrop);
   backdrop-filter: blur(3px);
   display: flex;
@@ -530,8 +701,8 @@
 
 .rd-sheet {
   width: 100%;
-  max-width: 520px;
-  max-height: min(90vh, 720px);
+  max-width: 540px;
+  max-height: min(92vh, 780px);
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -541,13 +712,22 @@
   overflow: hidden;
   animation: rd-pop-in 0.14s ease-out;
 }
+.rd-sheet-sm {
+  max-width: 420px;
+}
+.rd-sheet-md {
+  max-width: 540px;
+}
+.rd-sheet-lg {
+  max-width: 680px;
+}
 
 .rd-sheet-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 22px 14px;
+  padding: 16px 22px 12px;
   border-bottom: 1px solid var(--rd-hairline);
   flex-shrink: 0;
 }
@@ -558,6 +738,11 @@
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text);
+}
+.rd-sheet-title-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .rd-sheet-sub {
   margin: 3px 0 0;
@@ -572,8 +757,8 @@
   flex: 1;
 }
 .rd-sheet-close {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-pill);
   border: none;
   background: transparent;
@@ -589,34 +774,49 @@
   color: var(--text);
 }
 
-.rd-sheet-form {
+.rd-sheet-form,
+.rd-compact-form {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  flex: 1;
+  gap: 12px;
+  min-width: 0;
 }
 
 .rd-sheet-body {
-  padding: 18px 22px;
+  padding: 16px 22px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
-.rd-sheet-grid {
+.rd-sheet-grid,
+.rd-form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px 12px;
+}
+.rd-form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.rd-form-grid-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 10px 12px;
 }
 
 .rd-sheet-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
-.rd-sheet-field label {
+.rd-sheet-field label,
+.rd-field-label {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
@@ -646,11 +846,12 @@
 }
 
 .rd-channel-pill {
+  min-height: 28px;
   border: 1px solid var(--rd-hairline-strong);
   background: var(--surface-alt);
   color: var(--text-muted);
   border-radius: var(--radius-pill);
-  padding: 5px 12px;
+  padding: 4px 12px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -730,8 +931,15 @@
   background: var(--row-hover);
 }
 .rd-focus-metric:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
   box-shadow: inset var(--focus-ring);
+}
+@media (forced-colors: active) {
+  .rd-focus-metric:focus-visible {
+    outline: 2px solid Highlight;
+    box-shadow: none;
+  }
 }
 .rd-focus-metric + .rd-focus-metric {
   border-left: 1px solid var(--rd-hairline);
@@ -926,6 +1134,11 @@
   font-weight: 500;
   color: var(--text);
 }
+.rd-bar-count-wide {
+  width: auto;
+  min-width: 82px;
+  white-space: nowrap;
+}
 
 /* ============================================================================
    Split-Pane Pipeline (Independent Left Queue & Right Reading Pane)
@@ -944,10 +1157,15 @@
 .rd-split-toolbar {
   flex-shrink: 0;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
+  width: 100%;
   min-width: 0;
+}
+.rd-split-toolbar > .quick-pills,
+.rd-split-toolbar > .toolbar {
+  margin-bottom: 0;
 }
 
 .rd-split-panes {
@@ -998,6 +1216,11 @@
 }
 .rd-split-row.selected {
   background: var(--rd-row-selected);
+  border-left-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--rd-row-selected-ring);
+}
+.rd-split-row.selected:hover {
+  background: var(--rd-row-selected-hover);
   border-left-color: var(--primary);
 }
 
@@ -1099,13 +1322,13 @@
   position: sticky;
   top: 0;
   z-index: 4;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
   padding: 10px 20px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   border-top: 1px solid var(--rd-hairline);
   border-bottom: 1px solid var(--rd-hairline);
   backdrop-filter: blur(8px);
@@ -1201,10 +1424,9 @@
 
 .rd-referrer-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   padding: 12px 14px;
   background: var(--surface-alt);
   border: 1px solid var(--rd-hairline);
@@ -1252,9 +1474,9 @@
 
 .rd-apps-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   padding: 12px 16px;
   transition: background 0.12s ease;
   min-width: 0;
@@ -1286,7 +1508,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  min-height: 28px;
+  padding: 5px 12px;
   border: 1px solid var(--rd-hairline-strong);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -1299,19 +1522,6 @@
 .rd-apps-rejected-toggle:hover {
   background: var(--surface-hover);
   color: var(--text);
-}
-
-.rd-apps-ref-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--info);
-  background: var(--info-soft);
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  white-space: nowrap;
 }
 
 /* ============================================================================
@@ -1424,7 +1634,12 @@
   }
   .rd-settings-rail-item {
     width: auto;
+    min-height: 36px;
     white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .rd-settings-rail-item span {
+    display: inline;
   }
 }
 
@@ -1443,7 +1658,10 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(220px, 42%) minmax(0, 1fr);
   }
-  .rd-sheet-grid {
+  .rd-sheet-grid,
+  .rd-form-grid-2,
+  .rd-form-grid-3,
+  .rd-form-grid-split {
     grid-template-columns: minmax(0, 1fr);
   }
   .rd-focus-metric + .rd-focus-metric {

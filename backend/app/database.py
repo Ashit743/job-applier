@@ -46,6 +46,10 @@ _JOBSOURCE_V6_COLUMNS = [
     ("sub_source", "TEXT"),
 ]
 
+_JOB_V6_COLUMNS = [
+    ("skip_reason", "TEXT DEFAULT ''"),
+]
+
 _COMPANY_V5_COLUMNS = [
     ("last_job_seen_at", "DATETIME"),
     ("roles_matched_ever", "INTEGER DEFAULT 0"),
@@ -118,6 +122,7 @@ def _migrate_sqlite_columns() -> None:
         return
     with engine.begin() as conn:
         _add_missing_columns(conn, "job", _JOB_V2_COLUMNS)
+        _add_missing_columns(conn, "job", _JOB_V6_COLUMNS)
         _add_missing_columns(conn, "jobsource", _JOBSOURCE_V6_COLUMNS)
         _add_missing_columns(conn, "company", _COMPANY_V5_COLUMNS)
         _add_missing_columns(conn, "application", _APPLICATION_V5_COLUMNS)
@@ -133,6 +138,7 @@ _SQLITE_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_job_jd_fingerprint ON job(jd_fingerprint)",
     "CREATE INDEX IF NOT EXISTS idx_job_sub_source ON job(sub_source)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_type_key ON companycatalogentry(entry_type, key)",
+    "CREATE INDEX IF NOT EXISTS idx_embedding_type_id ON embeddingcache(entity_type, entity_id)",
 ]
 
 

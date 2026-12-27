@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Briefcase, Building2, CornerDownLeft, Search, Zap } from 'lucide-react';
 import type { Company, Job } from '../types';
+import { getAtsLabel } from '../utils/jobMeta';
+import { useBodyScrollLock } from './ModalSheet';
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface CommandPaletteAction {
   id: string;
@@ -42,10 +47,13 @@ export function CommandPalette(props: {
   const { open, onClose, actions, jobs, companies, onSelectJob, onSelectCompany } = props;
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const prevFocusedRef = useRef<HTMLElement | null>(null);
   const executedRef = useRef(false);
+
+  useBodyScrollLock(open);
 
   // Reset state and manage focus when opening / closing
   useEffect(() => {
@@ -111,7 +119,7 @@ export function CommandPalette(props: {
             group: 'Companies',
             kind: 'company',
             label: company.name,
-            sublabel: [company.ats_type, company.job_count > 0 ? `${company.job_count} roles` : '']
+            sublabel: [getAtsLabel(company.ats_type), company.job_count > 0 ? `${company.job_count} roles` : '']
               .filter(Boolean)
               .join(' · '),
             onSelect: () => onSelectCompany(company),
@@ -167,10 +175,33 @@ export function CommandPalette(props: {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       onClose();
+      return;
+    }
+    if (e.key === 'Tab' && dialogRef.current) {
+      const focusables = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+      );
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !dialogRef.current.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
       return;
     }
     if (e.key === 'ArrowDown') {
@@ -203,6 +234,8 @@ export function CommandPalette(props: {
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="rd-palette"
         role="dialog"
         aria-modal="true"

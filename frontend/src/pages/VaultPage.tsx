@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Download, Plus, Star, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Download, Eye, EyeOff, Plus, Star, Trash2, Upload } from 'lucide-react';
 import { api } from '../api';
 import type { AnswerBankItem, Profile, ResumeVariant } from '../types';
+import { InlineConfirm } from '../components/InlineConfirm';
+import { safeHttpUrl } from '../utils/urls';
 
 export type VaultSubTab = 'profile' | 'resumes' | 'answers';
 
@@ -23,6 +25,32 @@ const splitCsv = (str: string) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+const srOnlyStyle: React.CSSProperties = {
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  padding: 0,
+  margin: -1,
+  overflow: 'hidden',
+  clip: 'rect(0, 0, 0, 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+};
+
+function maskEmail(raw: string): string {
+  const trimmed = (raw || '').trim();
+  const at = trimmed.indexOf('@');
+  if (at <= 0) return trimmed ? '•••' : '';
+  return `${trimmed[0]}***@${trimmed.slice(at + 1)}`;
+}
+
+function maskPhone(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  if (!digits) return raw ? '•••' : '';
+  const tail = digits.slice(-4);
+  return `••••••${tail}`;
+}
+
 export function VaultPage({
   profile,
   resumes,
@@ -33,6 +61,7 @@ export function VaultPage({
   onRefresh,
   notify,
 }: Props) {
+  const idPrefix = useId();
   const [localSubTab, setLocalSubTab] = useState<VaultSubTab>(controlledSubTab ?? 'profile');
   useEffect(() => {
     if (controlledSubTab) setLocalSubTab(controlledSubTab);
@@ -49,12 +78,15 @@ export function VaultPage({
   const [isDirty, setIsDirty] = useState(false);
   const isDirtyRef = useRef(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [showPii, setShowPii] = useState(false);
 
   // Resume form
   const [rvName, setRvName] = useState('');
   const [rvFocus, setRvFocus] = useState('');
   const [rvNotes, setRvNotes] = useState('');
   const [rvDefault, setRvDefault] = useState(false);
+  const [expandedNoteIds, setExpandedNoteIds] = useState<Set<number>>(() => new Set());
+  const [focusedUploadId, setFocusedUploadId] = useState<number | null>(null);
 
   // Answer bank form
   const [ansQ, setAnsQ] = useState('');
@@ -150,6 +182,15 @@ export function VaultPage({
     }
   };
 
+  const toggleNoteExpanded = (id: number) => {
+    setExpandedNoteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const handleCreateAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ansQ.trim()) return;
@@ -180,80 +221,190 @@ export function VaultPage({
     }
   };
 
+  const handleDeleteResume = async (rv: ResumeVariant) => {
+    try {
+      await api.deleteResume(rv.id);
+      notify('Deleted.');
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete resume', true);
+    }
+  };
+
+  const handleDeleteAnswer = async (item: AnswerBankItem) => {
+    try {
+      await api.deleteAnswer(item.id);
+      notify('Answer removed.');
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete answer', true);
+    }
+  };
+
   return (
     <div className={embedded ? 'rd-embedded' : undefined} style={embedded ? { display: 'flex', flexDirection: 'column', gap: 14 } : undefined}>
-      <div className="tabs" style={embedded ? { marginBottom: 0 } : undefined}>
-        <button className={`tab-btn ${subTab === 'profile' ? 'active' : ''}`} onClick={() => setSubTab('profile')}>
+      <div
+        className="tabs"
+        role="tablist"
+        aria-label="Profile and vault sections"
+        style={embedded ? { marginBottom: 0 } : undefined}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'profile'}
+          aria-controls={`${idPrefix}-panel-profile`}
+          id={`${idPrefix}-tab-profile`}
+          className={`tab-btn ${subTab === 'profile' ? 'active' : ''}`}
+          onClick={() => setSubTab('profile')}
+        >
           Candidate Profile &amp; Preferences
         </button>
-        <button className={`tab-btn ${subTab === 'resumes' ? 'active' : ''}`} onClick={() => setSubTab('resumes')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'resumes'}
+          aria-controls={`${idPrefix}-panel-resumes`}
+          id={`${idPrefix}-tab-resumes`}
+          className={`tab-btn ${subTab === 'resumes' ? 'active' : ''}`}
+          onClick={() => setSubTab('resumes')}
+        >
           Resume Vault ({resumes.length})
         </button>
-        <button className={`tab-btn ${subTab === 'answers' ? 'active' : ''}`} onClick={() => setSubTab('answers')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'answers'}
+          aria-controls={`${idPrefix}-panel-answers`}
+          id={`${idPrefix}-tab-answers`}
+          className={`tab-btn ${subTab === 'answers' ? 'active' : ''}`}
+          onClick={() => setSubTab('answers')}
+        >
           Answer Bank ({answers.length})
         </button>
       </div>
 
       {subTab === 'profile' && form && (
-        <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <form
+          id={`${idPrefix}-panel-profile`}
+          role="tabpanel"
+          aria-labelledby={`${idPrefix}-tab-profile`}
+          onSubmit={handleSaveProfile}
+          style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+        >
           <div className="card">
-            <h3 className="card-title">Identity &amp; Links (used by Extension Autofill)</h3>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <h3 className="card-title" style={{ margin: 0 }}>Identity &amp; Links</h3>
+              {(form.email || form.phone) && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  aria-pressed={showPii}
+                  aria-label={showPii ? 'Mask email and phone' : 'Reveal email and phone for editing'}
+                  onClick={() => setShowPii((v) => !v)}
+                  style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+                >
+                  {showPii ? <EyeOff size={13} /> : <Eye size={13} />}
+                  {showPii ? 'Hide contact info' : 'Reveal & edit contact info'}
+                </button>
+              )}
+            </div>
             <div className="field-grid">
               <div className="field">
-                <label>Full Name</label>
-                <input value={form.full_name} onChange={(e) => updateForm({ full_name: e.target.value })} />
+                <label htmlFor={`${idPrefix}-full-name`}>Full Name</label>
+                <input id={`${idPrefix}-full-name`} value={form.full_name} onChange={(e) => updateForm({ full_name: e.target.value })} />
               </div>
               <div className="field">
-                <label>Email</label>
-                <input type="email" value={form.email} onChange={(e) => updateForm({ email: e.target.value })} />
+                <label htmlFor={`${idPrefix}-email`}>Email</label>
+                {!showPii && form.email ? (
+                  <div
+                    style={{
+                      height: 'var(--control-h)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '0 12px',
+                      border: '1px solid var(--border)',
+                      borderRadius: 10,
+                      background: 'var(--surface-alt)',
+                      fontSize: 13,
+                      color: 'var(--text-muted)',
+                    }}
+                    aria-label="Masked email address"
+                  >
+                    <span>{maskEmail(form.email)}</span>
+                  </div>
+                ) : (
+                  <input id={`${idPrefix}-email`} type="email" value={form.email} onChange={(e) => updateForm({ email: e.target.value })} />
+                )}
               </div>
               <div className="field">
-                <label>Phone</label>
-                <input value={form.phone} onChange={(e) => updateForm({ phone: e.target.value })} />
+                <label htmlFor={`${idPrefix}-phone`}>Phone</label>
+                {!showPii && form.phone ? (
+                  <div
+                    style={{
+                      height: 'var(--control-h)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '0 12px',
+                      border: '1px solid var(--border)',
+                      borderRadius: 10,
+                      background: 'var(--surface-alt)',
+                      fontSize: 13,
+                      color: 'var(--text-muted)',
+                    }}
+                    aria-label="Masked phone number"
+                  >
+                    <span>{maskPhone(form.phone)}</span>
+                  </div>
+                ) : (
+                  <input id={`${idPrefix}-phone`} value={form.phone} onChange={(e) => updateForm({ phone: e.target.value })} />
+                )}
               </div>
               <div className="field">
-                <label>Current Location</label>
-                <input value={form.location} onChange={(e) => updateForm({ location: e.target.value })} placeholder="Bengaluru, India" />
+                <label htmlFor={`${idPrefix}-location`}>Current Location</label>
+                <input id={`${idPrefix}-location`} value={form.location} onChange={(e) => updateForm({ location: e.target.value })} placeholder="Bengaluru, India" />
               </div>
               <div className="field">
-                <label>LinkedIn URL</label>
-                <input value={form.linkedin_url} onChange={(e) => updateForm({ linkedin_url: e.target.value })} />
+                <label htmlFor={`${idPrefix}-linkedin`}>LinkedIn URL</label>
+                <input id={`${idPrefix}-linkedin`} value={form.linkedin_url} onChange={(e) => updateForm({ linkedin_url: e.target.value })} />
               </div>
               <div className="field">
-                <label>GitHub URL</label>
-                <input value={form.github_url} onChange={(e) => updateForm({ github_url: e.target.value })} />
+                <label htmlFor={`${idPrefix}-github`}>GitHub URL</label>
+                <input id={`${idPrefix}-github`} value={form.github_url} onChange={(e) => updateForm({ github_url: e.target.value })} />
               </div>
               <div className="field">
-                <label>Portfolio / Website</label>
-                <input value={form.portfolio_url} onChange={(e) => updateForm({ portfolio_url: e.target.value })} />
+                <label htmlFor={`${idPrefix}-portfolio`}>Portfolio / Website</label>
+                <input id={`${idPrefix}-portfolio`} value={form.portfolio_url} onChange={(e) => updateForm({ portfolio_url: e.target.value })} />
               </div>
               <div className="field">
-                <label>Current Company</label>
-                <input value={form.current_company} onChange={(e) => updateForm({ current_company: e.target.value })} />
+                <label htmlFor={`${idPrefix}-company`}>Current Company</label>
+                <input id={`${idPrefix}-company`} value={form.current_company} onChange={(e) => updateForm({ current_company: e.target.value })} />
               </div>
               <div className="field">
-                <label>Current Title</label>
-                <input value={form.current_title} onChange={(e) => updateForm({ current_title: e.target.value })} />
+                <label htmlFor={`${idPrefix}-title`}>Current Title</label>
+                <input id={`${idPrefix}-title`} value={form.current_title} onChange={(e) => updateForm({ current_title: e.target.value })} />
               </div>
               <div className="field">
-                <label>Work Authorization</label>
-                <input value={form.work_authorization} onChange={(e) => updateForm({ work_authorization: e.target.value })} placeholder="Authorized to work in India" />
+                <label htmlFor={`${idPrefix}-auth`}>Work Authorization</label>
+                <input id={`${idPrefix}-auth`} value={form.work_authorization} onChange={(e) => updateForm({ work_authorization: e.target.value })} placeholder="Authorized to work in India" />
               </div>
             </div>
             <div className="field" style={{ marginTop: 12 }}>
-              <label>Headline</label>
-              <input value={form.headline} onChange={(e) => updateForm({ headline: e.target.value })} placeholder="Backend & Full-Stack Engineer" />
+              <label htmlFor={`${idPrefix}-headline`}>Headline</label>
+              <input id={`${idPrefix}-headline`} value={form.headline} onChange={(e) => updateForm({ headline: e.target.value })} placeholder="Backend & Full-Stack Engineer" />
             </div>
             <div className="field" style={{ marginTop: 12 }}>
-              <label>Short Summary / Elevator Pitch</label>
-              <textarea rows={3} value={form.summary} onChange={(e) => updateForm({ summary: e.target.value })} />
+              <label htmlFor={`${idPrefix}-summary`}>Short Summary / Elevator Pitch</label>
+              <textarea id={`${idPrefix}-summary`} rows={3} value={form.summary} onChange={(e) => updateForm({ summary: e.target.value })} />
             </div>
             <div style={{ display: 'flex', gap: 18, marginTop: 12, flexWrap: 'wrap' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', minHeight: 28 }}>
                 <input type="checkbox" checked={form.requires_sponsorship} onChange={(e) => updateForm({ requires_sponsorship: e.target.checked })} />
                 Requires visa sponsorship
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', minHeight: 28 }}>
                 <input type="checkbox" checked={form.willing_to_relocate} onChange={(e) => updateForm({ willing_to_relocate: e.target.checked })} />
                 Willing to relocate
               </label>
@@ -264,8 +415,9 @@ export function VaultPage({
             <h3 className="card-title">Scoring &amp; Matching Preferences</h3>
             <div className="field-grid">
               <div className="field">
-                <label>Years of Experience</label>
+                <label htmlFor={`${idPrefix}-yoe`}>Years of Experience</label>
                 <input
+                  id={`${idPrefix}-yoe`}
                   type="number"
                   step="0.5"
                   value={form.years_experience ?? ''}
@@ -273,24 +425,25 @@ export function VaultPage({
                 />
               </div>
               <div className="field">
-                <label>Notice Period</label>
-                <input value={form.notice_period} onChange={(e) => updateForm({ notice_period: e.target.value })} placeholder="30 days / Immediate" />
+                <label htmlFor={`${idPrefix}-notice`}>Notice Period</label>
+                <input id={`${idPrefix}-notice`} value={form.notice_period} onChange={(e) => updateForm({ notice_period: e.target.value })} placeholder="30 days / Immediate" />
               </div>
               <div className="field">
-                <label>Target Roles (comma separated)</label>
-                <input value={rolesText} onChange={(e) => { markDirty(); setRolesText(e.target.value); }} placeholder="Backend Engineer, Software Engineer, Full Stack Engineer" />
+                <label htmlFor={`${idPrefix}-target-roles`}>Target Roles (comma separated)</label>
+                <input id={`${idPrefix}-target-roles`} value={rolesText} onChange={(e) => { markDirty(); setRolesText(e.target.value); }} placeholder="Backend Engineer, Software Engineer, Full Stack Engineer" />
               </div>
               <div className="field">
-                <label>Core Skills (comma separated)</label>
-                <input value={skillsText} onChange={(e) => { markDirty(); setSkillsText(e.target.value); }} placeholder="Python, TypeScript, React, FastAPI, PostgreSQL" />
+                <label htmlFor={`${idPrefix}-skills`}>Core Skills (comma separated)</label>
+                <input id={`${idPrefix}-skills`} value={skillsText} onChange={(e) => { markDirty(); setSkillsText(e.target.value); }} placeholder="Python, TypeScript, React, FastAPI, PostgreSQL" />
               </div>
               <div className="field">
-                <label>Preferred Locations (comma separated)</label>
-                <input value={locsText} onChange={(e) => { markDirty(); setLocsText(e.target.value); }} placeholder="Bengaluru, Remote, Hyderabad" />
+                <label htmlFor={`${idPrefix}-locs`}>Preferred Locations (comma separated)</label>
+                <input id={`${idPrefix}-locs`} value={locsText} onChange={(e) => { markDirty(); setLocsText(e.target.value); }} placeholder="Bengaluru, Remote, Hyderabad" />
               </div>
               <div className="field">
-                <label>Blocked Companies</label>
+                <label htmlFor={`${idPrefix}-blocked-summary`}>Blocked Companies</label>
                 <div
+                  id={`${idPrefix}-blocked-summary`}
                   style={{
                     minHeight: 'var(--control-h)',
                     display: 'flex',
@@ -310,28 +463,29 @@ export function VaultPage({
                     <strong>{(form.blocked_companies ?? []).length}</strong> blocked{' '}
                     {(form.blocked_companies ?? []).length === 1 ? 'company' : 'companies'} configured
                   </span>
-                  <a href="#/config" style={{ fontWeight: 500 }}>
-                    Manage in Configuration &rarr;
+                  <a href="#/settings/blocklist" style={{ fontWeight: 500 }}>
+                    Manage in Blocklist &rarr;
                   </a>
                 </div>
               </div>
               <div className="field">
-                <label>Minimum Expected Compensation</label>
+                <label htmlFor={`${idPrefix}-salary-min`}>Minimum Expected Compensation</label>
                 <input
+                  id={`${idPrefix}-salary-min`}
                   type="number"
                   value={form.salary_min ?? ''}
                   onChange={(e) => updateForm({ salary_min: e.target.value === '' ? null : Number(e.target.value) })}
                 />
               </div>
               <div className="field">
-                <label>Currency</label>
-                <input value={form.salary_currency} onChange={(e) => updateForm({ salary_currency: e.target.value })} placeholder="INR / USD" />
+                <label htmlFor={`${idPrefix}-salary-currency`}>Currency</label>
+                <input id={`${idPrefix}-salary-currency`} value={form.salary_currency} onChange={(e) => updateForm({ salary_currency: e.target.value })} placeholder="INR / USD" />
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 14, marginTop: 12, alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 14, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
               <span className="muted" style={{ fontWeight: 600 }}>Preferred Work Modes:</span>
               {['remote', 'hybrid', 'onsite'].map((m) => (
-                <label key={m} style={{ display: 'flex', alignItems: 'center', gap: 5, textTransform: 'capitalize', cursor: 'pointer' }}>
+                <label key={m} style={{ display: 'flex', alignItems: 'center', gap: 5, textTransform: 'capitalize', cursor: 'pointer', minHeight: 28 }}>
                   <input type="checkbox" checked={form.work_modes.includes(m)} onChange={() => toggleWorkMode(m)} />
                   {m}
                 </label>
@@ -343,20 +497,20 @@ export function VaultPage({
             <h3 className="card-title">Optional EEO Defaults</h3>
             <div className="field-grid">
               <div className="field">
-                <label>Gender</label>
-                <input value={form.gender} onChange={(e) => updateForm({ gender: e.target.value })} placeholder="Prefer not to say" />
+                <label htmlFor={`${idPrefix}-gender`}>Gender</label>
+                <input id={`${idPrefix}-gender`} value={form.gender} onChange={(e) => updateForm({ gender: e.target.value })} placeholder="Prefer not to say" />
               </div>
               <div className="field">
-                <label>Ethnicity</label>
-                <input value={form.ethnicity} onChange={(e) => updateForm({ ethnicity: e.target.value })} placeholder="Optional" />
+                <label htmlFor={`${idPrefix}-ethnicity`}>Ethnicity</label>
+                <input id={`${idPrefix}-ethnicity`} value={form.ethnicity} onChange={(e) => updateForm({ ethnicity: e.target.value })} placeholder="Optional" />
               </div>
               <div className="field">
-                <label>Veteran Status</label>
-                <input value={form.veteran_status} onChange={(e) => updateForm({ veteran_status: e.target.value })} placeholder="Optional" />
+                <label htmlFor={`${idPrefix}-veteran`}>Veteran Status</label>
+                <input id={`${idPrefix}-veteran`} value={form.veteran_status} onChange={(e) => updateForm({ veteran_status: e.target.value })} placeholder="Optional" />
               </div>
               <div className="field">
-                <label>Disability Status</label>
-                <input value={form.disability_status} onChange={(e) => updateForm({ disability_status: e.target.value })} placeholder="Optional" />
+                <label htmlFor={`${idPrefix}-disability`}>Disability Status</label>
+                <input id={`${idPrefix}-disability`} value={form.disability_status} onChange={(e) => updateForm({ disability_status: e.target.value })} placeholder="Optional" />
               </div>
             </div>
           </div>
@@ -371,25 +525,30 @@ export function VaultPage({
       )}
 
       {subTab === 'resumes' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div
+          id={`${idPrefix}-panel-resumes`}
+          role="tabpanel"
+          aria-labelledby={`${idPrefix}-tab-resumes`}
+          style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+        >
           <form onSubmit={handleCreateResume} className="card">
             <h3 className="card-title">Create Resume Variant</h3>
             <div className="field-grid">
               <div className="field">
-                <label>Variant Name *</label>
-                <input value={rvName} onChange={(e) => setRvName(e.target.value)} placeholder="Backend Python v2" required />
+                <label htmlFor={`${idPrefix}-rv-name`}>Variant Name *</label>
+                <input id={`${idPrefix}-rv-name`} value={rvName} onChange={(e) => setRvName(e.target.value)} placeholder="Backend Python v2" required />
               </div>
               <div className="field">
-                <label>Role Focus</label>
-                <input value={rvFocus} onChange={(e) => setRvFocus(e.target.value)} placeholder="Backend / Distributed Systems" />
+                <label htmlFor={`${idPrefix}-rv-focus`}>Role Focus</label>
+                <input id={`${idPrefix}-rv-focus`} value={rvFocus} onChange={(e) => setRvFocus(e.target.value)} placeholder="Backend / Distributed Systems" />
               </div>
               <div className="field">
-                <label>Notes</label>
-                <input value={rvNotes} onChange={(e) => setRvNotes(e.target.value)} placeholder="Highlights API scaling metrics" />
+                <label htmlFor={`${idPrefix}-rv-notes`}>Notes</label>
+                <input id={`${idPrefix}-rv-notes`} value={rvNotes} onChange={(e) => setRvNotes(e.target.value)} placeholder="Highlights API scaling metrics" />
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 12 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', minHeight: 28 }}>
                 <input type="checkbox" checked={rvDefault} onChange={(e) => setRvDefault(e.target.checked)} />
                 Set as default resume
               </label>
@@ -403,10 +562,10 @@ export function VaultPage({
             <table>
               <thead>
                 <tr>
-                  <th>Name</th>
+                  <th style={{ maxWidth: 460 }}>Name</th>
                   <th>Role Focus</th>
                   <th>File</th>
-                  <th style={{ width: 280 }}>Actions</th>
+                  <th style={{ width: 240 }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -415,74 +574,138 @@ export function VaultPage({
                     <td colSpan={4} className="empty-state">No resume variants yet.</td>
                   </tr>
                 ) : (
-                  resumes.map((rv) => (
-                    <tr key={rv.id}>
-                      <td>
-                        <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                          {rv.name}
-                          {rv.is_default && <span className="badge" style={{ background: 'var(--primary-soft)', color: 'var(--primary-soft-text)' }}>Default</span>}
-                        </div>
-                        {rv.notes && <div className="muted">{rv.notes}</div>}
-                      </td>
-                      <td>{rv.role_focus || '—'}</td>
-                      <td className="muted">
-                        {rv.has_file && rv.file_name
-                          ? `${rv.file_name} (${Math.max(1, Math.round((rv.file_size || 0) / 1024))} KB)`
-                          : 'No file uploaded'}
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-                            <Upload size={13} /> Upload
-                            <input
-                              type="file"
-                              accept=".pdf,.doc,.docx,.txt,.md"
-                              style={{ display: 'none' }}
-                              onChange={(e) => handleUploadFile(rv.id, e.target.files?.[0])}
-                            />
-                          </label>
-                          {rv.has_file && (
-                            <a href={`/api/resumes/${rv.id}/download`} className="btn btn-sm" target="_blank" rel="noreferrer">
-                              <Download size={13} />
-                            </a>
-                          )}
-                          {!rv.is_default && (
-                            <button
-                              className="btn btn-sm"
-                              onClick={async () => {
-                                try {
-                                  await api.updateResume(rv.id, { is_default: true });
-                                  notify(`Set ${rv.name} as default.`);
-                                  onRefresh();
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Failed to set default resume', true);
+                  resumes.map((rv) => {
+                    const isExpanded = expandedNoteIds.has(rv.id);
+                    const needsToggle = Boolean(rv.notes && (rv.notes.length > 100 || rv.notes.includes('\n')));
+                    const downloadHref =
+                      rv.has_file && typeof window !== 'undefined'
+                        ? safeHttpUrl(new URL(`/api/resumes/${rv.id}/download`, window.location.origin).toString())
+                        : null;
+                    const uploadInputId = `${idPrefix}-upload-${rv.id}`;
+                    return (
+                      <tr key={rv.id}>
+                        <td style={{ maxWidth: 460, minWidth: 200 }}>
+                          <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span>{rv.name}</span>
+                            {rv.is_default && <span className="badge" style={{ background: 'var(--primary-soft)', color: 'var(--primary-soft-text)' }}>Default</span>}
+                          </div>
+                          {rv.notes && (
+                            <div style={{ marginTop: 2 }}>
+                              <div
+                                className="muted"
+                                style={
+                                  isExpanded
+                                    ? { whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12.5 }
+                                    : {
+                                        display: '-webkit-box',
+                                        WebkitLineClamp: 2,
+                                        WebkitBoxOrient: 'vertical',
+                                        overflow: 'hidden',
+                                        wordBreak: 'break-word',
+                                        fontSize: 12.5,
+                                      }
                                 }
-                              }}
-                              title="Make default"
-                            >
-                              <Star size={13} />
-                            </button>
+                              >
+                                {rv.notes}
+                              </div>
+                              {needsToggle && (
+                                <button
+                                  type="button"
+                                  className="btn-link"
+                                  aria-expanded={isExpanded}
+                                  aria-label={`${isExpanded ? 'Show less' : 'Show full'} notes for ${rv.name}`}
+                                  onClick={() => toggleNoteExpanded(rv.id)}
+                                  style={{ fontSize: 11.5, marginTop: 2, minHeight: 24, padding: 0 }}
+                                >
+                                  {isExpanded ? 'Show less' : 'Show full'}
+                                </button>
+                              )}
+                            </div>
                           )}
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            style={{ color: 'var(--danger)' }}
-                            onClick={async () => {
-                              if (!window.confirm(`Delete resume variant "${rv.name}"?`)) return;
-                              try {
-                                await api.deleteResume(rv.id);
-                                notify('Deleted.');
-                                onRefresh();
-                              } catch (err) {
-                                notify(err instanceof Error ? err.message : 'Failed to delete resume', true);
-                              }
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td>{rv.role_focus || '—'}</td>
+                        <td className="muted">
+                          {rv.has_file && rv.file_name
+                            ? `${rv.file_name} (${Math.max(1, Math.round((rv.file_size || 0) / 1024))} KB)`
+                            : 'No file uploaded'}
+                        </td>
+                        <td>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <label
+                              htmlFor={uploadInputId}
+                              className="btn btn-sm"
+                              style={{
+                                cursor: 'pointer',
+                                position: 'relative',
+                                minHeight: 28,
+                                boxShadow: focusedUploadId === rv.id ? 'var(--focus-ring)' : undefined,
+                                borderColor: focusedUploadId === rv.id ? 'var(--primary)' : undefined,
+                              }}
+                            >
+                              <Upload size={13} /> Upload
+                              <input
+                                id={uploadInputId}
+                                type="file"
+                                accept=".pdf,.doc,.docx,.txt,.md"
+                                aria-label={`Upload resume file for ${rv.name}`}
+                                style={srOnlyStyle}
+                                onFocus={() => setFocusedUploadId(rv.id)}
+                                onBlur={() => setFocusedUploadId((curr) => (curr === rv.id ? null : curr))}
+                                onChange={(e) => {
+                                  const f = e.currentTarget.files?.[0];
+                                  e.currentTarget.value = '';
+                                  void handleUploadFile(rv.id, f);
+                                }}
+                              />
+                            </label>
+                            {downloadHref && (
+                              <a
+                                href={downloadHref}
+                                className="btn btn-sm"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Download ${rv.file_name || rv.name}`}
+                                title="Download file"
+                                style={{ minWidth: 28, minHeight: 28, padding: '0 8px' }}
+                              >
+                                <Download size={13} />
+                              </a>
+                            )}
+                            {!rv.is_default && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={`Set ${rv.name} as default resume`}
+                                onClick={async () => {
+                                  try {
+                                    await api.updateResume(rv.id, { is_default: true });
+                                    notify(`Set ${rv.name} as default.`);
+                                    onRefresh();
+                                  } catch (err) {
+                                    notify(err instanceof Error ? err.message : 'Failed to set default resume', true);
+                                  }
+                                }}
+                                title="Make default"
+                                style={{ minWidth: 28, minHeight: 28, padding: '0 8px' }}
+                              >
+                                <Star size={13} />
+                              </button>
+                            )}
+                            <InlineConfirm
+                              label={<Trash2 size={14} />}
+                              confirmLabel="Delete"
+                              cancelLabel="Cancel"
+                              variant="ghost"
+                              size="sm"
+                              ariaLabel={`Delete resume variant ${rv.name}`}
+                              title={`Delete ${rv.name}`}
+                              onConfirm={() => handleDeleteResume(rv)}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -491,21 +714,26 @@ export function VaultPage({
       )}
 
       {subTab === 'answers' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div
+          id={`${idPrefix}-panel-answers`}
+          role="tabpanel"
+          aria-labelledby={`${idPrefix}-tab-answers`}
+          style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+        >
           <form onSubmit={handleCreateAnswer} className="card">
             <h3 className="card-title">Add Reusable Screening Answer</h3>
             <div className="field-grid">
               <div className="field">
-                <label>Question Prompt *</label>
-                <input value={ansQ} onChange={(e) => setAnsQ(e.target.value)} placeholder="Describe a complex system you built" required />
+                <label htmlFor={`${idPrefix}-ans-q`}>Question Prompt *</label>
+                <input id={`${idPrefix}-ans-q`} value={ansQ} onChange={(e) => setAnsQ(e.target.value)} placeholder="Describe a complex system you built" required />
               </div>
               <div className="field">
-                <label>Match Keywords (for extension autofill)</label>
-                <input value={ansKw} onChange={(e) => setAnsKw(e.target.value)} placeholder="complex,architecture,scale,project" />
+                <label htmlFor={`${idPrefix}-ans-kw`}>Match Keywords</label>
+                <input id={`${idPrefix}-ans-kw`} value={ansKw} onChange={(e) => setAnsKw(e.target.value)} placeholder="complex,architecture,scale,project" />
               </div>
               <div className="field">
-                <label>Category</label>
-                <select value={ansCategory} onChange={(e) => setAnsCategory(e.target.value)}>
+                <label htmlFor={`${idPrefix}-ans-cat`}>Category</label>
+                <select id={`${idPrefix}-ans-cat`} value={ansCategory} onChange={(e) => setAnsCategory(e.target.value)}>
                   <option value="general">General</option>
                   <option value="motivation">Motivation</option>
                   <option value="logistics">Logistics</option>
@@ -515,8 +743,8 @@ export function VaultPage({
               </div>
             </div>
             <div className="field" style={{ marginTop: 10 }}>
-              <label>Answer</label>
-              <textarea rows={3} value={ansText} onChange={(e) => setAnsText(e.target.value)} placeholder="Write your verified reusable answer..." />
+              <label htmlFor={`${idPrefix}-ans-text`}>Answer</label>
+              <textarea id={`${idPrefix}-ans-text`} rows={3} value={ansText} onChange={(e) => setAnsText(e.target.value)} placeholder="Write your verified reusable answer..." />
             </div>
             <button type="submit" className="btn btn-primary btn-sm" style={{ marginTop: 10 }}>
               <Plus size={14} /> Save Answer
@@ -528,16 +756,7 @@ export function VaultPage({
               key={item.id}
               item={item}
               onSave={(val) => handleInlineAnswerSave(item, val)}
-              onDelete={async () => {
-                if (!window.confirm(`Delete answer "${item.question}"?`)) return;
-                try {
-                  await api.deleteAnswer(item.id);
-                  notify('Answer removed.');
-                  onRefresh();
-                } catch (err) {
-                  notify(err instanceof Error ? err.message : 'Failed to delete answer', true);
-                }
-              }}
+              onDelete={() => handleDeleteAnswer(item)}
             />
           ))}
         </div>
@@ -553,8 +772,9 @@ function AnswerCard({
 }: {
   item: AnswerBankItem;
   onSave: (val: string) => void;
-  onDelete: () => void;
+  onDelete: () => Promise<void> | void;
 }) {
+  const fieldId = useId();
   const [val, setVal] = useState(item.answer);
   useEffect(() => setVal(item.answer), [item.answer]);
 
@@ -562,21 +782,38 @@ function AnswerCard({
     <div className="card">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 8 }}>
         <div>
-          <div style={{ fontWeight: 600 }}>{item.question}</div>
+          <label htmlFor={fieldId} style={{ fontWeight: 600, display: 'block', cursor: 'pointer' }}>
+            {item.question}
+          </label>
           <div className="muted">
             Category: {item.category} {item.keywords_csv ? `· Keywords: ${item.keywords_csv}` : ''}
           </div>
         </div>
-        <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={onDelete}>
-          <Trash2 size={14} />
-        </button>
+        <InlineConfirm
+          label={<Trash2 size={14} />}
+          confirmLabel="Delete"
+          cancelLabel="Cancel"
+          variant="ghost"
+          size="sm"
+          ariaLabel={`Delete answer for ${item.question}`}
+          title="Delete answer"
+          onConfirm={onDelete}
+        />
       </div>
       <div className="field">
-        <textarea rows={3} value={val} onChange={(e) => setVal(e.target.value)} placeholder="Fill in your reusable answer..." />
+        <textarea
+          id={fieldId}
+          rows={3}
+          value={val}
+          aria-label={`Answer text for ${item.question}`}
+          onChange={(e) => setVal(e.target.value)}
+          placeholder="Fill in your reusable answer..."
+        />
       </div>
       <button
+        type="button"
         className="btn btn-sm"
-        style={{ marginTop: 8 }}
+        style={{ marginTop: 8, minHeight: 28 }}
         disabled={val === item.answer}
         onClick={() => onSave(val)}
       >

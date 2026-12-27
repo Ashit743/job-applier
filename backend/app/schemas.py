@@ -34,6 +34,7 @@ JobStatus = Literal[
     "skipped",
 ]
 WorkMode = Literal["remote", "hybrid", "onsite", "unknown"]
+SkipReason = Literal["", "stack", "yoe", "company", "comp", "work_mode", "location", "role", "stale", "other"]
 
 
 # --- Profile & Vault ---
@@ -190,6 +191,7 @@ class SyncResult(BaseModel):
 # --- Jobs & Applications ---
 class JobCreate(BaseModel):
     company_name: str
+    canonical_company: str = ""
     title: str
     url: str
     apply_url: str = ""
@@ -224,6 +226,7 @@ class JobUpdate(BaseModel):
     ats_type: Optional[AtsType] = None
     jd_raw: Optional[str] = None
     status: Optional[JobStatus] = None
+    skip_reason: Optional[SkipReason] = None
     tags_csv: Optional[str] = None
     notes: Optional[str] = None
     follow_up_at: Optional[datetime] = None
@@ -244,12 +247,20 @@ class MatchDetails(BaseModel):
     acceptance_reasons: list[str] = Field(default_factory=list)
     min_yoe: Optional[int] = None
     ai_verdict: Optional[dict[str, Any]] = None
+    rule_score: Optional[int] = None
+    score_version: str = ""
+    yoe_gap: Optional[float] = None
+    comp_tier: str = ""
+    embedding_sim: Optional[float] = None
+    recommended_resume_id: Optional[int] = None
+    recommended_resume_name: str = ""
 
 
 class JobRead(BaseModel):
     id: int
     company_id: Optional[int]
     company_name: str
+    canonical_company: str = ""
     title: str
     location: str
     work_mode: str
@@ -268,6 +279,7 @@ class JobRead(BaseModel):
     jd_raw: str
     jd_len: Optional[int] = None
     status: str
+    skip_reason: str = ""
     match_score: int
     match_details: MatchDetails
     tags_csv: str

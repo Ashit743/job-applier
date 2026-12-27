@@ -111,4 +111,4 @@ if ($frontendReady) {
 } else {
     Write-Host "Frontend is still starting; open http://127.0.0.1:5173 once Vite prints Ready." -ForegroundColor Yellow
 }
-Write-Host "Job Applier is running! Use ./stop.sh (macOS/Linux) or .\stop.ps1 (Windows) to stop." -ForegroundColor Yellow
+Write-Host "RoleSignal is running! Use ./stop.sh (macOS/Linux) or .\stop.ps1 (Windows) to stop." -ForegroundColor Yellow

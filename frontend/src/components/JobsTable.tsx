@@ -1,6 +1,9 @@
 import { Fragment, memo, useMemo } from 'react';
 import { ExternalLink, Star, X } from 'lucide-react';
 import { JOB_STATUSES, type Job, type JobStatus } from '../types';
+import { safeHttpUrl } from '../utils/urls';
+import { formatAge } from '../utils/dates';
+import { getScoreTone } from '../utils/jobMeta';
 import { isFreshDays, isGoTrackJob, isVerifiedTier } from '../utils/jobFilters';
 import { AtsBadge } from './StatusBadge';
 
@@ -16,17 +19,6 @@ interface Props {
   onExpandCompany?: (companyKey: string) => void;
 }
 
-function formatAge(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const ms = Date.now() - new Date(iso).getTime();
-  if (Number.isNaN(ms) || ms < 0) return 'Today';
-  const days = Math.floor(ms / 86_400_000);
-  if (days === 0) return 'Today';
-  if (days === 1) return '1d';
-  if (days < 30) return `${days}d`;
-  return `${Math.floor(days / 30)}mo`;
-}
-
 function compactLocation(location: string, workMode: string): string {
   const mode = workMode && workMode !== 'unknown' ? workMode.charAt(0).toUpperCase() + workMode.slice(1) : '';
   const isBlr = /bengaluru|bangalore|\bblr\b/i.test(location || '');
@@ -34,6 +26,13 @@ function compactLocation(location: string, workMode: string): string {
   if (isBlr) return 'BLR';
   if (mode) return mode;
   return location || '—';
+}
+
+function getScoreBadgeColors(score: number): { background: string; color: string } {
+  const tone = getScoreTone(score);
+  if (tone === 'high') return { background: 'var(--success-soft)', color: 'var(--success)' };
+  if (tone === 'mid') return { background: 'var(--warning-soft)', color: 'var(--warning)' };
+  return { background: 'var(--danger-soft)', color: 'var(--danger)' };
 }
 
 interface JobRowProps {
@@ -60,23 +59,87 @@ const JobRow = memo(function JobRow({
   const jdLen = job.jd_len ?? (job.jd_raw || '').trim().length;
   const isShortlisted = job.status === 'shortlisted' || job.status === 'tailored';
   const isDiscovered = job.status === 'discovered';
-  const acc = job.match_details?.acceptance_score ?? 0;
-  const accStyle = acc >= 75
-    ? { background: 'var(--success-soft)', color: 'var(--success)' }
-    : acc >= 55
-      ? { background: 'var(--warning-soft)', color: 'var(--warning)' }
-      : { background: 'var(--danger-soft)', color: 'var(--danger)' };
-  const aiLabel = job.match_details?.ai_verdict
-    ? ` · AI: ${job.match_details.ai_verdict.is_true_match ? 'Match' : 'Mismatch'} (${job.match_details.ai_verdict.fit_score}%)`
-    : '';
-  const tooltip = [
-    `Acceptability Chance: ${acc}%`,
-    `Rule Match: ${job.match_score}%${aiLabel}`,
-    ...(job.match_details?.acceptance_reasons || []),
-  ].join(' • ');
+  const md = job.match_details;
+  const av = md?.ai_verdict;
+  const acc = md?.acceptance_score ?? job.match_score;
+  const accStyle = getScoreBadgeColors(acc);
+  const freshnessText = job.enrichment?.freshness_flag
+    ? job.enrichment.freshness_flag.replace(/_/g, ' ')
+    : formatAge(job.date_posted || job.discovered_at);
+
+  const tooltipParts: string[] = [
+    `Best Chance: ${acc}%`,
+    `Rule: ${md?.rule_score ?? job.match_score}%`,
+  ];
+  if (md?.rule_score != null && md.rule_score !== job.match_score) {
+    tooltipParts.push(`Fit: ${job.match_score}%`);
+  }
+  if (av) {
+    tooltipParts.push(
+      `AI: ${av.is_true_match ? 'Match' : 'Mismatch'} (${av.fit_score}%${av.confidence ? ` · ${av.confidence}` : ''})`,
+    );
+  }
+  tooltipParts.push(`Freshness: ${freshnessText}`);
+  if (md?.yoe_gap != null) {
+    tooltipParts.push(`YOE gap: ${md.yoe_gap > 0 ? `+${md.yoe_gap}y` : `${md.yoe_gap}y`}`);
+  }
+  if (md?.embedding_sim != null) {
+    tooltipParts.push(`Resume sim: ${Math.round(md.embedding_sim * 100)}%`);
+  }
+  if (md?.acceptance_reasons?.length) {
+    tooltipParts.push(...md.acceptance_reasons);
+  }
+  const tooltip = tooltipParts.join(' • ');
+
   const isFresh = isFreshDays(job, 3);
-  const isGoodFresh = job.match_score >= 70 && job.match_details?.ai_verdict?.is_true_match !== false && isVerifiedTier(job);
+  const isGoodFresh = job.match_score >= 70 && av?.is_true_match !== false && isVerifiedTier(job);
   const isGo = isGoTrackJob(job);
+  const applyUrl = safeHttpUrl(job.apply_url || job.canonical_url);
+
+  const compText = job.enrichment?.comp_band_lpa
+    ? job.enrichment.comp_source === 'jd_listed'
+      ? job.enrichment.comp_band_lpa
+      : `Est. ${job.enrichment.comp_band_lpa}`
+    : job.salary_text || '';
+
+  const aiBadge = (() => {
+    if (!av) {
+      const isThin = jdLen < 300;
+      const isEligible = job.status === 'discovered' && job.is_active !== false && job.company_type !== 'service';
+      if (!isEligible) return null;
+      return (
+        <span
+          className="badge"
+          style={{ background: 'var(--surface-alt)', color: 'var(--text-subtle)', fontSize: 10, flexShrink: 0 }}
+          title={isThin ? 'No full JD (<300 chars) found — skipped from Gemini verification' : 'Queued for paced Gemini full-JD verification'}
+        >
+          {isThin ? 'No JD · Skip AI' : 'AI: Pending'}
+        </span>
+      );
+    }
+    if (!av.is_true_match) {
+      return (
+        <span
+          className="badge"
+          style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10, flexShrink: 0 }}
+          title={av.verdict}
+        >
+          AI: Mismatch{av.verification_basis === 'stub_metadata' ? ' · Title' : ''}
+        </span>
+      );
+    }
+    return (
+      <span
+        className="badge"
+        style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10, flexShrink: 0 }}
+        title={av.verdict}
+      >
+        AI: Match{av.verification_basis === 'stub_metadata' ? ' · Title' : ''}
+      </span>
+    );
+  })();
+
+  const metaTitle = [job.company_name, job.company_type, compText].filter(Boolean).join(' · ');
 
   return (
     <Fragment>
@@ -86,28 +149,30 @@ const JobRow = memo(function JobRow({
             type="checkbox"
             checked={selected}
             onChange={() => onToggleSelect(job.id)}
-            aria-label={`Select ${job.title}`}
+            aria-label={`Select ${job.title} at ${job.company_name}`}
           />
         </td>
-        <td>
-          <div style={{ fontWeight: 600, color: 'var(--text)', lineHeight: 1.35 }}>
-            {job.title}
+        <td style={{ minWidth: 0, maxWidth: 480 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 6px', fontWeight: 600, color: 'var(--text)', lineHeight: 1.35 }}>
+            <span>{job.title}</span>
             {isFresh && isGoodFresh && isDiscovered ? (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10 }}
+                style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10 }}
                 title="Fresh top match (≤3d) · Best apply window in India: 9:00–10:30 AM IST"
               >
                 Fresh · Top
               </span>
             ) : isFresh ? (
-              <span className="badge" style={{ marginLeft: 6, background: 'var(--primary-soft)', color: 'var(--primary-soft-text)', fontSize: 10 }}>Fresh</span>
+              <span className="badge" style={{ background: 'var(--primary-soft)', color: 'var(--primary-soft-text)', fontSize: 10 }}>
+                Fresh
+              </span>
             ) : null}
             {isGo && (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--info-soft)', color: 'var(--info)', fontSize: 10 }}
-                title="Preserved in Go / Future Track (AI mismatch stays accurate until you add prod Go)"
+                style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 10 }}
+                title="Preserved in Go / Future Track"
               >
                 Go · Learn
               </span>
@@ -115,7 +180,7 @@ const JobRow = memo(function JobRow({
             {(job.enrichment?.evergreen_risk || job.enrichment?.freshness_flag === 'evergreen_60d_plus') && (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 10 }}
+                style={{ background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 10 }}
                 title={job.enrichment?.evergreen_reason || 'Posted >60 days ago — may be evergreen/slow-moving'}
               >
                 {job.enrichment?.evergreen_risk ? 'Evergreen' : '60d+'}
@@ -124,8 +189,8 @@ const JobRow = memo(function JobRow({
             {(job.enrichment?.jd_completeness === 'short' || (!job.enrichment?.jd_completeness && jdLen < 300)) && (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 10 }}
-                title="Snippet <300 chars — run Enrich Thin JDs or open posting before verifying"
+                style={{ background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 10 }}
+                title="Snippet <300 chars — fetch or paste full JD before verifying"
               >
                 Short JD
               </span>
@@ -133,7 +198,7 @@ const JobRow = memo(function JobRow({
             {job.enrichment?.healthcare_edge && (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10 }}
+                style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10 }}
                 title={`Matches your Healthcare/Pharma domain edge: ${(job.enrichment.healthcare_terms || []).join(', ')}`}
               >
                 Healthcare Edge
@@ -142,8 +207,8 @@ const JobRow = memo(function JobRow({
             {job.enrichment?.notice_flag === 'immediate_30d' && (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10 }}
-                title="JD asks for immediate / ≤30d joiner (your notice: 90→60d)"
+                style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10 }}
+                title="JD asks for immediate / ≤30d joiner"
               >
                 ≤30d?
               </span>
@@ -151,94 +216,91 @@ const JobRow = memo(function JobRow({
             {job.listing_closed && (
               <span
                 className="badge"
-                style={{ marginLeft: 6, background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10 }}
-                title={`Posting marked closed (missed ${job.missed_sync_count ?? 0} feed sync(s) or failed liveness recheck). Tracked/applied jobs stay visible.`}
+                style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10 }}
+                title={`Posting marked closed (missed ${job.missed_sync_count ?? 0} feed sync(s) or failed liveness recheck).`}
               >
                 Listing Closed
               </span>
             )}
             {job.is_active === false && !job.listing_closed && (
-              <span className="badge" style={{ marginLeft: 6, background: 'var(--surface-alt)', color: 'var(--text-subtle)', fontSize: 10 }}>Closed</span>
+              <span className="badge" style={{ background: 'var(--surface-alt)', color: 'var(--text-subtle)', fontSize: 10 }}>
+                Closed
+              </span>
             )}
             {job.company_type === 'service_suspect' && (
-              <span className="badge" style={{ marginLeft: 6, background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 10 }} title={job.company_type_reason}>
+              <span className="badge" style={{ background: 'var(--warning-soft)', color: 'var(--warning)', fontSize: 10 }} title={job.company_type_reason}>
                 Service?
               </span>
             )}
           </div>
-          <div style={{ marginTop: 3, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12, color: 'var(--text-muted)' }}>
-            <span style={{ fontWeight: 500, color: 'var(--text)' }}>{job.company_name}</span>
+          {/* Single non-wrapping metadata line so AI: Match never wraps to a 3rd row */}
+          <div
+            title={metaTitle}
+            style={{
+              marginTop: 4,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'nowrap',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              fontSize: 12,
+              color: 'var(--text-muted)',
+              minWidth: 0,
+            }}
+          >
+            <span
+              style={{
+                fontWeight: 500,
+                color: 'var(--text)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                minWidth: 0,
+                flexShrink: 1,
+              }}
+            >
+              {job.company_name}
+            </span>
             {job.company_type === 'gcc' && (
-              <span style={{ color: 'var(--primary)', fontSize: 11, fontWeight: 600 }}>GCC</span>
+              <span style={{ color: 'var(--primary)', fontSize: 11, fontWeight: 600, flexShrink: 0 }}>GCC</span>
             )}
             {job.company_type === 'established_product' && (
-              <span style={{ color: 'var(--success)', fontSize: 11, fontWeight: 600 }}>Product</span>
+              <span style={{ color: 'var(--success)', fontSize: 11, fontWeight: 600, flexShrink: 0 }}>Product</span>
             )}
             {job.company_type === 'early_or_unverified' && (
-              <span style={{ color: 'var(--text-subtle)', fontSize: 11 }}>Unverified</span>
+              <span style={{ color: 'var(--text-subtle)', fontSize: 11, flexShrink: 0 }}>Unverified</span>
             )}
             {job.match_details?.min_yoe != null && (
               <span
                 style={{
                   fontSize: 11,
-                  color: job.match_details.min_yoe >= 7 ? 'var(--danger)' : job.match_details.min_yoe === 6 ? 'var(--warning)' : 'var(--text-muted)',
+                  color:
+                    job.match_details.min_yoe >= 7
+                      ? 'var(--danger)'
+                      : job.match_details.min_yoe === 6
+                        ? 'var(--warning)'
+                        : 'var(--text-muted)',
                   fontWeight: job.match_details.min_yoe >= 6 ? 600 : 400,
+                  flexShrink: 0,
                 }}
               >
-                · {job.match_details.min_yoe}+y{job.match_details.min_yoe === 6 ? ' Stretch' : ''}
+                {job.match_details.min_yoe}+y{job.match_details.min_yoe === 6 ? ' Stretch' : ''}
               </span>
             )}
-            {job.enrichment?.comp_band_lpa ? (
+            {compText && (
               <span
                 style={{
                   fontSize: 11.5,
-                  color: job.enrichment.est_25l_plus ? 'var(--success)' : 'var(--text-muted)',
+                  color: job.enrichment?.est_25l_plus ? 'var(--success)' : 'var(--text-muted)',
                   fontWeight: 500,
+                  flexShrink: 0,
                 }}
-                title={job.enrichment.comp_source === 'jd_listed' ? 'Listed in JD' : 'Curated Bengaluru SDE-2 benchmark estimate'}
+                title={job.enrichment?.comp_source === 'jd_listed' ? 'Listed in JD' : 'Curated Bengaluru SDE-2 benchmark estimate'}
               >
-                · {job.enrichment.comp_source === 'jd_listed' ? job.enrichment.comp_band_lpa : `Est. ${job.enrichment.comp_band_lpa}`}
+                {compText}
               </span>
-            ) : (
-              job.salary_text && <span>· {job.salary_text}</span>
             )}
-            {(() => {
-              const av = job.match_details?.ai_verdict;
-              if (!av) {
-                const isThin = jdLen < 300;
-                const isEligible = job.status === 'discovered' && job.is_active !== false && job.company_type !== 'service';
-                if (!isEligible) return null;
-                return (
-                  <span
-                    className="badge"
-                    style={{ background: 'var(--surface-alt)', color: 'var(--text-subtle)', fontSize: 10 }}
-                    title={isThin ? 'No full JD (<300 chars) found — skipped from Gemini verification' : 'Queued for paced Gemini full-JD verification'}
-                  >
-                    {isThin ? 'No JD · Skip AI' : 'AI: Pending'}
-                  </span>
-                );
-              }
-              if (!av.is_true_match) {
-                return (
-                  <span
-                    className="badge"
-                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10 }}
-                    title={av.verdict}
-                  >
-                    AI: Mismatch{av.verification_basis === 'stub_metadata' ? ' · Title' : ''}
-                  </span>
-                );
-              }
-              return (
-                <span
-                  className="badge"
-                  style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10 }}
-                  title={av.verdict}
-                >
-                  AI: Match{av.verification_basis === 'stub_metadata' ? ' · Title' : ''}
-                </span>
-              );
-            })()}
+            {aiBadge}
           </div>
         </td>
         <td>
@@ -253,11 +315,13 @@ const JobRow = memo(function JobRow({
               {acc}%
             </span>
             <span className="tabular" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              Fit {job.match_score}%{job.match_details?.ai_verdict?.is_true_match ? ' · AI' : ''}
+              Fit {job.match_score}%{av?.is_true_match ? ' · AI' : ''}
             </span>
           </div>
         </td>
-        <td className="muted tabular" style={{ fontSize: 12.5 }}>{formatAge(job.date_posted || job.discovered_at)}</td>
+        <td className="muted tabular" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>
+          {formatAge(job.date_posted || job.discovered_at)}
+        </td>
         <td onClick={(e) => e.stopPropagation()}>
           <select
             aria-label={`Change status for ${job.title}`}
@@ -282,7 +346,10 @@ const JobRow = memo(function JobRow({
             <button
               type="button"
               className={`icon-btn star ${isShortlisted ? 'on' : ''}`}
-              title="Shortlist"
+              style={{ minWidth: 28, minHeight: 28 }}
+              title={isShortlisted ? 'Remove shortlist' : 'Shortlist'}
+              aria-label={isShortlisted ? `Remove shortlist for ${job.title}` : `Shortlist ${job.title}`}
+              aria-pressed={isShortlisted}
               onClick={() => onMoveStatus(job.id, isShortlisted ? 'discovered' : 'shortlisted')}
             >
               <Star size={14} fill={isShortlisted ? 'currentColor' : 'none'} />
@@ -290,20 +357,37 @@ const JobRow = memo(function JobRow({
             <button
               type="button"
               className="icon-btn skip"
+              style={{ minWidth: 28, minHeight: 28 }}
               title="Skip"
+              aria-label={`Skip ${job.title} at ${job.company_name}`}
               onClick={() => onMoveStatus(job.id, 'skipped')}
             >
               <X size={14} />
             </button>
-            <a
-              href={job.apply_url || job.canonical_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="icon-btn"
-              title="Open posting"
-            >
-              <ExternalLink size={13} />
-            </a>
+            {applyUrl ? (
+              <a
+                href={applyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="icon-btn"
+                style={{ minWidth: 28, minHeight: 28 }}
+                title="Open posting"
+                aria-label={`Open posting for ${job.title}`}
+              >
+                <ExternalLink size={13} />
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ minWidth: 28, minHeight: 28, opacity: 0.4 }}
+                disabled
+                title="No valid posting URL"
+                aria-label={`No valid posting URL for ${job.title}`}
+              >
+                <ExternalLink size={13} />
+              </button>
+            )}
           </div>
         </td>
       </tr>
@@ -313,7 +397,7 @@ const JobRow = memo(function JobRow({
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              style={{ fontSize: 12, padding: '2px 8px', color: 'var(--primary)' }}
+              style={{ fontSize: 12, minHeight: 28, padding: '2px 8px', color: 'var(--primary)' }}
               onClick={() => onExpandCompany(expander.companyKey)}
             >
               {expander.companyName} · +{expander.hiddenCount} more role{expander.hiddenCount === 1 ? '' : 's'} — Show all
@@ -345,15 +429,20 @@ export function JobsTable({
         <thead>
           <tr>
             <th style={{ width: 32 }}>
-              <input type="checkbox" checked={allSelected} onChange={onToggleSelectAll} aria-label="Select all visible jobs" />
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={onToggleSelectAll}
+                aria-label="Select all visible jobs"
+              />
             </th>
             <th>Role &amp; Company</th>
             <th style={{ width: 108 }}>Source</th>
             <th style={{ width: 92 }}>Mode</th>
             <th style={{ width: 88 }}>Chance</th>
-            <th style={{ width: 46 }}>Age</th>
+            <th style={{ width: 52 }}>Age</th>
             <th style={{ width: 112 }}>Status</th>
-            <th style={{ width: 102 }}>Quick</th>
+            <th style={{ width: 108 }}>Quick</th>
           </tr>
         </thead>
         <tbody>

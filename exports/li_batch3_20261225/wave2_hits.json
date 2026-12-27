@@ -1,0 +1,62 @@
+[
+  {
+    "name": "Arcana",
+    "ats": "greenhouse",
+    "slug": "arcanaanalytics",
+    "org": "Arcana Analytics",
+    "plausible": true,
+    "tot": 13,
+    "blr": 5,
+    "blr_eng": 3,
+    "in_eng": 0,
+    "samples": [
+      "DevOps Engineer",
+      "Senior AI Engineer — Inference & Agent System"
+    ]
+  },
+  {
+    "name": "Nirvana Insurance",
+    "ats": "ashby",
+    "slug": "nirvana",
+    "org": "Nirvana Insurance",
+    "plausible": true,
+    "tot": 8,
+    "blr": 2,
+    "blr_eng": 2,
+    "in_eng": 0,
+    "samples": [
+      "Software Engineer II",
+      "Senior Software Engineer "
+    ]
+  },
+  {
+    "name": "RSA Security",
+    "ats": "rippling_ats",
+    "slug": "rsa-security",
+    "org": "rsa-security",
+    "plausible": true,
+    "tot": 29,
+    "blr": 5,
+    "blr_eng": 4,
+    "in_eng": 4,
+    "samples": [
+      "DevOps manager, Software Engineering",
+      "Senior Software Engineer "
+    ]
+  },
+  {
+    "name": "Esper",
+    "ats": "rippling_ats",
+    "slug": "esper",
+    "org": "esper",
+    "plausible": true,
+    "tot": 7,
+    "blr": 3,
+    "blr_eng": 2,
+    "in_eng": 2,
+    "samples": [
+      "Senior Software Development Engineer I",
+      "Sr. Software Development Engineer"
+    ]
+  }
+]

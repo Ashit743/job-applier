@@ -1,0 +1,603 @@
+[
+  {
+    "name": "Acceldata",
+    "ats": "lever",
+    "slug": "acceldata",
+    "org": "acceldata",
+    "tot": 41,
+    "blr": 15,
+    "blr_eng": 13,
+    "in_eng": 3,
+    "samples": [
+      "Principal / Staff Engineer – Open Data Platfo",
+      "Senior AI Engineer – Backend Engineering (Age"
+    ]
+  },
+  {
+    "name": "Altimate AI",
+    "ats": "ashby",
+    "slug": "altimate",
+    "org": "Altimate.ai",
+    "tot": 6,
+    "blr": 3,
+    "blr_eng": 2,
+    "in_eng": 0,
+    "samples": [
+      "Staff Software Engineer - India",
+      "Data Engineer"
+    ]
+  },
+  {
+    "name": "BrightEdge",
+    "ats": "lever",
+    "slug": "brightedge",
+    "org": "brightedge",
+    "tot": 18,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Cardboard",
+    "ats": "ashby",
+    "slug": "cardboard",
+    "org": "Cardboard, Inc",
+    "tot": 7,
+    "blr": 7,
+    "blr_eng": 5,
+    "in_eng": 0,
+    "samples": [
+      "Backend Engineer",
+      "Founding Design Engineer"
+    ]
+  },
+  {
+    "name": "ChargePoint",
+    "ats": "greenhouse",
+    "slug": "chargepoint",
+    "org": "ChargePoint",
+    "tot": 34,
+    "blr": 7,
+    "blr_eng": 7,
+    "in_eng": 1,
+    "samples": [
+      "Associate Technical Support Engineer(BBA/BA/B",
+      "Associate Technical Support Engineer (Only BC"
+    ]
+  },
+  {
+    "name": "CLO Virtual Fashion",
+    "ats": "lever",
+    "slug": "clovirtualfashion",
+    "org": "clovirtualfashion",
+    "tot": 26,
+    "blr": 4,
+    "blr_eng": 1,
+    "in_eng": 0,
+    "samples": [
+      "Back-end Developer"
+    ]
+  },
+  {
+    "name": "Coface",
+    "ats": "smartrecruiters",
+    "slug": "coface",
+    "org": "Coface",
+    "tot": 229,
+    "blr": 7,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": [
+      "Commercial Administrator - Info Service Desk ",
+      "Supervisor BI - SD"
+    ]
+  },
+  {
+    "name": "Cognite",
+    "ats": "greenhouse",
+    "slug": "cognite",
+    "org": "Cognite - AI for Industry",
+    "tot": 62,
+    "blr": 14,
+    "blr_eng": 9,
+    "in_eng": 9,
+    "samples": [
+      "Data Engineer",
+      "Data Engineer"
+    ]
+  },
+  {
+    "name": "CommerceIQ",
+    "ats": "greenhouse",
+    "slug": "commerceiq",
+    "org": "CommerceIQ",
+    "tot": 14,
+    "blr": 8,
+    "blr_eng": 5,
+    "in_eng": 5,
+    "samples": [
+      "GTM Engineer",
+      "Machine Learning Engineer III"
+    ]
+  },
+  {
+    "name": "Cube",
+    "ats": "ashby",
+    "slug": "cube",
+    "org": "CUBE",
+    "tot": 17,
+    "blr": 1,
+    "blr_eng": 1,
+    "in_eng": 0,
+    "samples": [
+      "SDET- QA Engineer"
+    ]
+  },
+  {
+    "name": "Cube",
+    "ats": "ashby",
+    "slug": "cubesoftware",
+    "org": "Cube",
+    "tot": 4,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Diagrid",
+    "ats": "ashby",
+    "slug": "diagrid",
+    "org": "Diagrid",
+    "tot": 8,
+    "blr": 4,
+    "blr_eng": 3,
+    "in_eng": 0,
+    "samples": [
+      "Fullstack Senior Software Engineer",
+      "Senior Software Engineer"
+    ]
+  },
+  {
+    "name": "Docusign",
+    "ats": "lever",
+    "slug": "docusign",
+    "org": "docusign",
+    "tot": 0,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "DualEntry",
+    "ats": "ashby",
+    "slug": "dualentry",
+    "org": "DualEntry",
+    "tot": 63,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 1,
+    "samples": [
+      "Senior/Staff Backend Engineer"
+    ]
+  },
+  {
+    "name": "DualEntry",
+    "ats": "recruitee",
+    "slug": "dualentry",
+    "org": "DualEntry",
+    "tot": 22,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Endor Labs",
+    "ats": "greenhouse",
+    "slug": "endorlabs",
+    "org": "Endor Labs",
+    "tot": 29,
+    "blr": 3,
+    "blr_eng": 2,
+    "in_eng": 2,
+    "samples": [
+      "Principal/ Sr Principal Backend Engineer",
+      "Senior Security Engineer - Vulnerability "
+    ]
+  },
+  {
+    "name": "Eudia",
+    "ats": "greenhouse",
+    "slug": "eudia",
+    "org": "Eudia",
+    "tot": 13,
+    "blr": 4,
+    "blr_eng": 2,
+    "in_eng": 2,
+    "samples": [
+      "Implementation Engineer",
+      "Software Engineer"
+    ]
+  },
+  {
+    "name": "Everbridge",
+    "ats": "lever",
+    "slug": "everbridge",
+    "org": "everbridge",
+    "tot": 26,
+    "blr": 2,
+    "blr_eng": 2,
+    "in_eng": 2,
+    "samples": [
+      "Senior Full Stack Developer",
+      "Senior Software Engineer I – Backend & AI-Ena"
+    ]
+  },
+  {
+    "name": "Everbridge",
+    "ats": "ashby",
+    "slug": "everbridge",
+    "org": "(slug:everbridge)",
+    "tot": 0,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "FalconX",
+    "ats": "greenhouse",
+    "slug": "falconx",
+    "org": "FalconX",
+    "tot": 17,
+    "blr": 7,
+    "blr_eng": 3,
+    "in_eng": 3,
+    "samples": [
+      "Senior Software Engineer - AI",
+      "Senior Software Engineer-Security"
+    ]
+  },
+  {
+    "name": "HighLevel",
+    "ats": "lever",
+    "slug": "gohighlevel",
+    "org": "gohighlevel",
+    "tot": 79,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 28,
+    "samples": [
+      "Director, Cloud Infrastructure",
+      "Engineering Manager II - Platform Backend"
+    ]
+  },
+  {
+    "name": "JumpCloud",
+    "ats": "lever",
+    "slug": "jumpcloud",
+    "org": "jumpcloud",
+    "tot": 29,
+    "blr": 17,
+    "blr_eng": 8,
+    "in_eng": 8,
+    "samples": [
+      "Principal Cloud Platform Engineer - India",
+      "Senior Salesforce Developer - India"
+    ]
+  },
+  {
+    "name": "Kimchi",
+    "ats": "greenhouse",
+    "slug": "kimchi",
+    "org": "Kimchi",
+    "tot": 12,
+    "blr": 1,
+    "blr_eng": 1,
+    "in_eng": 1,
+    "samples": [
+      "Senior Forward Deployed Engineer | APAC | Kim"
+    ]
+  },
+  {
+    "name": "LemFi",
+    "ats": "ashby",
+    "slug": "lemfi",
+    "org": "LemFi",
+    "tot": 27,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 2,
+    "samples": [
+      "Staff Engineer - Credit",
+      "Senior Software Engineer - Credit"
+    ]
+  },
+  {
+    "name": "LinkedIn",
+    "ats": "lever",
+    "slug": "linkedin",
+    "org": "linkedin",
+    "tot": 23,
+    "blr": 14,
+    "blr_eng": 3,
+    "in_eng": 0,
+    "samples": [
+      "Cloud Support Engineer - Raghav",
+      "QA Engineer"
+    ]
+  },
+  {
+    "name": "LogicMonitor",
+    "ats": "greenhouse",
+    "slug": "logicmonitor",
+    "org": "LogicMonitor",
+    "tot": 35,
+    "blr": 5,
+    "blr_eng": 2,
+    "in_eng": 5,
+    "samples": [
+      "Software Engineer - Backend",
+      "Sr. Prompt Engineer"
+    ]
+  },
+  {
+    "name": "Menlo Security",
+    "ats": "ashby",
+    "slug": "menlosecurity",
+    "org": "Menlo Security",
+    "tot": 22,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 3,
+    "samples": [
+      "Senior Software Engineer I",
+      "Senior Software Engineer I "
+    ]
+  },
+  {
+    "name": "Mercari India",
+    "ats": "workable",
+    "slug": "mercari-india",
+    "org": "mercari-india",
+    "tot": 13,
+    "blr": 10,
+    "blr_eng": 7,
+    "in_eng": 7,
+    "samples": [
+      "Senior Software Engineer - Frontend",
+      "Technical Lead, Platform Engineering"
+    ]
+  },
+  {
+    "name": "Mercari India",
+    "ats": "workable",
+    "slug": "mercari",
+    "org": "mercari",
+    "tot": 140,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Mercari India",
+    "ats": "greenhouse",
+    "slug": "mercari",
+    "org": "Mercari",
+    "tot": 0,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Metropolis Technologies",
+    "ats": "greenhouse",
+    "slug": "metropolis",
+    "org": "Metropolis",
+    "tot": 99,
+    "blr": 5,
+    "blr_eng": 3,
+    "in_eng": 3,
+    "samples": [
+      "Senior Data Engineer",
+      "Senior QA Engineer"
+    ]
+  },
+  {
+    "name": "Nightfall AI",
+    "ats": "ashby",
+    "slug": "nightfall-ai",
+    "org": "Nightfall AI",
+    "tot": 14,
+    "blr": 8,
+    "blr_eng": 7,
+    "in_eng": 0,
+    "samples": [
+      "Senior Backend Software Engineer",
+      "Endpoint Engineer - Mac OS"
+    ]
+  },
+  {
+    "name": "Outmarket AI",
+    "ats": "ashby",
+    "slug": "outmarket",
+    "org": "Outmarket AI",
+    "tot": 19,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 9,
+    "samples": [
+      "IT Engineer",
+      "Platform Engineer"
+    ]
+  },
+  {
+    "name": "Playpower Labs",
+    "ats": "ashby",
+    "slug": "playpowerlabs",
+    "org": "Playpower Labs",
+    "tot": 2,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 1,
+    "samples": [
+      "Backend Software Engineer"
+    ]
+  },
+  {
+    "name": "RELX / Elsevier",
+    "ats": "greenhouse",
+    "slug": "elsevier",
+    "org": "Elsevier",
+    "tot": 5,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Renesas Electronics",
+    "ats": "smartrecruiters",
+    "slug": "renesaselectronics",
+    "org": "Renesas Electronics",
+    "tot": 581,
+    "blr": 2,
+    "blr_eng": 1,
+    "in_eng": 1,
+    "samples": [
+      "Staff / Senior Staff Engineer, Design Verific"
+    ]
+  },
+  {
+    "name": "Sardine",
+    "ats": "ashby",
+    "slug": "sardine",
+    "org": "Sardine",
+    "tot": 36,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 1,
+    "samples": [
+      "Software Engineer - Backend"
+    ]
+  },
+  {
+    "name": "SeekOut",
+    "ats": "greenhouse",
+    "slug": "seekout",
+    "org": "SeekOut",
+    "tot": 3,
+    "blr": 1,
+    "blr_eng": 1,
+    "in_eng": 1,
+    "samples": [
+      "Senior Software Engineer - Fullstack"
+    ]
+  },
+  {
+    "name": "SeekOut",
+    "ats": "smartrecruiters",
+    "slug": "seekout",
+    "org": "SeekOut",
+    "tot": 9,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Shippeo",
+    "ats": "smartrecruiters",
+    "slug": "shippeo",
+    "org": "Shippeo",
+    "tot": 5,
+    "blr": 3,
+    "blr_eng": 2,
+    "in_eng": 2,
+    "samples": [
+      "Senior Software Engineer, Data",
+      "Senior Data Integration Engineer - Bangalore"
+    ]
+  },
+  {
+    "name": "Socure",
+    "ats": "ashby",
+    "slug": "socure",
+    "org": "Socure",
+    "tot": 68,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 2,
+    "samples": [
+      "Senior Backend Engineer",
+      "Commercial Systems Administrator [CPQ]"
+    ]
+  },
+  {
+    "name": "Socure",
+    "ats": "smartrecruiters",
+    "slug": "socure",
+    "org": "Socure",
+    "tot": 1,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 1,
+    "samples": [
+      "Senior Software Engineer"
+    ]
+  },
+  {
+    "name": "Syndigo",
+    "ats": "greenhouse",
+    "slug": "syndigo",
+    "org": "Syndigo",
+    "tot": 34,
+    "blr": 12,
+    "blr_eng": 8,
+    "in_eng": 8,
+    "samples": [
+      "Product Support Engineer 1",
+      "Product Support Engineer II"
+    ]
+  },
+  {
+    "name": "Thales",
+    "ats": "smartrecruiters",
+    "slug": "thales",
+    "org": "Thales",
+    "tot": 2,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Wayfair",
+    "ats": "smartrecruiters",
+    "slug": "wayfair",
+    "org": "Wayfair",
+    "tot": 1,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Wonderful",
+    "ats": "ashby",
+    "slug": "wonderful",
+    "org": "Wonderful",
+    "tot": 137,
+    "blr": 3,
+    "blr_eng": 1,
+    "in_eng": 1,
+    "samples": [
+      "Forward Deployed Engineer"
+    ]
+  }
+]

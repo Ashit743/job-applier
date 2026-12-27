@@ -1,0 +1,373 @@
+[
+  {
+    "name": "Archer",
+    "ats": "greenhouse",
+    "slug": "archer",
+    "org": "Archer Veterinary Clinic",
+    "tot": 1,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Bugcrowd",
+    "ats": "greenhouse",
+    "slug": "bugcrowd",
+    "org": "Bugcrowd",
+    "tot": 12,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 3,
+    "samples": [
+      "Software Engineer III",
+      "Software Engineer III"
+    ]
+  },
+  {
+    "name": "Circle",
+    "ats": "ashby",
+    "slug": "circle",
+    "org": "Circle",
+    "tot": 4,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Ciroos",
+    "ats": "ashby",
+    "slug": "ciroos",
+    "org": "Ciroos",
+    "tot": 7,
+    "blr": 3,
+    "blr_eng": 3,
+    "in_eng": 0,
+    "samples": [
+      "Software Development Engineer",
+      "QA Automation Engineer - Network and Distribu"
+    ]
+  },
+  {
+    "name": "ConnectWise",
+    "ats": "greenhouse",
+    "slug": "connectwise",
+    "org": "‎ConnectWise",
+    "tot": 57,
+    "blr": 5,
+    "blr_eng": 4,
+    "in_eng": 1,
+    "samples": [
+      "Senior Quality Engineer II",
+      "Senior Software Engineer II"
+    ]
+  },
+  {
+    "name": "Conviva",
+    "ats": "greenhouse",
+    "slug": "conviva",
+    "org": "Conviva",
+    "tot": 19,
+    "blr": 7,
+    "blr_eng": 6,
+    "in_eng": 6,
+    "samples": [
+      "Integration Engineer ",
+      "Product Support Engineer (Day Shift)"
+    ]
+  },
+  {
+    "name": "Esper",
+    "ats": "lever",
+    "slug": "esper",
+    "org": "esper",
+    "tot": 6,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Ethos",
+    "ats": "greenhouse",
+    "slug": "ethos",
+    "org": "Ethos",
+    "tot": 2,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Eurofins",
+    "ats": "smartrecruiters",
+    "slug": "eurofins",
+    "org": "Eurofins",
+    "tot": 239,
+    "blr": 239,
+    "blr_eng": 15,
+    "in_eng": 15,
+    "samples": [
+      "Infrastructure Windows IT System Engineer",
+      "Infrastructure IT Database Engineer"
+    ]
+  },
+  {
+    "name": "Fox Corporation",
+    "ats": "greenhouse",
+    "slug": "fox",
+    "org": "Fox Creek Veterinary Hospital - Wildwood",
+    "tot": 7,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "GoGuardian",
+    "ats": "greenhouse",
+    "slug": "goguardian",
+    "org": "GoGuardian",
+    "tot": 9,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 1,
+    "samples": [
+      "Software Engineer II"
+    ]
+  },
+  {
+    "name": "Kobie",
+    "ats": "lever",
+    "slug": "kobie",
+    "org": "kobie",
+    "tot": 28,
+    "blr": 11,
+    "blr_eng": 6,
+    "in_eng": 0,
+    "samples": [
+      "Campaign Engineer",
+      "Lead AI QA Engineer"
+    ]
+  },
+  {
+    "name": "LG Ad Solutions",
+    "ats": "ashby",
+    "slug": "lgads",
+    "org": "LG Ad Solutions",
+    "tot": 16,
+    "blr": 4,
+    "blr_eng": 3,
+    "in_eng": 3,
+    "samples": [
+      "Senior Software Engineer II - Data Engineerin",
+      "Software Engineer II"
+    ]
+  },
+  {
+    "name": "McAfee",
+    "ats": "greenhouse",
+    "slug": "mcafee",
+    "org": "McAfee Heating and Air Conditioning",
+    "tot": 4,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Nudge",
+    "ats": "ashby",
+    "slug": "nudge",
+    "org": "Nudge",
+    "tot": 20,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "OpenFX",
+    "ats": "greenhouse",
+    "slug": "openfx",
+    "org": "OpenFX",
+    "tot": 33,
+    "blr": 18,
+    "blr_eng": 6,
+    "in_eng": 1,
+    "samples": [
+      "Developer Experience Lead ",
+      "Engineering Manager- Application Platform"
+    ]
+  },
+  {
+    "name": "PDI Technologies",
+    "ats": "lever",
+    "slug": "pditechnologies",
+    "org": "pditechnologies",
+    "tot": 26,
+    "blr": 4,
+    "blr_eng": 2,
+    "in_eng": 0,
+    "samples": [
+      "Business Systems Developer II",
+      "Software Engineer II"
+    ]
+  },
+  {
+    "name": "Portcast",
+    "ats": "lever",
+    "slug": "portcast",
+    "org": "portcast",
+    "tot": 4,
+    "blr": 2,
+    "blr_eng": 1,
+    "in_eng": 0,
+    "samples": [
+      "Backend Engineer"
+    ]
+  },
+  {
+    "name": "Porter",
+    "ats": "greenhouse",
+    "slug": "porter",
+    "org": "Porter Works",
+    "tot": 10,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Porter",
+    "ats": "lever",
+    "slug": "porter",
+    "org": "porter",
+    "tot": 2,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Quince",
+    "ats": "greenhouse",
+    "slug": "quince",
+    "org": "Quince",
+    "tot": 145,
+    "blr": 12,
+    "blr_eng": 4,
+    "in_eng": 4,
+    "samples": [
+      "Principal Engineer ",
+      "Senior Engineering Manager - Backend "
+    ]
+  },
+  {
+    "name": "Refold AI",
+    "ats": "ashby",
+    "slug": "refoldai",
+    "org": "Refold AI",
+    "tot": 14,
+    "blr": 10,
+    "blr_eng": 3,
+    "in_eng": 0,
+    "samples": [
+      "Forward Deployed Engineer",
+      "Senior AI Engineer"
+    ]
+  },
+  {
+    "name": "Safe Security",
+    "ats": "lever",
+    "slug": "safe",
+    "org": "safe",
+    "tot": 16,
+    "blr": 9,
+    "blr_eng": 7,
+    "in_eng": 0,
+    "samples": [
+      "SDE III - AI Platform",
+      "SDE III - Engineering Productivity (AI)"
+    ]
+  },
+  {
+    "name": "Safe Security",
+    "ats": "ashby",
+    "slug": "safe",
+    "org": "Safe Software",
+    "tot": 14,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Skylo",
+    "ats": "ashby",
+    "slug": "skylo",
+    "org": "Skylo Technologies",
+    "tot": 25,
+    "blr": 9,
+    "blr_eng": 8,
+    "in_eng": 8,
+    "samples": [
+      "Staff Engineer, BSS Solution Design",
+      "Staff Network and IP Engineer"
+    ]
+  },
+  {
+    "name": "SurveyMonkey",
+    "ats": "ashby",
+    "slug": "surveymonkey",
+    "org": "SurveyMonkey",
+    "tot": 31,
+    "blr": 20,
+    "blr_eng": 11,
+    "in_eng": 0,
+    "samples": [
+      "Senior Systems Engineer II - Platform Enginee",
+      "Senior Database Engineer II - Data Platform"
+    ]
+  },
+  {
+    "name": "SurveyMonkey",
+    "ats": "greenhouse",
+    "slug": "surveymonkey",
+    "org": "SurveyMonkey",
+    "tot": 0,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 0,
+    "samples": []
+  },
+  {
+    "name": "Vendavo",
+    "ats": "lever",
+    "slug": "vendavo",
+    "org": "vendavo",
+    "tot": 8,
+    "blr": 3,
+    "blr_eng": 2,
+    "in_eng": 0,
+    "samples": [
+      "Principal Automation QA Engineer",
+      "Software Engineer"
+    ]
+  },
+  {
+    "name": "Wand AI",
+    "ats": "ashby",
+    "slug": "wand-ai",
+    "org": "Wand Synthesis AI Inc",
+    "tot": 13,
+    "blr": 0,
+    "blr_eng": 0,
+    "in_eng": 2,
+    "samples": [
+      "Senior Software Developer in Test",
+      "Staff Software Engineer, Backend / Agent Orch"
+    ]
+  }
+]

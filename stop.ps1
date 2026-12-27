@@ -18,4 +18,4 @@ foreach ($port in @(8000, 5173)) {
         Stop-Process -Id $c.OwningProcess -Force
     }
 }
-Write-Host "Stopped Job Applier servers on ports 8000 and 5173." -ForegroundColor Green
+Write-Host "Stopped RoleSignal servers on ports 8000 and 5173." -ForegroundColor Green

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import hashlib
+import math
 import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -14,6 +15,8 @@ HEALTHCARE_COMPANY_NAMES: tuple[str, ...] = ()
 TEAM_DOMAIN_OVERRIDES: dict[str, str] = {}
 COMPANY_ALIASES: dict[str, str] = {}
 _PROFILES: dict[str, dict[str, Any]] = {}
+_PROFILES_LOWER: dict[str, dict[str, Any]] = {}
+_COMPILED_PROFILE_PATTERNS: tuple[tuple[re.Pattern[str], dict[str, Any]], ...] = ()
 
 
 def set_company_intel_catalog(
@@ -23,11 +26,18 @@ def set_company_intel_catalog(
     aliases: dict[str, str],
     profiles: dict[str, dict[str, Any]],
 ) -> None:
-    global HEALTHCARE_COMPANY_NAMES, TEAM_DOMAIN_OVERRIDES, COMPANY_ALIASES, _PROFILES
+    global HEALTHCARE_COMPANY_NAMES, TEAM_DOMAIN_OVERRIDES, COMPANY_ALIASES, _PROFILES, _PROFILES_LOWER, _COMPILED_PROFILE_PATTERNS
     HEALTHCARE_COMPANY_NAMES = tuple(healthcare_names)
     TEAM_DOMAIN_OVERRIDES = dict(team_domains)
     COMPANY_ALIASES = dict(aliases)
     _PROFILES = dict(profiles)
+    _PROFILES_LOWER = {(k or "").strip().lower(): v for k, v in _PROFILES.items() if (k or "").strip()}
+    # Precompile word-boundary patterns once (longest key first -> first match wins, ~100x faster than per-call re.compile).
+    long_keys = sorted((kl for kl in _PROFILES_LOWER if len(kl) >= 4), key=len, reverse=True)
+    _COMPILED_PROFILE_PATTERNS = tuple(
+        (re.compile(rf"(?<![a-z0-9]){re.escape(kl)}(?![a-z0-9])"), _PROFILES_LOWER[kl])
+        for kl in long_keys
+    )
 
 
 HEALTHCARE_JD_TERMS: tuple[str, ...] = (
@@ -98,18 +108,34 @@ _CORP_SUFFIX_RE = re.compile(
     re.I,
 )
 
+# Preserve multi-word names when stripping suffixes would collapse distinct companies
+# (e.g. "Rocket Software" vs "Rocket India") or leave ultra-short ambiguous stems.
+_PRESERVE_MULTIWORD_STEMS: set[str] = {
+    "rocket",
+    "bt",
+    "fm",
+    "asm",
+    "tmf",
+    "rarr",
+    "igt",
+    "hid",
+    "o9",
+}
+
 
 def canonicalize_company_name(name: str) -> str:
     """Resolve aliases & strip corporate suffixes for consistent entity resolution and dedup."""
     raw = re.sub(r"\s+", " ", (name or "").strip()).lower()
-    raw = re.sub(r"[^a-z0-9.&+ -]", "", raw).strip()
+    raw = re.sub(r"[^a-z0-9.&+ -]", "", raw).strip(" .,-&/")
     if not raw:
         return ""
     if raw in COMPANY_ALIASES:
         return COMPANY_ALIASES[raw]
-    stripped = _CORP_SUFFIX_RE.sub("", raw).strip(" .,-")
+    stripped = _CORP_SUFFIX_RE.sub("", raw).strip(" .,-&/")
     if stripped in COMPANY_ALIASES:
         return COMPANY_ALIASES[stripped]
+    if stripped and stripped != raw and stripped in _PRESERVE_MULTIWORD_STEMS:
+        return raw
     return stripped or raw
 
 
@@ -142,12 +168,252 @@ def lookup_company_profile(company_name: str) -> dict[str, Any] | None:
     low = (company_name or "").strip().lower()
     if not low:
         return None
-    if low in _PROFILES:
-        return _PROFILES[low]
-    for key, val in _PROFILES.items():
-        if key in low:
-            return val
+    if low in _PROFILES_LOWER:
+        return _PROFILES_LOWER[low]
+    canon = canonicalize_company_name(company_name)
+    if canon and canon in _PROFILES_LOWER:
+        return _PROFILES_LOWER[canon]
+    if canon and canon != low:
+        for pat, val in _COMPILED_PROFILE_PATTERNS:
+            if pat.search(low) or pat.search(canon):
+                return val
+    else:
+        for pat, val in _COMPILED_PROFILE_PATTERNS:
+            if pat.search(low):
+                return val
     return None
+
+
+VALID_COMP_TIERS: frozenset[str] = frozenset({
+    "tier1_35_plus",
+    "strong_tier2_25_42",
+    "tier2_25_45",
+    "mid_18_30",
+    "unverified_small",
+    "unverified",
+})
+_HIGH_COMP_TIERS: frozenset[str] = frozenset({
+    "tier1_35_plus",
+    "strong_tier2_25_42",
+    "tier2_25_45",
+})
+_COMP_TIER_ALIASES: dict[str, str] = {
+    "tier1_40_plus": "tier1_35_plus",
+    "tier1_25l_plus": "tier1_35_plus",
+    "35-60l_est": "tier1_35_plus",
+    "40-80l": "tier1_35_plus",
+    "45-85l": "tier1_35_plus",
+    "high_25l_plus": "strong_tier2_25_42",
+    "25-45l": "strong_tier2_25_42",
+    "28-50l": "strong_tier2_25_42",
+    "30-55l": "strong_tier2_25_42",
+    "35-65l": "strong_tier2_25_42",
+    "35-70l": "strong_tier2_25_42",
+    "30l-55l": "strong_tier2_25_42",
+    "25l-45l": "strong_tier2_25_42",
+    "28l-50l": "strong_tier2_25_42",
+    "28l-55l": "strong_tier2_25_42",
+    "mid_high_20_35l": "mid_18_30",
+    "20l-38l": "mid_18_30",
+    "22l-40l": "mid_18_30",
+    "20l-35l": "mid_18_30",
+    "22-38l": "mid_18_30",
+    "24l-40l": "mid_18_30",
+    "24l-42l": "mid_18_30",
+    "18-32l": "mid_18_30",
+    "18-30l": "mid_18_30",
+    "18-28l": "mid_18_30",
+    "16l-28l": "mid_18_30",
+    "tier2_18_25l": "mid_18_30",
+    "other_gcc": "mid_18_30",
+    "other_product": "mid_18_30",
+    "mid_15_25l": "mid_18_30",
+    "low_under_20l": "unverified_small",
+    "12-22l": "unverified_small",
+    "15-28l": "unverified_small",
+}
+_LAKH_RANGE_RE = re.compile(
+    r"(?:inr|rs\.?|₹)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?|l)?(?:\s*[-–]\s*|\s+to\s+)(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?|l)(?![a-z0-9])",
+    re.I,
+)
+_LAKH_PLUS_RE = re.compile(
+    r"(?:inr|rs\.?|₹)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:lpa|lakhs?|l)\s*\+",
+    re.I,
+)
+
+
+def normalize_comp_tier(raw_tier: str, raw_band: str = "") -> tuple[str, str, bool]:
+    """Normalize free-text compensation tier labels into strict enums while preserving display bands."""
+    tier_raw = (raw_tier or "").strip()
+    band = (raw_band or "").strip()
+    if not tier_raw:
+        return "unverified", band, False
+    tl = re.sub(r"\s+", " ", tier_raw.lower())
+    if tl in VALID_COMP_TIERS:
+        return tl, band, (tl in _HIGH_COMP_TIERS)
+
+    eff_band = band or tier_raw
+    tl_compact = tl.replace(" ", "")
+    mapped = _COMP_TIER_ALIASES.get(tl) or _COMP_TIER_ALIASES.get(tl_compact)
+    if mapped:
+        return mapped, eff_band, (mapped in _HIGH_COMP_TIERS)
+
+    m_range = _LAKH_RANGE_RE.search(tl)
+    if m_range:
+        lo = float(m_range.group(1))
+        hi = float(m_range.group(2))
+        if 1.0 <= lo <= 300.0 and lo <= hi <= 500.0:
+            if lo >= 40.0:
+                norm = "tier1_35_plus"
+            elif lo >= 25.0:
+                norm = "strong_tier2_25_42"
+            elif lo >= 16.0:
+                norm = "mid_18_30"
+            else:
+                norm = "unverified_small"
+            return norm, eff_band, (norm in _HIGH_COMP_TIERS)
+
+    m_plus = _LAKH_PLUS_RE.search(tl)
+    if m_plus:
+        lo = float(m_plus.group(1))
+        if 1.0 <= lo <= 300.0:
+            if lo >= 40.0:
+                norm = "tier1_35_plus"
+            elif lo >= 25.0:
+                norm = "strong_tier2_25_42"
+            elif lo >= 16.0:
+                norm = "mid_18_30"
+            else:
+                norm = "unverified_small"
+            return norm, eff_band, (norm in _HIGH_COMP_TIERS)
+
+    if tl.startswith("tier1") or tl.startswith("tier 1"):
+        return "tier1_35_plus", eff_band, True
+    if "low" in tl or "under_20" in tl or "under 20" in tl:
+        return "unverified_small", eff_band, False
+    if tl.startswith("mid") or "other_gcc" in tl or "other_product" in tl:
+        return "mid_18_30", eff_band, False
+    return "unverified", eff_band, False
+
+
+_TRACKED_STATUSES: frozenset[str] = frozenset({"applied", "interview", "offer", "shortlisted"})
+
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        fx = float(x)
+        fy = float(y)
+        dot += fx * fy
+        na += fx * fx
+        nb += fy * fy
+    if na <= 0.0 or nb <= 0.0:
+        return 0.0
+    sim = dot / (math.sqrt(na) * math.sqrt(nb))
+    return sim if math.isfinite(sim) else 0.0
+
+
+def _normalize_stub_title(title: str) -> str:
+    from .ats import strip_title_job_id
+
+    cleaned = strip_title_job_id(title or "")
+    return re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
+
+
+def cluster_near_duplicates(
+    jobs: list[dict[str, Any]],
+    *,
+    jaccard_threshold: float = 0.75,
+    embedding_map: dict[int, list[float]] | None = None,
+    cosine_threshold: float = 0.92,
+) -> dict[int, int]:
+    """Cluster near-duplicate JDs within each canonical company (including <350c stubs lacking jd_fingerprint) and map duplicate IDs to one canonical representative."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for job in jobs:
+        if job is None or job.get("id") is None:
+            continue
+        co = canonicalize_company_name(str(job.get("canonical_company") or job.get("company_name") or ""))
+        if not co:
+            continue
+        groups.setdefault(co, []).append(job)
+
+    def _rep_sort_key(job: dict[str, Any]) -> tuple[int, int, float, int]:
+        status = str(job.get("status") or "").strip().lower()
+        is_tracked = 1 if status in _TRACKED_STATUSES else 0
+        jd_len = len(str(job.get("jd_raw") or "").strip())
+        match_score = float(job.get("match_score") or 0.0)
+        return (-is_tracked, -jd_len, -match_score, int(job["id"]))
+
+    dup_to_rep: dict[int, int] = {}
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        n = len(group)
+        shingles = [compute_jd_shingles(str(j.get("jd_raw") or "")) for j in group]
+        is_stub = [
+            (not str(j.get("jd_fingerprint") or "").strip())
+            and len(str(j.get("jd_raw") or "").strip()) < 350
+            for j in group
+        ]
+        norm_titles = [_normalize_stub_title(str(j.get("title") or "")) for j in group]
+        ids = [int(j["id"]) for j in group]
+        parent = list(range(n))
+
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _union(x: int, y: int) -> None:
+            rx, ry = _find(x), _find(y)
+            if rx != ry:
+                parent[ry] = rx
+
+        for i in range(n):
+            sa = shingles[i]
+            id_a = ids[i]
+            emb_a = embedding_map.get(id_a) if embedding_map else None
+            for j in range(i + 1, n):
+                is_dup = False
+                sb = shingles[j]
+                if sa and sb:
+                    union_sz = len(sa | sb)
+                    if union_sz and (len(sa & sb) / union_sz) >= jaccard_threshold:
+                        is_dup = True
+                if not is_dup and emb_a is not None and embedding_map:
+                    emb_b = embedding_map.get(ids[j])
+                    if emb_b is not None and _cosine_similarity(emb_a, emb_b) >= cosine_threshold:
+                        is_dup = True
+                if (
+                    not is_dup
+                    and is_stub[i]
+                    and is_stub[j]
+                    and len(norm_titles[i]) >= 3
+                    and norm_titles[i] == norm_titles[j]
+                ):
+                    is_dup = True
+                if is_dup:
+                    _union(i, j)
+
+        clusters: dict[int, list[dict[str, Any]]] = {}
+        for idx, job in enumerate(group):
+            clusters.setdefault(_find(idx), []).append(job)
+        for cluster in clusters.values():
+            if len(cluster) < 2:
+                continue
+            rep = min(cluster, key=_rep_sort_key)
+            rep_id = int(rep["id"])
+            for member in cluster:
+                mid = int(member["id"])
+                if mid != rep_id:
+                    dup_to_rep[mid] = rep_id
+
+    return dup_to_rep
 
 
 def classify_jd_completeness(jd_raw: str, *, min_full_stub_chars: int = 300) -> str:
@@ -228,19 +494,34 @@ def build_job_enrichment(
         notice = detect_notice_flag(jd_raw)
 
     comp_band = ""
-    comp_tier = "unverified"
+    raw_tier = ""
     comp_source = "none"
     if salary_text and salary_text.strip():
         comp_band = salary_text.strip()
         comp_source = "jd_listed"
+        if cp and cp.get("comp_tier"):
+            raw_tier = str(cp.get("comp_tier") or "")
+        elif base.get("comp_tier"):
+            raw_tier = str(base.get("comp_tier") or "")
+        else:
+            raw_tier = comp_band
     elif cp:
         comp_band = str(cp.get("band") or "")
-        comp_tier = str(cp.get("comp_tier") or "unverified")
+        raw_tier = str(cp.get("comp_tier") or "unverified")
         comp_source = "est_band"
-    if cp and comp_source == "jd_listed":
-        comp_tier = str(cp.get("comp_tier") or "unverified")
+    elif base.get("comp_tier") or base.get("comp_band_lpa"):
+        comp_band = str(base.get("comp_band_lpa") or "")
+        raw_tier = str(base.get("comp_tier") or "")
+        comp_source = str(base.get("comp_source") or "none")
 
-    est_25l_plus = comp_tier in {"tier1_35_plus", "strong_tier2_25_42", "tier2_25_45"}
+    comp_tier, comp_band, est_25l_plus = normalize_comp_tier(raw_tier, comp_band)
+    if comp_source == "jd_listed" and salary_text and salary_text.strip():
+        comp_band = salary_text.strip()
+        if comp_tier == "unverified" and raw_tier != comp_band:
+            inferred_tier, _unused_band, inferred_25l = normalize_comp_tier(comp_band, comp_band)
+            if inferred_tier != "unverified":
+                comp_tier = inferred_tier
+                est_25l_plus = inferred_25l
     freshness = (
         compute_freshness_flag(date_posted, discovered_at, fresh_days=fresh_days, evergreen_days=evergreen_days)
         if (date_posted is not None or "freshness_flag" not in base)

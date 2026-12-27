@@ -822,3 +822,275 @@ def run_saved_query(
         "filtered_out": stats["filtered_out"],
         "error": None,
     }
+
+
+def fetch_saved_query_batch(
+    q_snap: dict[str, Any],
+    *,
+    cooldown_map: dict[str, str],
+    cfg: PersonalConfig,
+) -> dict[str, Any]:
+    """Pure-network fetch for ONE SavedQuery (ZERO DB session access — safe in worker threads!)."""
+    t0 = time.monotonic()
+    provider = q_snap["provider"]
+    query_text = q_snap["query"]
+    location = q_snap.get("location") or "Bengaluru, India"
+    max_age_days = int(q_snap.get("max_age_days") or 14)
+    qid = q_snap["id"]
+    dummy_q = SavedQuery(id=qid, provider=provider, query=query_text, location=location, max_age_days=max_age_days)
+    provider_hosts = {
+        "serpapi_gjobs": "serpapi.com",
+        "serpapi_workday": "serpapi.com",
+        "jsearch": "jsearch.p.rapidapi.com",
+    }
+    host = provider_hosts.get(provider, provider)
+    collector = RejectionCollector(provider, query_text[:80])
+    batch: dict[str, Any] = {
+        "query_id": qid,
+        "provider": provider,
+        "query": query_text,
+        "location": location,
+        "host": host,
+        "status": "ok",
+        "postings": [],
+        "collector": collector,
+        "duration_ms": 0,
+        "error": None,
+        "cooldown_code": None,
+    }
+    cd_msg = cooldown_map.get(host.lower())
+    if cd_msg:
+        batch["status"] = "cooldown"
+        batch["error"] = cd_msg
+        return batch
+
+    req_timeout = 35.0 if provider in {"serpapi_gjobs", "serpapi_workday"} else 45.0
+    try:
+        with httpx.Client(timeout=req_timeout, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
+            if provider == "serpapi_gjobs":
+                key = os.getenv("SERPAPI_API_KEY", "").strip()
+                if not key:
+                    batch["status"] = "error"
+                    batch["error"] = "SERPAPI_API_KEY not configured in backend/.env."
+                else:
+                    batch["postings"] = _fetch_serpapi(client, dummy_q, key)
+            elif provider == "serpapi_workday":
+                key = os.getenv("SERPAPI_API_KEY", "").strip()
+                if not key:
+                    batch["status"] = "error"
+                    batch["error"] = "SERPAPI_API_KEY not configured in backend/.env."
+                else:
+                    batch["postings"] = _fetch_serpapi_workday(client, dummy_q, key, collector=collector)
+            elif provider == "jsearch":
+                key = os.getenv("JSEARCH_RAPIDAPI_KEY", "").strip()
+                if not key:
+                    batch["status"] = "error"
+                    batch["error"] = "JSEARCH_RAPIDAPI_KEY not configured in backend/.env."
+                else:
+                    batch["postings"] = _fetch_jsearch(client, dummy_q, key, session=None, cfg=cfg)
+            else:
+                batch["status"] = "error"
+                batch["error"] = f"Unknown provider '{provider}'."
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        batch["status"] = "rate_limited" if code == 429 else "error"
+        batch["error"] = f"{provider} returned HTTP {code}."
+        if code in (429, 403):
+            batch["cooldown_code"] = code
+    except httpx.RequestError as exc:
+        batch["status"] = "error"
+        batch["error"] = f"Network error reaching {provider}: {exc}"
+    batch["duration_ms"] = int((time.monotonic() - t0) * 1000)
+    return batch
+
+
+def apply_saved_query_batch(
+    session: Session,
+    q: SavedQuery | None,
+    batch: dict[str, Any],
+    *,
+    profile: Profile | None,
+) -> dict[str, Any]:
+    """Single serialized SQLite writer transaction for ONE fetched SavedQuery batch."""
+    provider = batch["provider"]
+    query_text = batch["query"]
+    qid = batch["query_id"]
+    collector: RejectionCollector = batch.get("collector") or RejectionCollector(provider, query_text[:80])
+    st = batch.get("status", "ok")
+
+    if st == "cooldown":
+        record_sync_run(session, source_name=provider, company_name=query_text, status="cooldown", error=batch.get("error") or "")
+        return {"query_id": qid, "provider": provider, "query": query_text, "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "error": batch.get("error"), "duration_ms": int(batch.get("duration_ms") or 0)}
+
+    if st != "ok":
+        if batch.get("cooldown_code") in (429, 403):
+            trip_domain_cooldown(session, batch["host"], status_code=int(batch["cooldown_code"]), hours=6, reason=f"HTTP {batch['cooldown_code']}")
+        record_sync_run(
+            session,
+            source_name=provider,
+            company_name=query_text,
+            status="rate_limited" if st == "rate_limited" else "error",
+            duration_ms=int(batch.get("duration_ms") or 0),
+            error=batch.get("error") or "",
+        )
+        return {"query_id": qid, "provider": provider, "query": query_text, "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "error": batch.get("error"), "duration_ms": int(batch.get("duration_ms") or 0)}
+
+    postings = batch.get("postings") or []
+    stats = ingest_postings(session, postings, profile=profile, source_label=provider, collector=collector)
+    if q is not None:
+        q.last_run_at = utcnow()
+        session.add(q)
+        session.commit()
+    record_sync_run(
+        session,
+        source_name=provider,
+        company_name=query_text,
+        status="ok",
+        fetched=len(postings),
+        added=stats["added"],
+        merged=stats["merged"],
+        filtered=stats["filtered_out"],
+        duration_ms=int(batch.get("duration_ms") or 0),
+        rejection_counts=collector.counts,
+        rejection_samples=collector.samples,
+    )
+    return {
+        "query_id": qid,
+        "provider": provider,
+        "query": query_text,
+        "fetched": len(postings),
+        "added": stats["added"],
+        "merged": stats["merged"],
+        "filtered_out": stats["filtered_out"],
+        "error": None,
+        "duration_ms": int(batch.get("duration_ms") or 0),
+    }
+
+
+def plan_jsearch_auto_paced(session: Session, *, cfg: PersonalConfig) -> dict[str, Any]:
+    """Snapshot JSearch rotation & budget upfront on the main thread before concurrent fetching."""
+    api_key = os.getenv("JSEARCH_RAPIDAPI_KEY", "").strip()
+    if not api_key or not cfg.jsearch_enabled:
+        return {"skipped": True, "reason": "disabled or key missing"}
+    cd = is_domain_in_cooldown(session, "jsearch.p.rapidapi.com")
+    if cd:
+        return {"skipped": True, "reason": f"cooldown until {cd.cooldown_until.isoformat()}"}
+    budget_info = compute_jsearch_budget(session, cfg=cfg)
+    budget = int(budget_info["next_sync_budget"])
+    if budget <= 0:
+        return {"skipped": True, "reason": f"budget=0 ({budget_info['remaining']} remaining, reserve={budget_info['reserve_buffer']})"}
+    pool: list[str] = []
+    core = list(cfg.jsearch_queries or [])
+    targets = list(cfg.jsearch_target_company_queries or [])
+    for i in range(max(len(core), len(targets))):
+        if i < len(core):
+            pool.append(core[i])
+        if i < len(targets):
+            pool.append(targets[i])
+    if not pool:
+        return {"skipped": True, "reason": "no JSearch queries configured"}
+    num_pages = int(budget_info["num_pages"])
+    max_queries = min(len(pool), max(1, budget // num_pages), 6 if not budget_info["surplus_mode"] else len(pool))
+    cursor = int(get_setting(session, "jsearch_query_cursor", 0) or 0) % len(pool)
+    chosen = [pool[(cursor + i) % len(pool)] for i in range(max_queries)]
+    set_setting(session, "jsearch_query_cursor", (cursor + max_queries) % len(pool))
+    return {
+        "skipped": False,
+        "api_key": api_key,
+        "chosen": chosen,
+        "num_pages": num_pages,
+        "surplus_mode": bool(budget_info["surplus_mode"]),
+        "credits_planned": len(chosen) * num_pages,
+    }
+
+
+def fetch_jsearch_auto_paced_batch(plan: dict[str, Any], *, cfg: PersonalConfig) -> dict[str, Any]:
+    """Pure-network fetch for planned auto-paced JSearch queries (ZERO DB session access)."""
+    t0 = time.monotonic()
+    if plan.get("skipped"):
+        return {**plan, "postings": [], "errors": [], "cooldown_code": None, "duration_ms": 0}
+    chosen: list[str] = plan["chosen"]
+    num_pages = int(plan["num_pages"])
+    api_key = plan["api_key"]
+    postings: list[RawJobPosting] = []
+    errors: list[str] = []
+    cooldown_code: int | None = None
+    with httpx.Client(timeout=35.0, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
+        for q_text in chosen:
+            dummy_q = SavedQuery(provider="jsearch", query=q_text, location="Bengaluru, India", max_age_days=3)
+            try:
+                postings.extend(_fetch_jsearch(client, dummy_q, api_key, session=None, cfg=cfg, num_pages=num_pages))
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                errors.append(f"HTTP {code} on '{q_text}'")
+                if code in (429, 403):
+                    cooldown_code = code
+                    break
+            except httpx.RequestError as exc:
+                errors.append(f"Network error on '{q_text}': {exc}")
+    return {
+        "skipped": False,
+        "queries_run": len(chosen),
+        "queries": chosen,
+        "num_pages": num_pages,
+        "surplus_mode": bool(plan["surplus_mode"]),
+        "credits_planned": int(plan["credits_planned"]),
+        "postings": postings,
+        "errors": errors,
+        "cooldown_code": cooldown_code,
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+    }
+
+
+def apply_jsearch_auto_paced_batch(
+    session: Session,
+    batch: dict[str, Any],
+    *,
+    profile: Profile | None,
+) -> dict[str, Any]:
+    """Single serialized SQLite writer transaction for auto-paced JSearch results + quota header persistence."""
+    if batch.get("skipped"):
+        return {"skipped": True, "reason": batch.get("reason", ""), "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "queries_run": 0, "credits_planned": 0, "errors": []}
+    if _JSEARCH_QUOTA_CACHE.get("used") is not None and _JSEARCH_QUOTA_CACHE.get("remaining") is not None:
+        save_jsearch_quota(
+            session,
+            used=int(_JSEARCH_QUOTA_CACHE["used"]),
+            limit=int(_JSEARCH_QUOTA_CACHE["limit"] or 200),
+            remaining=int(_JSEARCH_QUOTA_CACHE["remaining"]),
+            reset_at=_JSEARCH_QUOTA_CACHE.get("reset_at"),
+            reset_seconds=_JSEARCH_QUOTA_CACHE.get("reset_seconds"),
+        )
+    if batch.get("cooldown_code") in (429, 403):
+        trip_domain_cooldown(session, "jsearch.p.rapidapi.com", status_code=int(batch["cooldown_code"]), hours=6, reason=f"HTTP {batch['cooldown_code']}")
+    postings: list[RawJobPosting] = batch.get("postings") or []
+    collector = RejectionCollector("jsearch", f"auto-paced ({batch.get('queries_run', 0)}q × {batch.get('num_pages', 1)}p)")
+    stats = ingest_postings(session, postings, profile=profile, source_label="jsearch", collector=collector)
+    errors = list(batch.get("errors") or [])
+    record_sync_run(
+        session,
+        source_name="jsearch",
+        company_name=f"auto-paced ({batch.get('queries_run', 0)}q × {batch.get('num_pages', 1)}p)",
+        status="partial" if errors else "ok",
+        fetched=len(postings),
+        added=stats["added"],
+        merged=stats["merged"],
+        filtered=stats["filtered_out"],
+        duration_ms=int(batch.get("duration_ms") or 0),
+        error="; ".join(errors[:3]),
+        rejection_counts=collector.counts,
+        rejection_samples=collector.samples,
+    )
+    return {
+        "skipped": False,
+        "queries_run": batch.get("queries_run", 0),
+        "queries": batch.get("queries", []),
+        "num_pages": batch.get("num_pages", 1),
+        "surplus_mode": batch.get("surplus_mode", False),
+        "credits_planned": batch.get("credits_planned", 0),
+        "fetched": len(postings),
+        "added": stats["added"],
+        "merged": stats["merged"],
+        "filtered_out": stats["filtered_out"],
+        "errors": errors,
+        "duration_ms": int(batch.get("duration_ms") or 0),
+    }

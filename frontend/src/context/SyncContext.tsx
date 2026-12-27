@@ -5,6 +5,25 @@ import type { BackendTaskStatus, OnDemandSyncResult, PruneResult, SyncStepLog, T
 const OPTS_STORAGE_KEY = 'job_applier_sync_opts_v2';
 const TOASTED_TASK_KEY = 'job_applier_last_toasted_task_id';
 const TOASTED_GEMINI_KEY = 'job_applier_last_toasted_gemini_task_id';
+const DISMISSED_TASK_KEY = 'job_applier_dismissed_task_id';
+const DISMISSED_GEMINI_KEY = 'job_applier_dismissed_gemini_task_id';
+
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, val: string | null): void {
+  try {
+    if (val === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, val);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface SyncOptions {
   includeAts: boolean;
@@ -233,26 +252,22 @@ export function SyncProvider({
       if (mySeq !== geminiSeqRef.current) return null;
       const prevStatus = prevGeminiStatusRef.current;
       const prevTaskId = prevGeminiTaskIdRef.current;
+      const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
+      if (isTerminal && snap.task_id && readStorage(DISMISSED_GEMINI_KEY) === snap.task_id) {
+        prevGeminiStatusRef.current = 'idle';
+        prevGeminiTaskIdRef.current = null;
+        setGeminiTask(IDLE_TASK);
+        return IDLE_TASK;
+      }
       prevGeminiStatusRef.current = snap.status;
       prevGeminiTaskIdRef.current = snap.task_id;
       setGeminiTask(snap);
 
       const isInitialMountPoll = !hydratedGeminiRef.current;
       hydratedGeminiRef.current = true;
-      const lastToasted = (() => {
-        try {
-          return localStorage.getItem(TOASTED_GEMINI_KEY);
-        } catch {
-          return null;
-        }
-      })();
-      const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
+      const lastToasted = readStorage(TOASTED_GEMINI_KEY);
       if (isInitialMountPoll && isTerminal && !lastToasted) {
-        try {
-          localStorage.setItem(TOASTED_GEMINI_KEY, String(snap.task_id));
-        } catch {
-          // ignore storage errors
-        }
+        writeStorage(TOASTED_GEMINI_KEY, String(snap.task_id));
         return snap;
       }
       const finishedNow =
@@ -287,6 +302,13 @@ export function SyncProvider({
       if (mySeq !== taskSeqRef.current) return null;
       const prevStatus = prevStatusRef.current;
       const prevTaskId = prevTaskIdRef.current;
+      const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
+      if (isTerminal && snap.task_id && readStorage(DISMISSED_TASK_KEY) === snap.task_id) {
+        prevStatusRef.current = 'idle';
+        prevTaskIdRef.current = null;
+        setTask(IDLE_TASK);
+        return IDLE_TASK;
+      }
       prevStatusRef.current = snap.status;
       prevTaskIdRef.current = snap.task_id;
       setTask(snap);
@@ -294,20 +316,9 @@ export function SyncProvider({
       // Fire ONE clean refresh + toast even if completion happened during an F5 reload window!
       const isInitialMountPoll = !hydratedTaskRef.current;
       hydratedTaskRef.current = true;
-      const lastToasted = (() => {
-        try {
-          return localStorage.getItem(TOASTED_TASK_KEY);
-        } catch {
-          return null;
-        }
-      })();
-      const isTerminal = snap.status !== 'running' && snap.status !== 'idle' && snap.task_id !== null;
+      const lastToasted = readStorage(TOASTED_TASK_KEY);
       if (isInitialMountPoll && isTerminal && !lastToasted) {
-        try {
-          localStorage.setItem(TOASTED_TASK_KEY, String(snap.task_id));
-        } catch {
-          // ignore storage errors
-        }
+        writeStorage(TOASTED_TASK_KEY, String(snap.task_id));
         return snap;
       }
       const finishedNow =
@@ -468,20 +479,25 @@ export function SyncProvider({
 
   const clearGeminiLogs = useCallback(async () => {
     geminiSeqRef.current += 1;
+    const currentId = prevGeminiTaskIdRef.current || geminiTask.task_id;
+    if (geminiTask.status === 'running') return;
+    // Optimistically dismiss immediately so slow/pending API calls never lock the close button.
+    if (currentId) writeStorage(DISMISSED_GEMINI_KEY, currentId);
+    writeStorage(TOASTED_GEMINI_KEY, null);
+    prevGeminiStatusRef.current = 'idle';
+    prevGeminiTaskIdRef.current = null;
+    setGeminiTask(IDLE_TASK);
     try {
       const snap = await api.clearGeminiTaskLogs();
-      try {
-        localStorage.removeItem(TOASTED_GEMINI_KEY);
-      } catch {
-        // ignore storage errors
+      if (snap.status === 'running') {
+        prevGeminiStatusRef.current = snap.status;
+        prevGeminiTaskIdRef.current = snap.task_id;
+        setGeminiTask(snap);
       }
-      prevGeminiStatusRef.current = snap.status;
-      prevGeminiTaskIdRef.current = snap.task_id;
-      setGeminiTask(snap);
     } catch {
-      // ignore
+      // Already dismissed optimistically; DISMISSED_GEMINI_KEY prevents polling from resurrecting it.
     }
-  }, []);
+  }, [geminiTask.status, geminiTask.task_id]);
   const startEnrichThin = useCallback(
     async (limit = 25, maxJdChars = 1000) => launch(() => api.startEnrichThinTask(limit, maxJdChars)),
     [launch],
@@ -524,20 +540,25 @@ export function SyncProvider({
   }, []);
 
   const clearLogs = useCallback(async () => {
+    taskSeqRef.current += 1;
+    const currentId = prevTaskIdRef.current || task.task_id;
+    if (task.status === 'running') return;
+    if (currentId) writeStorage(DISMISSED_TASK_KEY, currentId);
+    writeStorage(TOASTED_TASK_KEY, null);
+    prevStatusRef.current = 'idle';
+    prevTaskIdRef.current = null;
+    setTask(IDLE_TASK);
     try {
       const snap = await api.clearTaskLogs();
-      try {
-        localStorage.removeItem(TOASTED_TASK_KEY);
-      } catch {
-        // ignore storage errors
+      if (snap.status === 'running') {
+        prevStatusRef.current = snap.status;
+        prevTaskIdRef.current = snap.task_id;
+        setTask(snap);
       }
-      prevStatusRef.current = snap.status;
-      prevTaskIdRef.current = snap.task_id;
-      setTask(snap);
     } catch {
-      // ignore
+      // Already dismissed optimistically.
     }
-  }, []);
+  }, [task.status, task.task_id]);
 
   const running = task.status === 'running';
   const geminiRunning = geminiTask.status === 'running';

@@ -9,17 +9,21 @@ import type {
   BackendTaskStatus,
   Company,
   Contact,
+  EmbeddingsStatus,
   GmailOAuthStatus,
   Job,
   JobDetail,
   JobsMetaResponse,
   JobStatus,
+  NearDuplicateClusters,
   PersonalConfig,
   PersonalConfigResponse,
   Profile,
   PruneResult,
   QAPair,
   QueryRunResult,
+  RerankerStatus,
+  RescoreAllResult,
   ResumeVariant,
   SavedQueryItem,
   SourcingStatus,
@@ -75,6 +79,8 @@ export const api = {
 
   // Analytics
   getAnalytics: () => request<AnalyticsData>('/api/analytics'),
+  getRerankerStatus: () => request<RerankerStatus>('/api/analytics/reranker'),
+  getFeedbackDiagnostics: () => request<Record<string, unknown>>('/api/analytics/feedback-diagnostics'),
 
   // Jobs
   getJobsMeta: () => request<JobsMetaResponse>('/api/jobs/meta'),
@@ -114,6 +120,24 @@ export const api = {
       body: JSON.stringify({ job_ids, status }),
     }),
   deleteJob: (id: number) => request<void>(`/api/jobs/${id}`, { method: 'DELETE' }),
+  rescoreAllJobs: () => request<RescoreAllResult>('/api/jobs/rescore-all', { method: 'POST' }),
+  getEmbeddingsStatus: () => request<EmbeddingsStatus>('/api/jobs/embeddings/status'),
+  computeEmbeddings: (limit = 50) =>
+    request<{ computed_resumes: number; computed_jobs: number; skipped_cached: number; errors: string[] }>(
+      `/api/jobs/embeddings/compute?limit=${limit}`,
+      { method: 'POST' },
+    ),
+  getNearDuplicates: () => request<NearDuplicateClusters>('/api/jobs/near-duplicates'),
+  getJobResumeMatch: (jobId: number) =>
+    request<{
+      job_id: number;
+      cached: boolean;
+      best_resume_id: number | null;
+      best_resume_name: string;
+      similarity: number | null;
+      embedding_bonus: number;
+      all_resumes: Record<string, unknown>[];
+    }>(`/api/jobs/${jobId}/resume-match`),
   recheckLiveness: (limit = 30, minAgeDays = 14) =>
     request<{
       eligible: number;

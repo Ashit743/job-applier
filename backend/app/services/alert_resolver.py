@@ -10,11 +10,13 @@ Flow (zero LinkedIn/Naukri scraping, zero Workday 429 polling):
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import json
 import logging
 import re
+import threading
 from typing import Any
 
 import httpx
@@ -442,7 +444,10 @@ def resolve_alert_jobs(
     neg_cache = _load_neg_probe_cache(session)
     cached_official_rows: dict[int, list[dict[str, Any]]] = {}
 
-    def _run_with_client(client: httpx.Client) -> None:
+    def _run_with_client(
+        client: httpx.Client,
+        prefetched_probes: dict[str, tuple[str, str, int, str]] | None = None,
+    ) -> None:
         nonlocal skipped_service, probed_companies, matched_existing_direct
         for job in thin_alerts[: max(1, max_jobs)]:
             cname = (job.company_name or "").strip()
@@ -518,7 +523,10 @@ def resolve_alert_jobs(
                     probed_canons.add(canon)
                     probed_companies += 1
                     probed_names.append(cname)
-                    ats, slug, blr_cnt, sample = _probe_public_ats_for_company(cname, client, incoming_title=job.title)
+                    if prefetched_probes is not None and canon in prefetched_probes:
+                        ats, slug, blr_cnt, sample = prefetched_probes[canon]
+                    else:
+                        ats, slug, blr_cnt, sample = _probe_public_ats_for_company(cname, client, incoming_title=job.title)
                     if ats and slug and (ats.lower(), slug.lower()) not in existing_slugs:
                         co = Company(
                             name=cname,
@@ -631,8 +639,73 @@ def resolve_alert_jobs(
     if client_override is not None:
         _run_with_client(client_override)
     else:
+        # Bounded-concurrent pre-fetch (max 6 global, max 1 per ATS host) before serialized DB writes!
+        probe_candidates: list[tuple[str, str, str]] = []
+        seen_probe_c: set[str] = set()
+        watch_to_fetch: dict[int, Company] = {}
+        for job in thin_alerts[: max(1, max_jobs)]:
+            cname = (job.company_name or "").strip()
+            canon = canonicalize_company_name(cname)
+            if not canon or canon == "unknown":
+                continue
+            watch_co = co_by_canon.get(canon)
+            ctype, _creason = classify_company(profile, company_name=cname, jd_raw=job.jd_raw, watchlisted_company=watch_co)
+            if ctype == "service":
+                continue
+            if watch_co is None and canon not in enterprise_by_canon:
+                if canon not in seen_probe_c and not _is_neg_cached(neg_cache, canon) and len(probe_candidates) < max_new_probes:
+                    seen_probe_c.add(canon)
+                    probe_candidates.append((canon, cname, job.title))
+            elif watch_co and watch_co.id is not None and watch_co.ats_type in PUBLIC_SYNC_ATS and watch_co.board_slug:
+                watch_to_fetch[watch_co.id] = watch_co
+
+        prefetched_probes: dict[str, tuple[str, str, int, str]] = {}
+        host_locks: dict[str, threading.Lock] = {}
+        host_locks_guard = threading.Lock()
+
+        def _get_host_lock(host_key: str) -> threading.Lock:
+            with host_locks_guard:
+                lk = host_locks.get(host_key)
+                if lk is None:
+                    lk = threading.Lock()
+                    host_locks[host_key] = lk
+                return lk
+
+        def _worker_probe(item: tuple[str, str, str]) -> tuple[str, tuple[str, str, int, str]]:
+            canon_k, cname_k, title_k = item
+            with httpx.Client(timeout=8.0, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as pc:
+                return canon_k, _probe_public_ats_for_company(cname_k, pc, incoming_title=title_k)
+
+        def _worker_fetch_co(co_item: Company) -> tuple[int, list[dict[str, Any]]]:
+            assert co_item.id is not None
+            lk = _get_host_lock(co_item.ats_type.lower())
+            with lk:
+                with httpx.Client(timeout=10.0, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as fc:
+                    try:
+                        return co_item.id, _fetch_official_rows_for_company(co_item, fc)
+                    except httpx.HTTPError as exc:
+                        logger.warning("Alert resolver concurrent ATS fetch failed", extra={"source": "alert_resolver", "company": co_item.name, "error": str(exc)})
+                        return co_item.id, []
+
+        if probe_candidates or watch_to_fetch:
+            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="alert-res") as pool:
+                pfuts = [pool.submit(_worker_probe, pc_item) for pc_item in probe_candidates]
+                ffuts = [pool.submit(_worker_fetch_co, co_item) for co_item in watch_to_fetch.values()]
+                for fut in pfuts:
+                    try:
+                        ck, res_tuple = fut.result()
+                        prefetched_probes[ck] = res_tuple
+                    except Exception:
+                        pass
+                for fut in ffuts:
+                    try:
+                        cid, rows = fut.result()
+                        cached_official_rows[cid] = rows
+                    except Exception:
+                        pass
+
         with httpx.Client(timeout=8.0, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
-            _run_with_client(client)
+            _run_with_client(client, prefetched_probes=prefetched_probes)
 
     session.commit()
     refresh_company_catalog_cache(session)

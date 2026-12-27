@@ -17,6 +17,7 @@ import { api } from './api';
 import type {
   AnalyticsData,
   AnswerBankItem,
+  BackendTaskStatus,
   Company,
   Contact,
   Job,
@@ -31,11 +32,18 @@ import { ImportAlertModal } from './components/ImportAlertModal';
 import { JobDetailDrawer } from './components/JobDetailDrawer';
 import { SyncProvider, useSync } from './context/SyncContext';
 import { FocusPage } from './pages/FocusPage';
-import { JobsPage, type JobsViewMode, type QuickFilter } from './pages/JobsPage';
+import { JobsPage, type JobsViewMode } from './pages/JobsPage';
 import { ApplicationsPage, type ApplicationsTab } from './pages/ApplicationsPage';
 import { SettingsPage, type SettingsSection } from './pages/SettingsPage';
 import { InsightsPage } from './pages/InsightsPage';
-import { PIPELINE_STATUSES, isInPipeline } from './utils/jobFilters';
+import {
+  PIPELINE_STATUSES,
+  QUICK_FILTERS,
+  type QuickFilter,
+  isAppliedOrBeyond,
+  isClosedOutcome,
+  isInPipeline,
+} from './utils/jobFilters';
 
 type Route = 'focus' | 'pipeline' | 'applications' | 'settings' | 'insights';
 
@@ -65,7 +73,9 @@ function parseHashLocation(): {
   appsTab?: ApplicationsTab;
 } {
   const raw = window.location.hash.replace(/^#\/?/, '').trim();
-  const [head, sub] = raw.split('/').map((s) => (s || '').toLowerCase());
+  const qIdx = raw.indexOf('?');
+  const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  const [head, sub] = pathPart.split('/').map((s) => (s || '').toLowerCase());
 
   switch (head) {
     case 'focus':
@@ -106,102 +116,77 @@ function parseHashLocation(): {
   }
 }
 
-function buildCanonicalHash(route: Route, settingsSection: SettingsSection, appsTab: ApplicationsTab): string {
-  if (route === 'settings') return `#/settings/${settingsSection}`;
+function buildCanonicalHash(
+  route: Route,
+  settingsSection: SettingsSection,
+  appsTab: ApplicationsTab,
+  currentHash = window.location.hash,
+): string {
+  if (route === 'settings') {
+    if (settingsSection === 'watchlist') {
+      const qIdx = currentHash.indexOf('?');
+      if (qIdx >= 0) {
+        const params = new URLSearchParams(currentHash.slice(qIdx + 1));
+        const q = params.get('q');
+        if (q) return `#/settings/watchlist?q=${encodeURIComponent(q)}`;
+      }
+    }
+    return `#/settings/${settingsSection}`;
+  }
   if (route === 'applications' && appsTab !== 'list') return `#/applications/${appsTab}`;
   return `#/${route}`;
 }
 
-function SidebarGeminiStatus({ onOpenJobs }: { onOpenJobs: () => void }) {
-  const { geminiTask, geminiRunning, clearGeminiLogs } = useSync();
-  if (!geminiRunning && geminiTask.status === 'idle') return null;
-  const pct =
-    geminiTask.total > 0
-      ? Math.min(100, Math.round((geminiTask.done / geminiTask.total) * 100))
-      : geminiRunning
-        ? 8
-        : 100;
-  const bg = geminiRunning
-    ? 'var(--primary-soft)'
-    : geminiTask.status === 'failed'
-      ? 'var(--danger-soft)'
-      : geminiTask.status === 'cancelled'
-        ? 'var(--warning-soft)'
-        : 'var(--success-soft)';
-  const border = geminiRunning
-    ? 'var(--primary)'
-    : geminiTask.status === 'failed'
-      ? 'var(--danger)'
-      : geminiTask.status === 'cancelled'
-        ? 'var(--warning)'
-        : 'var(--success)';
-  const color = geminiRunning
-    ? 'var(--primary-soft-text)'
-    : geminiTask.status === 'failed'
-      ? 'var(--danger)'
-      : geminiTask.status === 'cancelled'
-        ? 'var(--warning)'
-        : 'var(--success)';
-  return (
-    <div style={{ width: '100%', background: bg, border: `1px solid ${border}`, borderRadius: 12, padding: '7px 10px', color, fontSize: 11.5 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: geminiRunning ? 4 : 0 }}>
-        <button
-          type="button"
-          onClick={onOpenJobs}
-          style={{
-            background: 'transparent',
-            border: 'none',
-            padding: 0,
-            color: 'inherit',
-            font: 'inherit',
-            fontWeight: 600,
-            cursor: 'pointer',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            flex: 1,
-            textAlign: 'left',
-          }}
-        >
-          {geminiRunning
-            ? 'Gemini AI Verify'
-            : geminiTask.status === 'failed'
-              ? 'Gemini failed'
-              : geminiTask.status === 'cancelled'
-                ? 'Gemini paused'
-                : 'Gemini verified'}
-        </button>
-        {geminiTask.total > 0 && <span style={{ flexShrink: 0 }} className="tabular">{geminiTask.done}/{geminiTask.total}</span>}
-        {!geminiRunning && (
-          <button
-            type="button"
-            onClick={clearGeminiLogs}
-            aria-label="Dismiss Gemini notice"
-            style={{ background: 'transparent', border: 'none', padding: 1, color: 'inherit', cursor: 'pointer', display: 'inline-flex', opacity: 0.8 }}
-          >
-            <X size={13} />
-          </button>
-        )}
-      </div>
-      {geminiRunning && (
-        <div style={{ height: 4, borderRadius: 999, background: 'var(--border)', overflow: 'hidden' }}>
-          <div style={{ width: `${pct}%`, height: '100%', background: 'var(--primary)', transition: 'width 0.25s' }} />
-        </div>
-      )}
-    </div>
-  );
+function getTaskWarningCount(t: BackendTaskStatus): number {
+  const summary = (t.summary || {}) as Record<string, unknown>;
+  const summaryErrCount = Array.isArray(summary.errors) ? summary.errors.length : 0;
+  let logErrCount = 0;
+  if (Array.isArray(t.logs)) {
+    for (const entry of t.logs) {
+      if (entry.status === 'error') logErrCount += 1;
+    }
+  }
+  let count = summaryErrCount > 0 ? summaryErrCount : logErrCount;
+  if (summary.error) count += 1;
+  if (count === 0 && /warn|error|fail/i.test(t.phase || '')) count = 1;
+  return count;
 }
 
-function SidebarLiveSync({
+function getTaskBannerTone(t: BackendTaskStatus, isRunning: boolean): {
+  toneClass: string;
+  warningCount: number;
+} {
+  if (isRunning) return { toneClass: '', warningCount: 0 };
+  if (t.status === 'failed' || Boolean(t.error)) return { toneClass: 'is-error', warningCount: 1 };
+  const warningCount = getTaskWarningCount(t);
+  if (t.status === 'cancelled' || warningCount > 0) return { toneClass: 'is-warning', warningCount };
+  return { toneClass: 'is-success', warningCount: 0 };
+}
+
+function SidebarTaskBanner({
   onOpenSources,
+  onOpenJobs,
   lastRefreshAtRef,
   onQuietRefresh,
 }: {
   onOpenSources: () => void;
+  onOpenJobs: () => void;
   lastRefreshAtRef: React.MutableRefObject<number>;
   onQuietRefresh: () => void;
 }) {
-  const { task, running, doneCount, totalCount, phase, currentLabel, pollNow, clearLogs } = useSync();
+  const {
+    task,
+    running,
+    doneCount,
+    totalCount,
+    phase,
+    currentLabel,
+    pollNow,
+    clearLogs,
+    geminiTask,
+    geminiRunning,
+    clearGeminiLogs,
+  } = useSync();
 
   useEffect(() => {
     const onFocus = () => {
@@ -216,115 +201,144 @@ function SidebarLiveSync({
     return () => window.removeEventListener('focus', onFocus);
   }, [pollNow, running, lastRefreshAtRef, onQuietRefresh]);
 
-  if (!running && task.status === 'idle') return null;
+  const showSync = running || task.status !== 'idle';
+  const showGemini = geminiRunning || geminiTask.status !== 'idle';
+  if (!showSync && !showGemini) return null;
 
-  const pct = totalCount > 0 ? Math.min(100, Math.round((doneCount / totalCount) * 100)) : running ? 12 : 100;
-  const bg = running
-    ? 'var(--primary-soft)'
+  const syncTone = showSync ? getTaskBannerTone(task, running) : null;
+  const geminiTone = showGemini ? getTaskBannerTone(geminiTask, geminiRunning) : null;
+  const syncPct = totalCount > 0 ? Math.min(100, Math.round((doneCount / totalCount) * 100)) : running ? 12 : 100;
+  const geminiPct =
+    geminiTask.total > 0
+      ? Math.min(100, Math.round((geminiTask.done / geminiTask.total) * 100))
+      : geminiRunning
+        ? 8
+        : 100;
+
+  const syncLabel = running
+    ? task.title || 'Sync running…'
     : task.status === 'failed'
-      ? 'var(--danger-soft)'
+      ? `${task.title || 'Task'} failed`
       : task.status === 'cancelled'
-        ? 'var(--warning-soft)'
-        : 'var(--success-soft)';
-  const border = running
-    ? 'var(--primary)'
-    : task.status === 'failed'
-      ? 'var(--danger)'
-      : task.status === 'cancelled'
-        ? 'var(--warning)'
-        : 'var(--success)';
-  const color = running
-    ? 'var(--primary-soft-text)'
-    : task.status === 'failed'
-      ? 'var(--danger)'
-      : task.status === 'cancelled'
-        ? 'var(--warning)'
-        : 'var(--success)';
-  const barColor = running
-    ? 'var(--primary)'
-    : task.status === 'failed'
-      ? 'var(--danger)'
-      : task.status === 'cancelled'
-        ? 'var(--warning)'
-        : 'var(--success)';
+        ? `${task.title || 'Task'} cancelled`
+        : syncTone && syncTone.warningCount > 0
+          ? `Completed with ${syncTone.warningCount} warning${syncTone.warningCount === 1 ? '' : 's'}`
+          : 'Last job done';
+
+  const geminiLabel = geminiRunning
+    ? 'Gemini AI Verify'
+    : geminiTask.status === 'failed'
+      ? 'Gemini failed'
+      : geminiTask.status === 'cancelled'
+        ? 'Gemini paused'
+        : geminiTone && geminiTone.warningCount > 0
+          ? `Gemini done (${geminiTone.warningCount} warn)`
+          : 'Gemini verified';
 
   return (
-    <div
-      style={{
-        position: 'relative',
-        width: '100%',
-        background: bg,
-        border: `1px solid ${border}`,
-        borderRadius: 12,
-        padding: '8px 10px',
-        color,
-        fontSize: 11.5,
-      }}
-      title={currentLabel || phase || task.title}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 600, marginBottom: running ? 4 : 2, gap: 6 }}>
-        <button
-          type="button"
-          onClick={onOpenSources}
-          style={{
-            background: 'transparent',
-            border: 'none',
-            padding: 0,
-            color: 'inherit',
-            font: 'inherit',
-            fontWeight: 600,
-            cursor: 'pointer',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            textAlign: 'left',
-            flex: 1,
-          }}
-        >
-          {running ? task.title || 'Running…' : task.status === 'failed' ? 'Last job failed' : task.status === 'cancelled' ? 'Last job cancelled' : 'Last job done'}
-        </button>
-        {totalCount > 0 && <span style={{ flexShrink: 0 }} className="tabular">{doneCount}/{totalCount}</span>}
-        {!running && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              clearLogs();
-            }}
-            aria-label="Dismiss last job notice"
-            title="Dismiss"
-            style={{
-              background: 'transparent',
-              border: 'none',
-              padding: 1,
-              color: 'inherit',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              opacity: 0.8,
-            }}
-          >
-            <X size={13} />
-          </button>
-        )}
-      </div>
-      {running ? (
-        <div style={{ height: 4, borderRadius: 999, background: 'var(--border)', overflow: 'hidden' }}>
-          <div style={{ width: `${pct}%`, height: '100%', background: barColor, transition: 'width 0.25s' }} />
-        </div>
-      ) : (
+    <div className="rd-sidebar-task-banner" aria-live="polite">
+      {showSync && syncTone && (
         <div
-          role="button"
-          tabIndex={0}
-          onClick={onOpenSources}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onOpenSources();
-            }
-          }}
-          style={{ fontSize: 10.5, opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer' }}
+          className={`rd-sidebar-task ${syncTone.toneClass}`}
+          title={currentLabel || task.error || phase || task.title}
         >
-          {task.title}: {task.phase}
+          <div className="rd-sidebar-task-row">
+            <button type="button" className="rd-sidebar-task-link" onClick={onOpenSources}>
+              {syncLabel}
+            </button>
+            {totalCount > 0 && (
+              <span className="rd-sidebar-task-count tabular">
+                {doneCount}/{totalCount}
+              </span>
+            )}
+            {!running && (
+              <button
+                type="button"
+                className="rd-sidebar-task-dismiss"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void clearLogs();
+                }}
+                aria-label="Dismiss last job notice"
+                title="Dismiss"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {running ? (
+            <div className="rd-sidebar-task-bar">
+              <div style={{ width: `${syncPct}%` }} />
+            </div>
+          ) : (
+            <div
+              role="button"
+              tabIndex={0}
+              className="rd-sidebar-task-detail"
+              onClick={onOpenSources}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenSources();
+                }
+              }}
+            >
+              {task.error ? `${task.title || 'Task'}: ${task.error}` : `${task.title}: ${task.phase}`}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showGemini && geminiTone && (
+        <div
+          className={`rd-sidebar-task ${geminiTone.toneClass}`}
+          title={geminiTask.error || geminiTask.phase || 'Gemini AI Verify'}
+        >
+          <div className="rd-sidebar-task-row">
+            <button type="button" className="rd-sidebar-task-link" onClick={onOpenJobs}>
+              {geminiLabel}
+            </button>
+            {geminiTask.total > 0 && (
+              <span className="rd-sidebar-task-count tabular">
+                {geminiTask.done}/{geminiTask.total}
+              </span>
+            )}
+            {!geminiRunning && (
+              <button
+                type="button"
+                className="rd-sidebar-task-dismiss"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void clearGeminiLogs();
+                }}
+                aria-label="Dismiss Gemini notice"
+                title="Dismiss"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {geminiRunning && (
+            <div className="rd-sidebar-task-bar">
+              <div style={{ width: `${geminiPct}%` }} />
+            </div>
+          )}
+          {!geminiRunning && geminiTask.error && (
+            <div
+              role="button"
+              tabIndex={0}
+              className="rd-sidebar-task-detail"
+              onClick={onOpenJobs}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenJobs();
+                }
+              }}
+            >
+              {geminiTask.error}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -355,17 +369,6 @@ export default function App() {
       window.history.replaceState(null, '', desired);
     }
   }, [route, settingsSection, appsTab]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen((prev) => !prev);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const isMac = useMemo(
     () => typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || ''),
@@ -398,6 +401,25 @@ export default function App() {
   const [drawerQueueIds, setDrawerQueueIds] = useState<number[]>([]);
   const [appliedJob, setAppliedJob] = useState<Job | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        const hasOpenModalOrDrawer =
+          showAddJob ||
+          showImportAlert ||
+          appliedJob !== null ||
+          openJobId !== null ||
+          Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+        if (!paletteOpen && hasOpenModalOrDrawer) return;
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [paletteOpen, showAddJob, showImportAlert, appliedJob, openJobId]);
 
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [allJobs, setAllJobs] = useState<Job[]>([]);
@@ -409,7 +431,8 @@ export default function App() {
   const [answers, setAnswers] = useState<AnswerBankItem[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
 
-  // Persistent Pipeline view/filter state across sidebar tab switches AND F5 reloads
+  // Persisted across F5 reloads: selectedSources, jobsView, jobsQuickFilter, sortBy, hideAiMismatch.
+  // Session-only (preserved across tab switches, reset on F5): search, statusFilter, atsFilter.
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -427,7 +450,13 @@ export default function App() {
     return [];
   });
   const [sourceFacets, setSourceFacets] = useState<SourceFacet[]>([]);
-  const [sortBy, setSortBy] = useState('acceptability_desc');
+  const [sortBy, setSortBy] = useState(() => {
+    try {
+      return localStorage.getItem('job_applier_sort_by_v1') || 'acceptability_desc';
+    } catch {
+      return 'acceptability_desc';
+    }
+  });
   const [selectedPipelineJobId, setSelectedPipelineJobId] = useState<number | null>(null);
   const [jobsView, setJobsView] = useState<JobsViewMode>(() => {
     try {
@@ -439,7 +468,7 @@ export default function App() {
   const [jobsQuickFilter, setJobsQuickFilter] = useState<QuickFilter>(() => {
     try {
       const v = localStorage.getItem('job_applier_quick_filter');
-      if (v && ['recommended', 'top', 'direct_ats', 'stretch', 'go', 'pipeline', 'all'].includes(v)) {
+      if (v && (QUICK_FILTERS as readonly string[]).includes(v)) {
         return v as QuickFilter;
       }
     } catch {
@@ -447,8 +476,24 @@ export default function App() {
     }
     return 'recommended';
   });
-  const [hideAiMismatch, setHideAiMismatch] = useState<boolean>(true);
-  const hideMismatchInitRef = useRef(false);
+  const [hideAiMismatch, setHideAiMismatch] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('job_applier_hide_ai_mismatch_v1');
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+    } catch {
+      // ignore
+    }
+    return true;
+  });
+  const hideMismatchInitRef = useRef<boolean>((() => {
+    try {
+      const saved = localStorage.getItem('job_applier_hide_ai_mismatch_v1');
+      return saved === 'true' || saved === 'false';
+    } catch {
+      return false;
+    }
+  })());
 
   const [serpQuota, setSerpQuota] = useState<{ used: number; limit: number; daysUntilReset?: number } | null>(null);
   const [jsearchQuota, setJsearchQuota] = useState<{
@@ -499,10 +544,39 @@ export default function App() {
     }
   }, [selectedSources]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('job_applier_sort_by_v1', sortBy);
+    } catch {
+      /* ignore */
+    }
+  }, [sortBy]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('job_applier_hide_ai_mismatch_v1', String(hideAiMismatch));
+    } catch {
+      /* ignore */
+    }
+  }, [hideAiMismatch]);
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    },
+    [],
+  );
+
   const notify = useCallback((msg: string, isError = false) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast({ msg, isError });
-    window.setTimeout(() => {
-      setToast((curr) => (curr?.msg === msg ? null : curr));
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
     }, 3600);
   }, []);
 
@@ -686,18 +760,57 @@ export default function App() {
     [notify, refreshAll],
   );
 
-  const openJobInPipeline = useCallback((job: Job) => {
-    setSelectedPipelineJobId(job.id);
-    setJobsView('split');
-    setSearch('');
-    setDebouncedSearch('');
-    setStatusFilter('');
-    setAtsFilter('');
-    setSelectedSources([]);
-    setJobsQuickFilter('all');
-    setHideAiMismatch(false);
-    setRoute('pipeline');
-  }, []);
+  const filterStateRef = useRef({
+    search,
+    debouncedSearch,
+    statusFilter,
+    atsFilter,
+    selectedSources,
+    hideAiMismatch,
+    jobsQuickFilter,
+  });
+  filterStateRef.current = {
+    search,
+    debouncedSearch,
+    statusFilter,
+    atsFilter,
+    selectedSources,
+    hideAiMismatch,
+    jobsQuickFilter,
+  };
+
+  const openJobInPipeline = useCallback(
+    (job: Job) => {
+      const f = filterStateRef.current;
+      const targetQuickFilter: QuickFilter = isClosedOutcome(job)
+        ? 'all'
+        : isAppliedOrBeyond(job)
+          ? 'pipeline'
+          : 'all';
+      const targetStatusFilter = isClosedOutcome(job) ? job.status : '';
+      const clearedFilters =
+        Boolean(f.search || f.debouncedSearch || f.atsFilter) ||
+        f.selectedSources.length > 0 ||
+        f.statusFilter !== targetStatusFilter ||
+        f.jobsQuickFilter !== targetQuickFilter ||
+        f.hideAiMismatch;
+
+      setSelectedPipelineJobId(job.id);
+      setJobsView('split');
+      setSearch('');
+      setDebouncedSearch('');
+      setStatusFilter(targetStatusFilter);
+      setAtsFilter('');
+      setSelectedSources([]);
+      setJobsQuickFilter(targetQuickFilter);
+      setHideAiMismatch(false);
+      setRoute('pipeline');
+      if (clearedFilters) {
+        notify('Cleared active filters to show this job.');
+      }
+    },
+    [notify],
+  );
 
   const dueFollowUpsCount = analytics?.due_follow_ups?.length ?? 0;
 
@@ -722,7 +835,7 @@ export default function App() {
       { id: 'go-insights', group: 'Navigate', label: 'Insights', sublabel: 'Funnel analytics, data health & outcomes', onSelect: () => setRoute('insights') },
       { id: 'set-sources', group: 'Settings', label: 'Sources & Sync', sublabel: 'On-Demand Sync, Search APIs & cooldowns', onSelect: () => { setSettingsSection('sources'); setRoute('settings'); } },
       { id: 'set-watchlist', group: 'Settings', label: 'Watchlist & ATS', sublabel: 'Target companies & direct boards', onSelect: () => { setSettingsSection('watchlist'); setRoute('settings'); } },
-      { id: 'set-profile', group: 'Settings', label: 'Profile & Resumes', sublabel: 'Vault, resume variants & answer bank', onSelect: () => { setSettingsSection('profile'); setRoute('settings'); } },
+      { id: 'set-profile', group: 'Settings', label: 'Profile & Resumes', sublabel: 'Profile, resume variants & answer bank', onSelect: () => { setSettingsSection('profile'); setRoute('settings'); } },
       { id: 'set-rules', group: 'Settings', label: 'Targeting & Scoring', sublabel: 'Personal config & scoring thresholds', onSelect: () => { setSettingsSection('rules'); setRoute('settings'); } },
       { id: 'set-blocklist', group: 'Settings', label: 'Blocklist', sublabel: 'Excluded companies & staffing filters', onSelect: () => { setSettingsSection('blocklist'); setRoute('settings'); } },
       { id: 'set-regex', group: 'Settings', label: 'Regex Rules (Adv)', sublabel: 'Title & JD filters + dry-run tester', onSelect: () => { setSettingsSection('regex'); setRoute('settings'); } },
@@ -738,9 +851,11 @@ export default function App() {
   const contentClass =
     route === 'pipeline' && jobsView === 'split'
       ? 'content split-mode'
-      : route === 'applications' && appsTab === 'board'
-        ? 'content apps-board-mode'
-        : 'content';
+      : route === 'pipeline' && jobsView === 'table'
+        ? 'content table-mode'
+        : route === 'applications' && appsTab === 'board'
+          ? 'content apps-board-mode'
+          : 'content';
 
   return (
     <SyncProvider onDataChanged={refreshAll} onJobsTick={refreshJobsTick} notify={notify}>
@@ -750,7 +865,7 @@ export default function App() {
             <div className="brand-icon">
               <Briefcase size={17} />
             </div>
-            <span>Job Applier</span>
+            <span>RoleSignal</span>
           </div>
 
           <button
@@ -769,24 +884,33 @@ export default function App() {
           <nav className="nav-list" aria-label="Main navigation">
             <button
               className={`nav-item ${route === 'focus' ? 'active' : ''}`}
+              aria-label="Focus"
+              title="Focus"
+              aria-current={route === 'focus' ? 'page' : undefined}
               onClick={() => setRoute('focus')}
             >
-              <Target size={17} />
+              <Target size={17} aria-hidden="true" />
               <span>Focus</span>
               {dueFollowUpsCount > 0 && <span className="rd-nav-badge">{dueFollowUpsCount}</span>}
             </button>
             <button
               className={`nav-item ${route === 'pipeline' ? 'active' : ''}`}
+              aria-label="Pipeline"
+              title="Pipeline"
+              aria-current={route === 'pipeline' ? 'page' : undefined}
               onClick={() => setRoute('pipeline')}
             >
-              <Briefcase size={17} />
+              <Briefcase size={17} aria-hidden="true" />
               <span>Pipeline</span>
             </button>
             <button
               className={`nav-item ${route === 'applications' ? 'active' : ''}`}
+              aria-label="Applications"
+              title="Applications"
+              aria-current={route === 'applications' ? 'page' : undefined}
               onClick={() => setRoute('applications')}
             >
-              <CheckSquare size={17} />
+              <CheckSquare size={17} aria-hidden="true" />
               <span>Applications</span>
               {activeApplicationsCount > 0 && (
                 <span className="rd-nav-badge">{activeApplicationsCount}</span>
@@ -795,30 +919,36 @@ export default function App() {
             <div className="rd-sidebar-section-label">Workspace</div>
             <button
               className={`nav-item ${route === 'settings' ? 'active' : ''}`}
+              aria-label="Settings"
+              title="Settings"
+              aria-current={route === 'settings' ? 'page' : undefined}
               onClick={() => setRoute('settings')}
             >
-              <Settings size={17} />
+              <Settings size={17} aria-hidden="true" />
               <span>Settings</span>
             </button>
             <button
               className={`nav-item ${route === 'insights' ? 'active' : ''}`}
+              aria-label="Insights"
+              title="Insights"
+              aria-current={route === 'insights' ? 'page' : undefined}
               onClick={() => setRoute('insights')}
             >
-              <BarChart3 size={17} />
+              <BarChart3 size={17} aria-hidden="true" />
               <span>Insights</span>
             </button>
           </nav>
 
           <div className="sidebar-footer">
-            <SidebarLiveSync
+            <SidebarTaskBanner
               onOpenSources={() => {
                 setSettingsSection('sources');
                 setRoute('settings');
               }}
+              onOpenJobs={() => setRoute('pipeline')}
               lastRefreshAtRef={lastRefreshAtRef}
               onQuietRefresh={refreshAll}
             />
-            <SidebarGeminiStatus onOpenJobs={() => setRoute('pipeline')} />
             {(serpQuota || jsearchQuota) && (
               <div className="sidebar-quota">
                 <div className="sidebar-quota-head">
@@ -953,6 +1083,7 @@ export default function App() {
             {route === 'pipeline' && (
               <JobsPage
                 jobs={pipelineJobs}
+                loading={initialLoading}
                 search={search}
                 onSearchChange={setSearch}
                 statusFilter={statusFilter}
@@ -1033,7 +1164,8 @@ export default function App() {
           jobs={allJobs}
           companies={companies}
           onSelectJob={openJobInPipeline}
-          onSelectCompany={() => {
+          onSelectCompany={(company) => {
+            window.location.hash = `#/settings/watchlist?q=${encodeURIComponent(company.name)}`;
             setSettingsSection('watchlist');
             setRoute('settings');
           }}

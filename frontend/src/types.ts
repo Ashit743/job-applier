@@ -31,6 +31,8 @@ export type JobStatus =
 
 export type WorkMode = 'remote' | 'hybrid' | 'onsite' | 'unknown';
 
+export type SkipReason = '' | 'stack' | 'yoe' | 'company' | 'comp' | 'work_mode' | 'location' | 'role' | 'stale' | 'other';
+
 export const JOB_STATUSES: JobStatus[] = [
   'discovered',
   'shortlisted',
@@ -423,6 +425,12 @@ export interface AiVerdict {
   reject_reason: string;
   apply_timing?: 'apply_9am_ist' | 'referral_first' | 'future_go_track' | 'skip' | '';
   verification_basis?: 'full_jd' | 'stub_metadata' | '';
+  stack_fit?: number;
+  seniority_fit?: number;
+  role_depth?: number;
+  evidence_quote?: string;
+  confidence?: 'high' | 'medium' | 'low' | '';
+  prompt_version?: string;
   model: string;
 }
 
@@ -435,6 +443,13 @@ export interface MatchDetails {
   acceptance_reasons: string[];
   min_yoe?: number | null;
   ai_verdict?: AiVerdict | null;
+  rule_score?: number | null;
+  score_version?: string;
+  yoe_gap?: number | null;
+  comp_tier?: string;
+  embedding_sim?: number | null;
+  recommended_resume_id?: number | null;
+  recommended_resume_name?: string;
 }
 
 export interface ParsedRequirements {
@@ -508,6 +523,8 @@ export interface Job {
   is_active: boolean;
   company_type: string;
   company_type_reason: string;
+  canonical_company?: string;
+  skip_reason?: SkipReason;
   primary_apply_kind: string;
   enrichment?: JobEnrichment;
   first_seen_at?: string | null;
@@ -732,4 +749,49 @@ export interface AnalyticsData {
     by_apply_window: Record<string, { applied: number; responded: number }>;
     by_referral: Record<string, { applied: number; responded: number }>;
   };
+}
+
+export interface EmbeddingsStatus {
+  configured: boolean;
+  model: string;
+  cached_jobs: number;
+  cached_resumes: number;
+  eligible_jobs: number;
+  missing_jobs: number;
+  total_resumes: number;
+  note: string;
+}
+
+export interface RerankerStatus {
+  ready: boolean;
+  decision_count: number;
+  required_decisions: number;
+  outcome_count: number;
+  required_outcomes: number;
+  structured_skip_count: number;
+  positive_count: number;
+  negative_count: number;
+  active_model_saved: boolean;
+  saved_metrics?: Record<string, unknown> | null;
+  note: string;
+}
+
+export interface NearDuplicateClusters {
+  cluster_count: number;
+  duplicate_count: number;
+  clusters: {
+    representative_id: number;
+    company: string;
+    duplicate_ids: number[];
+    titles: string[];
+  }[];
+}
+
+export interface RescoreAllResult {
+  rescored: number;
+  avg_match_before: number;
+  avg_match_after: number;
+  avg_acc_before: number;
+  avg_acc_after: number;
+  score_version: string;
 }

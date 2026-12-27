@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import time
@@ -9,7 +10,14 @@ from sqlmodel import Session, select
 from ..models import Job, Profile, utcnow
 from .ats_sync import strip_html
 from .company_intel import build_job_enrichment
-from .http_utils import NEVER_FETCH_HOSTS, is_blocked_board_host, safe_http_get
+from .http_utils import (
+    HostRateLimiter,
+    NEVER_FETCH_HOSTS,
+    async_safe_http_get,
+    create_async_http_client,
+    is_blocked_board_host,
+    safe_http_get,
+)
 from .ingestion import ensure_public_http_url, is_domain_in_cooldown, trip_domain_cooldown
 from .scoring import score_job
 
@@ -285,6 +293,335 @@ def try_enrich_single_job(
         return _run(client)
 
 
+async def _async_enrich_amazon_job(client: httpx.AsyncClient, apply_url: str, external_id: str) -> str:
+    m = re.search(r"/jobs/(\d+)", apply_url or "")
+    jid = (m.group(1) if m else "") or (external_id if external_id.isdigit() else "")
+    if not jid:
+        return ""
+    r = await client.get(
+        "https://www.amazon.jobs/en/search.json",
+        params={"base_query": jid, "result_limit": 5},
+    )
+    if r.status_code in (429, 403):
+        r.raise_for_status()
+    if r.status_code != 200:
+        return ""
+    for j in (r.json().get("jobs") or []):
+        if str(j.get("id_icims") or "") == jid or f"/{jid}/" in str(j.get("job_path") or "") or str(j.get("id") or "") == jid:
+            parts = [
+                strip_html(str(j.get(k) or ""))
+                for k in ("description", "basic_qualifications", "preferred_qualifications")
+                if j.get(k)
+            ]
+            return "\n\n".join(p for p in parts if p)
+    return ""
+
+
+async def _async_enrich_phenom_job(client: httpx.AsyncClient, company_name: str, apply_url: str, external_id: str) -> str:
+    base = PHENOM_BASES.get((company_name or "").strip().lower())
+    if not base:
+        return ""
+    req_id = (external_id or "").strip()
+    if not req_id:
+        m = re.search(r"_([A-Za-z0-9-]+)(?:/apply)?$", apply_url or "")
+        if m:
+            req_id = m.group(1)
+    if not req_id:
+        return ""
+    r = await client.post(
+        f"{base}/widgets",
+        json={
+            "lang": "en_us",
+            "deviceType": "desktop",
+            "country": "us",
+            "pageName": "search-results",
+            "ddoKey": "refineSearch",
+            "from": 0,
+            "jobs": True,
+            "size": 3,
+            "keywords": req_id,
+            "global": True,
+        },
+        headers={**HEADERS, "Content-Type": "application/json"},
+    )
+    if r.status_code in (429, 403):
+        r.raise_for_status()
+    if r.status_code != 200:
+        return ""
+    jobs = (((r.json().get("refineSearch") or {}).get("data")) or {}).get("jobs") or []
+    seq = ""
+    for j in jobs:
+        if req_id.lower() in str(j.get("reqId") or "").lower() or req_id.lower() in str(j.get("applyUrl") or "").lower():
+            seq = str(j.get("jobSeqNo") or "")
+            break
+    if not seq and jobs:
+        seq = str(jobs[0].get("jobSeqNo") or "")
+    if not seq:
+        return ""
+    rd = await client.post(
+        f"{base}/widgets",
+        json={"lang": "en_us", "deviceType": "desktop", "country": "us", "pageName": "job", "ddoKey": "jobDetail", "jobSeqNo": seq},
+        headers={**HEADERS, "Content-Type": "application/json"},
+    )
+    if rd.status_code in (429, 403):
+        rd.raise_for_status()
+    if rd.status_code != 200:
+        return ""
+    job_obj = (((rd.json().get("jobDetail") or {}).get("data")) or {}).get("job") or {}
+    desc = strip_html(str(job_obj.get("description") or ""))
+    skills = ", ".join(str(s) for s in (job_obj.get("ml_skills") or [])[:25])
+    return f"{desc}\n\nSkills: {skills}".strip() if (desc and skills) else desc
+
+
+async def _async_enrich_eightfold_job(client: httpx.AsyncClient, apply_url: str, external_id: str) -> str:
+    low = (apply_url or "").lower()
+    host_map = (
+        ("apply.careers.microsoft.com", "https://apply.careers.microsoft.com", "microsoft.com"),
+        ("paypal.eightfold.ai", "https://paypal.eightfold.ai", "paypal.com"),
+        ("morganstanley.eightfold.ai", "https://morganstanley.eightfold.ai", "morganstanley.com"),
+        ("nvidia.eightfold.ai", "https://nvidia.eightfold.ai", "nvidia.com"),
+        ("careers.qualcomm.com", "https://careers.qualcomm.com", "qualcomm.com"),
+        ("dolby.eightfold.ai", "https://dolby.eightfold.ai", "dolby.com"),
+        ("jobs.kraftheinz.com", "https://jobs.kraftheinz.com", "kraftheinz.com"),
+        ("vodafone.eightfold.ai", "https://vodafone.eightfold.ai", "vodafone.com"),
+    )
+    for match, base, domain in host_map:
+        if match in low:
+            m = re.search(r"/job/(\d+)", apply_url)
+            pid = m.group(1) if m else external_id
+            if not pid:
+                return ""
+            r = await client.get(f"{base}/api/pcsx/position_details", params={"position_id": pid, "domain": domain})
+            if r.status_code in (429, 403):
+                r.raise_for_status()
+            if r.status_code == 200:
+                dd = r.json().get("data") or {}
+                return strip_html(str(dd.get("jobDescription") or dd.get("description") or ""))
+    return ""
+
+
+async def _async_enrich_via_jsonld(client: httpx.AsyncClient, apply_url: str) -> tuple[str, bool]:
+    if is_blocked_board_host(apply_url, NEVER_FETCH_HOSTS):
+        return "", False
+    try:
+        r = await async_safe_http_get(
+            client,
+            apply_url,
+            max_redirects=4,
+            blocked_hosts=NEVER_FETCH_HOSTS,
+        )
+    except ValueError:
+        return "", False
+    if r.status_code in (404, 410):
+        return "", True
+    if r.status_code in (429, 403):
+        r.raise_for_status()
+    if r.status_code != 200:
+        return "", False
+    jp = _extract_jobposting_jsonld(r.text)
+    if jp and jp.get("description"):
+        return strip_html(str(jp["description"])), False
+    return "", False
+
+
+async def async_enrich_thin_jobs(
+    session: Session,
+    *,
+    profile: Profile | None,
+    limit: int = 25,
+    max_jd_chars: int = 1000,
+    on_progress: Callable[[int, int, str, str, int], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    client_override: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Bounded-concurrent JD enrichment (Semaphore(6) global, Semaphore(1) per host) + single serialized DB commit."""
+    candidates = session.exec(
+        select(Job).where(
+            Job.is_active == True,  # noqa: E712
+            Job.primary_apply_kind == "direct_ats",
+        )
+    ).all()
+    thin = [j for j in candidates if len((j.jd_raw or "").strip()) < max_jd_chars]
+    thin.sort(key=lambda j: (0 if j.company_type in {"gcc", "established_product"} else 1, len((j.jd_raw or "").strip())))
+    batch = thin[: max(1, min(limit, 50))]
+
+    # Snapshot read-only job data & active cooldown hosts BEFORE launching network I/O
+    snaps: list[dict[str, Any]] = []
+    cooldown_hosts: set[str] = set()
+    for j in batch:
+        host = (urlsplit(j.apply_url or "").hostname or "").lower()
+        if host and host not in cooldown_hosts and is_domain_in_cooldown(session, host):
+            cooldown_hosts.add(host)
+        snaps.append({
+            "id": j.id,
+            "company_name": j.company_name,
+            "title": j.title,
+            "apply_url": (j.apply_url or "").strip(),
+            "external_id": j.external_id or "",
+            "host": host,
+            "cur_len": len((j.jd_raw or "").strip()),
+        })
+    jobs_by_id = {j.id: j for j in batch if j.id is not None}
+
+    limiter = HostRateLimiter(global_limit=6, default_per_host=1)
+    own_client = client_override is None
+    client = client_override or create_async_http_client(timeout=15.0, headers=HEADERS, max_connections=12, max_keepalive_connections=8)
+
+    async def _fetch_one(sn: dict[str, Any]) -> dict[str, Any]:
+        t_step = time.monotonic()
+        url = sn["apply_url"]
+        host = sn["host"]
+        if should_cancel and should_cancel():
+            return {"id": sn["id"], "status": "cancelled", "ms": 0}
+        if not url or is_blocked_board_host(url, NEVER_FETCH_HOSTS):
+            return {"id": sn["id"], "status": "skipped_board", "ms": 0}
+        if host and host in cooldown_hosts:
+            return {"id": sn["id"], "status": "cooldown", "host": host, "ms": int((time.monotonic() - t_step) * 1000)}
+        low_url = url.lower()
+        full_jd = ""
+        is_dead = False
+        source_used = ""
+        try:
+            async with limiter.acquire(host or url):
+                if should_cancel and should_cancel():
+                    return {"id": sn["id"], "status": "cancelled", "ms": 0}
+                if "amazon.jobs" in low_url:
+                    full_jd = await _async_enrich_amazon_job(client, url, sn["external_id"])
+                    source_used = "amazon_json"
+                elif (sn["company_name"] or "").strip().lower() in PHENOM_BASES:
+                    full_jd = await _async_enrich_phenom_job(client, sn["company_name"], url, sn["external_id"])
+                    source_used = "phenom_jobDetail"
+                elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com", "jobs.kraftheinz.com")):
+                    full_jd = await _async_enrich_eightfold_job(client, url, sn["external_id"])
+                    source_used = "eightfold_detail"
+                else:
+                    full_jd, is_dead = await _async_enrich_via_jsonld(client, url)
+                    source_used = "jsonld"
+        except httpx.HTTPStatusError as exc:
+            return {
+                "id": sn["id"],
+                "status": "http_error",
+                "code": exc.response.status_code,
+                "host": host,
+                "ms": int((time.monotonic() - t_step) * 1000),
+            }
+        except Exception as exc:
+            return {"id": sn["id"], "status": "error", "error": str(exc)[:80], "ms": int((time.monotonic() - t_step) * 1000)}
+        return {
+            "id": sn["id"],
+            "status": "ok",
+            "full_jd": full_jd,
+            "is_dead": is_dead,
+            "source_used": source_used,
+            "ms": int((time.monotonic() - t_step) * 1000),
+        }
+
+    try:
+        outcomes = await asyncio.gather(*(_fetch_one(sn) for sn in snaps), return_exceptions=False)
+    finally:
+        if own_client:
+            await client.aclose()
+
+    # Single serialized SQLite write transaction (ZERO DB locks held during HTTP I/O!)
+    enriched = 0
+    marked_dead = 0
+    skipped_cooldown = 0
+    errors: list[str] = []
+    tripped_hosts: set[str] = set()
+
+    for b_idx, (sn, out) in enumerate(zip(snaps, outcomes), start=1):
+        job = jobs_by_id.get(sn["id"])
+        if job is None:
+            continue
+        st = out["status"]
+        if st in ("cancelled", "skipped_board"):
+            continue
+        if st == "cooldown":
+            skipped_cooldown += 1
+            if on_progress:
+                on_progress(b_idx, len(batch), f"{job.company_name} — {job.title[:42]}", "cooldown", out["ms"])
+            continue
+        if st == "http_error":
+            code = int(out["code"])
+            host = out.get("host") or ""
+            if code in (429, 403) and host and host not in tripped_hosts:
+                tripped_hosts.add(host)
+                trip_domain_cooldown(session, host, status_code=code, hours=6, reason=f"HTTP {code}")
+            errors.append(f"{job.company_name} #{job.id}: HTTP {code}")
+            continue
+        if st == "error":
+            errors.append(f"{job.company_name} #{job.id}: {out['error']}")
+            continue
+
+        if out.get("is_dead"):
+            job.is_active = False
+            job.updated_at = utcnow()
+            session.add(job)
+            marked_dead += 1
+            if on_progress:
+                on_progress(b_idx, len(batch), f"{job.company_name} — {job.title[:42]} (404 closed)", "ok", out["ms"])
+            continue
+
+        full_jd = str(out.get("full_jd") or "").strip()
+        if full_jd and len(full_jd) > len((job.jd_raw or "").strip()) + 80:
+            job.jd_raw = full_jd
+            existing_meta = {}
+            try:
+                existing_meta = json.loads(job.match_details_json or "{}")
+            except json.JSONDecodeError:
+                pass
+            score, details = score_job(
+                profile,
+                company_name=job.company_name,
+                title=job.title,
+                location=job.location,
+                work_mode=job.work_mode,
+                jd_raw=job.jd_raw,
+                salary_text=job.salary_text,
+                date_posted=job.date_posted,
+                primary_apply_kind=job.primary_apply_kind or "direct_ats",
+                company_type=job.company_type or "unknown",
+                existing_ai_verdict=existing_meta.get("ai_verdict"),
+            )
+            job.match_score = score
+            job.match_details_json = json.dumps(details)
+            prev_enr = {}
+            try:
+                prev_enr = json.loads(job.enrichment_json or "{}")
+            except json.JSONDecodeError:
+                pass
+            prev_enr["enrichment_source"] = out["source_used"]
+            job.enrichment_json = json.dumps(build_job_enrichment(
+                company_name=job.company_name,
+                title=job.title,
+                jd_raw=job.jd_raw,
+                salary_text=job.salary_text,
+                date_posted=job.date_posted,
+                discovered_at=job.discovered_at,
+                repost_count=int(job.repost_count or 0),
+                seen_count=int(job.seen_count or 1),
+                existing=prev_enr,
+                ai_verdict=existing_meta.get("ai_verdict"),
+            ))
+            job.updated_at = utcnow()
+            session.add(job)
+            enriched += 1
+            if on_progress:
+                on_progress(b_idx, len(batch), f"{job.company_name} — {job.title[:42]} (+{len(job.jd_raw)}c)", "ok", out["ms"])
+        elif on_progress:
+            on_progress(b_idx, len(batch), f"{job.company_name} — {job.title[:42]} (unchanged)", "ok", out["ms"])
+
+    session.commit()
+    return {
+        "checked": len(batch),
+        "remaining_thin": max(0, len(thin) - len(batch)),
+        "enriched": enriched,
+        "marked_dead": marked_dead,
+        "skipped_cooldown": skipped_cooldown,
+        "errors": errors[:10],
+    }
+
+
 def enrich_thin_jobs(
     session: Session,
     *,
@@ -294,7 +631,21 @@ def enrich_thin_jobs(
     on_progress: Callable[[int, int, str, str, int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Upgrade short/teaser direct official JDs to full real JDs + mark dead 404 rows inactive."""
+    """Upgrade short/teaser direct official JDs concurrently (Semaphore(6), 1/host) + single DB commit."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(
+            async_enrich_thin_jobs(
+                session,
+                profile=profile,
+                limit=limit,
+                max_jd_chars=max_jd_chars,
+                on_progress=on_progress,
+                should_cancel=should_cancel,
+            )
+        )
+    # Fallback when called inside an already-running event loop (e.g. async endpoint)
     candidates = session.exec(
         select(Job).where(
             Job.is_active == True,  # noqa: E712
@@ -302,7 +653,6 @@ def enrich_thin_jobs(
         )
     ).all()
     thin = [j for j in candidates if len((j.jd_raw or "").strip()) < max_jd_chars]
-    # Prioritize shortest snippets first on GCC/Product tiers
     thin.sort(key=lambda j: (0 if j.company_type in {"gcc", "established_product"} else 1, len((j.jd_raw or "").strip())))
     batch = thin[: max(1, min(limit, 50))]
 
@@ -335,7 +685,7 @@ def enrich_thin_jobs(
                 elif (job.company_name or "").strip().lower() in PHENOM_BASES:
                     full_jd = _enrich_phenom_job(client, job.company_name, job.apply_url, job.external_id)
                     source_used = "phenom_jobDetail"
-                elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com")):
+                elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com", "jobs.kraftheinz.com")):
                     full_jd = _enrich_eightfold_job(client, job.apply_url, job.external_id)
                     source_used = "eightfold_detail"
                 else:

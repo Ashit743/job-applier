@@ -114,20 +114,24 @@ def classify_company(
     watchlisted_company: Company | None = None,
 ) -> tuple[str, str]:
     """Classify company tier: gcc | established_product | early_or_unverified | service."""
+    from .company_intel import canonicalize_company_name
+
     comp_low = (company_name or "").strip().lower()
+    comp_canon = canonicalize_company_name(company_name)
+    comp_candidates = [comp_low] if not comp_canon or comp_canon == comp_low else [comp_low, comp_canon]
     jd_low = (jd_raw or "").lower()
 
-    # 1. Explicit DB blocklist wins (word-boundary matched)
+    # 1. Explicit DB blocklist wins (word-boundary matched across raw + canonical/alias name)
     if profile:
         for b in _load_list(profile.blocked_companies_json):
-            if b and _matches_company_token(comp_low, b):
+            if b and any(_matches_company_token(c, b) for c in comp_candidates):
                 return "service", f"Matched blocked company '{b}'."
 
     # 2. DB-backed consulting / staffing / IT services hints (word-boundary matched, respecting DB allowlist overrides)
     for hint in BUILTIN_SERVICE_COMPANY_HINTS:
         if hint in _RUNTIME_ALLOWLIST:
             continue
-        if _matches_company_token(comp_low, hint):
+        if any(_matches_company_token(c, hint) for c in comp_candidates):
             return "service", f"Company matches service/staffing list: '{hint}'."
 
     # 3. Consulting / staffing / agency JD heuristics (built-in + custom DB signals)
@@ -136,14 +140,14 @@ def classify_company(
             if signal in jd_low:
                 return "service", f"JD contains consulting/staffing phrase: '{signal}'."
 
-    # 4. Verified GCC tier (SQLite companycatalogentry)
+    # 4. Verified GCC tier (SQLite companycatalogentry; word-boundary matched to block substring bugs like intel->intelligence)
     for gcc in GCC_COMPANIES:
-        if _contains_phrase(comp_low, gcc):
+        if any(_matches_company_token(c, gcc) for c in comp_candidates):
             return "gcc", f"Verified Bengaluru GCC / enterprise tech center ({gcc.title()})."
 
-    # 5. Verified Established Product / Unicorn / Public SaaS tier (SQLite companycatalogentry)
+    # 5. Verified Established Product / Unicorn / Public SaaS tier (SQLite companycatalogentry; word-boundary matched to block scaler->zscaler)
     for prod in ESTABLISHED_PRODUCT_COMPANIES:
-        if _contains_phrase(comp_low, prod):
+        if any(_matches_company_token(c, prod) for c in comp_candidates):
             return "established_product", f"Verified established product company ({prod.title()})."
 
     if watchlisted_company is not None and watchlisted_company.is_watchlisted:

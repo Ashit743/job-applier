@@ -18,6 +18,8 @@ from ..schemas import (
     ResumeVariantRead,
     ResumeVariantUpdate,
 )
+from ..services.app_config import get_personal_config
+from ..services.company_intel import normalize_comp_tier
 from ..services.scoring import score_job
 
 router = APIRouter(prefix="/api", tags=["vault"])
@@ -128,14 +130,37 @@ def update_profile(payload: ProfilePayload, session: Session = Depends(get_sessi
     session.commit()
     session.refresh(profile)
 
-    # Re-score existing jobs so match scores stay fresh without wiping Gemini verdicts or metadata
+    # Re-score existing jobs so match scores stay fresh without wiping Gemini verdicts or enrichment metadata
+    pcfg = get_personal_config(session, use_cache=False)
     jobs = session.exec(select(Job)).all()
     for job in jobs:
         try:
             existing_meta = json.loads(job.match_details_json or "{}")
-            existing_av = existing_meta.get("ai_verdict") if isinstance(existing_meta, dict) else None
+            if not isinstance(existing_meta, dict):
+                existing_meta = {}
         except (json.JSONDecodeError, TypeError):
-            existing_av = None
+            existing_meta = {}
+        existing_av = existing_meta.get("ai_verdict")
+        raw_sim = existing_meta.get("embedding_sim")
+        existing_sim = float(raw_sim) if isinstance(raw_sim, (int, float)) and not isinstance(raw_sim, bool) else None
+
+        try:
+            existing_enr = json.loads(job.enrichment_json or "{}")
+            if not isinstance(existing_enr, dict):
+                existing_enr = {}
+        except (json.JSONDecodeError, TypeError):
+            existing_enr = {}
+        raw_tier = str(existing_enr.get("comp_tier") or "")
+        norm_tier, _norm_band, norm_est_25 = normalize_comp_tier(
+            raw_tier, str(existing_enr.get("comp_band_lpa") or "")
+        )
+        comp_tier = norm_tier if raw_tier else ""
+        est_25l_plus = (
+            bool(existing_enr.get("est_25l_plus"))
+            if "est_25l_plus" in existing_enr
+            else norm_est_25
+        )
+
         score, details = score_job(
             profile,
             company_name=job.company_name,
@@ -148,6 +173,10 @@ def update_profile(payload: ProfilePayload, session: Session = Depends(get_sessi
             primary_apply_kind=job.primary_apply_kind or "board",
             company_type=job.company_type or "unknown",
             existing_ai_verdict=existing_av if isinstance(existing_av, dict) else None,
+            comp_tier=comp_tier,
+            est_25l_plus=est_25l_plus,
+            embedding_sim=existing_sim,
+            cfg=pcfg,
         )
         job.match_score = score
         job.match_details_json = json.dumps(details)

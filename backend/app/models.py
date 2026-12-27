@@ -158,6 +158,7 @@ class Job(SQLModel, table=True):
 
     jd_raw: str = ""
     status: str = Field(default="discovered", index=True)
+    skip_reason: str = ""
     match_score: int = 0
     match_details_json: str = "{}"
     tags_csv: str = ""
@@ -324,4 +325,17 @@ class CompanyAlias(SQLModel, table=True):
 
     alias: str = Field(primary_key=True)
     canonical: str = Field(index=True)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class EmbeddingCache(SQLModel, table=True):
+    """Cached normalized float32 API embeddings for job requirements and resume variants."""
+
+    cache_key: str = Field(primary_key=True)
+    entity_type: str = Field(index=True)  # "job_req" | "resume_variant"
+    entity_id: int = Field(index=True)
+    content_hash: str = Field(index=True)
+    model: str = ""
+    dims: int = 0
+    vector_blob: bytes = b""
     updated_at: datetime = Field(default_factory=utcnow)

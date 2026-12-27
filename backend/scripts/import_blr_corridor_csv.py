@@ -65,6 +65,25 @@ EXPLICIT_ATS_TRAPS: set[tuple[str, str]] = {
     ("ashby", "velocity"),
     ("ashby", "even"),
     ("ashby", "emagine"),
+    ("smartrecruiters", "pentoztechnology"),
+    ("smartrecruiters", "altairengineeringinc"),
+    ("smartrecruiters", "mckesson4"),
+    ("smartrecruiters", "symphonyai"),
+    ("smartrecruiters", "indegene"),
+    ("smartrecruiters", "indegenelimited"),
+    ("lever", "zeiss"),
+    ("lever", "epifi"),
+    ("lever", "payugpo"),
+    ("lever", "linkedin"),
+    ("greenhouse", "archer"),
+    ("greenhouse", "fox"),
+    ("greenhouse", "mcafee"),
+    ("greenhouse", "porter"),
+    ("ashby", "safe"),
+    ("breezy", "google"),
+    ("bamboohr", "zepto"),
+    ("bamboohr", "salesforce"),
+    ("bamboohr", "walmart"),
 }
 
 CORRIDOR_ALIASES: dict[str, str] = {
@@ -434,6 +453,217 @@ def probe_direct_ats(
                 "reason": str(exc)[:120],
             }
 
+    if ats in {"lever", "lever_eu"}:
+        hosts = (
+            [f"https://api.eu.lever.co/v0/postings/{slug_clean}?mode=json"]
+            if ats == "lever_eu"
+            else [
+                f"https://api.lever.co/v0/postings/{slug_clean}?mode=json",
+                f"https://api.eu.lever.co/v0/postings/{slug_clean}?mode=json",
+            ]
+        )
+        try:
+            r = None
+            for url in hosts:
+                r = client.get(url, timeout=16.0)
+                if r.status_code == 200:
+                    break
+            assert r is not None
+            status = r.status_code
+            if status != 200:
+                return {
+                    "company_name": company_name,
+                    "channel": ats,
+                    "slug": slug_clean,
+                    "http_status": status,
+                    "returned_org": "",
+                    "total_jobs": 0,
+                    "blr_jobs": 0,
+                    "verified": False,
+                    "decision": "SKIP_HTTP",
+                    "reason": f"HTTP {status}",
+                }
+            jobs = r.json()
+            if not isinstance(jobs, list):
+                return {
+                    "company_name": company_name,
+                    "channel": ats,
+                    "slug": slug_clean,
+                    "http_status": status,
+                    "returned_org": "",
+                    "total_jobs": 0,
+                    "blr_jobs": 0,
+                    "verified": False,
+                    "decision": "SKIP_JSON",
+                    "reason": "Expected JSON list from Lever",
+                }
+            org = slug_clean
+            blr = 0
+            for j in jobs:
+                cats = j.get("categories") or {}
+                loc_str = " ".join(str(x) for x in [cats.get("location") or "", *(cats.get("allLocations") or [])])
+                if _is_blr_location(loc_str):
+                    blr += 1
+            plausible = is_slug_plausible_for_company(company_name, slug_clean, org)
+            return {
+                "company_name": company_name,
+                "channel": ats,
+                "slug": slug_clean,
+                "http_status": status,
+                "returned_org": org,
+                "total_jobs": len(jobs),
+                "blr_jobs": blr,
+                "verified": bool(plausible),
+                "decision": "WATCHLIST" if plausible else "SKIP_COLLISION",
+                "reason": "" if plausible else f"Slug '{slug_clean}' failed collision guard for '{company_name}'",
+            }
+        except (httpx.HTTPError, ValueError) as exc:
+            return {
+                "company_name": company_name,
+                "channel": ats,
+                "slug": slug_clean,
+                "http_status": 0,
+                "returned_org": "",
+                "total_jobs": 0,
+                "blr_jobs": 0,
+                "verified": False,
+                "decision": "SKIP_ERROR",
+                "reason": str(exc)[:120],
+            }
+
+    if ats == "workable":
+        url = f"https://apply.workable.com/api/v3/accounts/{slug_clean}/jobs"
+        try:
+            r = client.post(
+                url,
+                json={"query": "", "location": [], "department": [], "worktype": [], "remote": []},
+                timeout=16.0,
+            )
+            status = r.status_code
+            if status != 200:
+                return {
+                    "company_name": company_name,
+                    "channel": ats,
+                    "slug": slug_clean,
+                    "http_status": status,
+                    "returned_org": "",
+                    "total_jobs": 0,
+                    "blr_jobs": 0,
+                    "verified": False,
+                    "decision": "SKIP_HTTP",
+                    "reason": f"HTTP {status}",
+                }
+            data = r.json()
+            jobs = data.get("results") if isinstance(data, dict) else None
+            if not isinstance(jobs, list):
+                return {
+                    "company_name": company_name,
+                    "channel": ats,
+                    "slug": slug_clean,
+                    "http_status": status,
+                    "returned_org": "",
+                    "total_jobs": 0,
+                    "blr_jobs": 0,
+                    "verified": False,
+                    "decision": "SKIP_JSON",
+                    "reason": "Missing results list in Workable v3 response",
+                }
+            total = int(data.get("total") or len(jobs))
+            blr = 0
+            for j in jobs:
+                loc = j.get("location") or {}
+                loc_str = " ".join(str(loc.get(k) or "") for k in ("city", "region", "country")) if isinstance(loc, dict) else str(loc)
+                if _is_blr_location(loc_str):
+                    blr += 1
+            plausible = is_slug_plausible_for_company(company_name, slug_clean, slug_clean)
+            return {
+                "company_name": company_name,
+                "channel": ats,
+                "slug": slug_clean,
+                "http_status": status,
+                "returned_org": slug_clean,
+                "total_jobs": total,
+                "blr_jobs": blr,
+                "verified": bool(plausible),
+                "decision": "WATCHLIST" if plausible else "SKIP_COLLISION",
+                "reason": "" if plausible else f"Slug '{slug_clean}' failed collision guard for '{company_name}'",
+            }
+        except (httpx.HTTPError, ValueError) as exc:
+            return {
+                "company_name": company_name,
+                "channel": ats,
+                "slug": slug_clean,
+                "http_status": 0,
+                "returned_org": "",
+                "total_jobs": 0,
+                "blr_jobs": 0,
+                "verified": False,
+                "decision": "SKIP_ERROR",
+                "reason": str(exc)[:120],
+            }
+
+    if ats == "recruitee":
+        url = f"https://{slug_clean}.recruitee.com/api/offers/"
+        try:
+            r = client.get(url, timeout=16.0)
+            status = r.status_code
+            if status != 200:
+                return {
+                    "company_name": company_name,
+                    "channel": ats,
+                    "slug": slug_clean,
+                    "http_status": status,
+                    "returned_org": "",
+                    "total_jobs": 0,
+                    "blr_jobs": 0,
+                    "verified": False,
+                    "decision": "SKIP_HTTP",
+                    "reason": f"HTTP {status}",
+                }
+            data = r.json()
+            offers = data.get("offers") if isinstance(data, dict) else None
+            if not isinstance(offers, list):
+                return {
+                    "company_name": company_name,
+                    "channel": ats,
+                    "slug": slug_clean,
+                    "http_status": status,
+                    "returned_org": "",
+                    "total_jobs": 0,
+                    "blr_jobs": 0,
+                    "verified": False,
+                    "decision": "SKIP_JSON",
+                    "reason": "Missing offers list in Recruitee response",
+                }
+            org = str(offers[0].get("company_name") or "").strip() if offers else slug_clean
+            blr = sum(1 for j in offers if _is_blr_location(f"{j.get('location') or ''} {j.get('city') or ''}"))
+            plausible = is_slug_plausible_for_company(company_name, slug_clean, org)
+            return {
+                "company_name": company_name,
+                "channel": ats,
+                "slug": slug_clean,
+                "http_status": status,
+                "returned_org": org,
+                "total_jobs": len(offers),
+                "blr_jobs": blr,
+                "verified": bool(plausible),
+                "decision": "WATCHLIST" if plausible else "SKIP_COLLISION",
+                "reason": "" if plausible else f"Org '{org}' failed collision guard for '{company_name}'",
+            }
+        except (httpx.HTTPError, ValueError) as exc:
+            return {
+                "company_name": company_name,
+                "channel": ats,
+                "slug": slug_clean,
+                "http_status": 0,
+                "returned_org": "",
+                "total_jobs": 0,
+                "blr_jobs": 0,
+                "verified": False,
+                "decision": "SKIP_ERROR",
+                "reason": str(exc)[:120],
+            }
+
     return {
         "company_name": company_name,
         "channel": channel,
@@ -449,8 +679,9 @@ def probe_direct_ats(
 
 
 def probe_eightfold(client: httpx.Client, company_name: str, host_raw: str) -> dict[str, Any]:
-    host = host_raw.strip().lower().removeprefix("https://").removeprefix("http://").split("/", 1)[0]
-    domain_guess = _guess_eightfold_domain(host)
+    parts = [p.strip() for p in (host_raw or "").split("|", 1)]
+    host = parts[0].lower().removeprefix("https://").removeprefix("http://").split("/", 1)[0]
+    domain_guess = parts[1].lower() if len(parts) > 1 and parts[1].strip() else _guess_eightfold_domain(host)
     url = f"https://{host}/api/pcsx/search"
     try:
         r = client.get(
@@ -992,6 +1223,10 @@ def run_import(
                         "greenhouse": f"https://job-boards.greenhouse.io/{slug}",
                         "ashby": f"https://jobs.ashbyhq.com/{slug}",
                         "smartrecruiters": f"https://jobs.smartrecruiters.com/{slug}",
+                        "lever": f"https://jobs.lever.co/{slug}",
+                        "lever_eu": f"https://jobs.eu.lever.co/{slug}",
+                        "workable": f"https://apply.workable.com/{slug}",
+                        "recruitee": f"https://{slug}.recruitee.com",
                     }.get(ats_type, "")
                     note = f"[{ORIGIN_TAG}] {row.get('corridor', '')} · {row.get('tech_park', '')} · {row.get('notes', '')}"[:300]
                     new_co = Company(

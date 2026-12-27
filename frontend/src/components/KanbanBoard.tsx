@@ -1,6 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 import { KANBAN_STATUSES, type Job, type JobStatus } from '../types';
+import { formatShortDate } from '../utils/dates';
 import { isGoTrackJob } from '../utils/jobFilters';
+import { companyInitials, getStatusMeta } from '../utils/jobMeta';
 import { AtsBadge, ScorePill } from './StatusBadge';
 
 const COL_PAGE_SIZE = 40;
@@ -14,22 +17,21 @@ interface Props {
   onRequestMarkApplied?: (job: Job) => void;
 }
 
-const COL_META: Record<string, { label: string; accent: string }> = {
-  discovered: { label: 'Discovered', accent: '#64748b' },
-  shortlisted: { label: 'Shortlisted', accent: '#d97706' },
-  tailored: { label: 'Tailored', accent: '#7c3aed' },
-  applied: { label: 'Applied', accent: '#0b57d0' },
-  assessment: { label: 'Assessment', accent: '#0891b2' },
-  screening: { label: 'Screening', accent: '#2563eb' },
-  interview: { label: 'Interview', accent: '#137333' },
-  offer: { label: 'Offer', accent: '#059669' },
-  rejected: { label: 'Rejected', accent: '#c5221f' },
-};
-
-function companyInitials(name: string): string {
-  const parts = (name || '?').trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return (parts[0] || '?').slice(0, 2).toUpperCase();
+function getDueBadge(iso: string | null | undefined): { overdue: boolean; label: string; title: string } | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const formatted = formatShortDate(iso);
+  if (!formatted || formatted === '—') return null;
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dueStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const overdue = dueStart < todayStart;
+  return {
+    overdue,
+    label: overdue ? `Overdue · ${formatted}` : `Due ${formatted}`,
+    title: `Follow-up date: ${formatted}`,
+  };
 }
 
 export function KanbanBoard({
@@ -44,6 +46,33 @@ export function KanbanBoard({
   const [dragOverCol, setDragOverCol] = useState<JobStatus | null>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [colLimits, setColLimits] = useState<Record<string, number>>({});
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+
+  const updateScrollAffordance = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollState((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    updateScrollAffordance();
+    const el = scrollRef.current;
+    if (!el) return;
+    const onResize = () => updateScrollAffordance();
+    window.addEventListener('resize', onResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onResize);
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', onResize);
+      ro?.disconnect();
+    };
+  }, [updateScrollAffordance, columns.length, jobs.length]);
 
   const { jobsByStatus, jobsById } = useMemo(() => {
     const grouped: Record<string, Job[]> = {};
@@ -76,139 +105,235 @@ export function KanbanBoard({
   };
 
   return (
-    <div className={`kanban-wrap${compact ? ' kanban-compact' : ''}`} role="region" aria-label="Job pipeline Kanban board">
-      {columns.map((status) => {
-        const meta = COL_META[status] || { label: status, accent: '#64748b' };
-        const colJobs = jobsByStatus[status] || [];
-        const colLimit = colLimits[status] ?? COL_PAGE_SIZE;
-        const shownJobs = colJobs.slice(0, colLimit);
-        const remaining = Math.max(0, colJobs.length - shownJobs.length);
-        const isOver = dragOverCol === status;
-        const draggingJob = draggingId !== null ? jobsById.get(draggingId) : undefined;
-        const showDropHere = isOver && draggingJob && draggingJob.status !== status;
+    <div
+      style={{
+        position: 'relative',
+        flex: '1 1 0%',
+        minHeight: 0,
+        minWidth: 0,
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <div
+        ref={scrollRef}
+        onScroll={updateScrollAffordance}
+        className={`kanban-wrap${compact ? ' kanban-compact' : ''}`}
+        role="region"
+        aria-label="Applications Kanban board"
+      >
+        {columns.map((status) => {
+          const meta = getStatusMeta(status);
+          const colJobs = jobsByStatus[status] || [];
+          const colLimit = colLimits[status] ?? COL_PAGE_SIZE;
+          const shownJobs = colJobs.slice(0, colLimit);
+          const remaining = Math.max(0, colJobs.length - shownJobs.length);
+          const isOver = dragOverCol === status;
+          const draggingJob = draggingId !== null ? jobsById.get(draggingId) : undefined;
+          const showDropHere = isOver && draggingJob && draggingJob.status !== status;
 
-        return (
-          <div
-            key={status}
-            className={`kanban-col${compact ? ' kanban-col-compact' : ''}${isOver ? ' drag-over' : ''}`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'move';
-              if (dragOverCol !== status) setDragOverCol(status);
-            }}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                setDragOverCol((curr) => (curr === status ? null : curr));
-              }
-            }}
-            onDrop={(e) => handleDrop(e, status)}
-          >
-            <div className="kanban-col-head" style={{ borderTopColor: meta.accent }}>
-              <span className="kanban-head-left">
-                {meta.label}
-              </span>
-              <span className="kanban-count">{colJobs.length}</span>
-            </div>
+          return (
+            <div
+              key={status}
+              className={`kanban-col${compact ? ' kanban-col-compact' : ''}${isOver ? ' drag-over' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverCol !== status) setDragOverCol(status);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDragOverCol((curr) => (curr === status ? null : curr));
+                }
+              }}
+              onDrop={(e) => handleDrop(e, status)}
+            >
+              <div className="kanban-col-head" style={{ borderTopColor: meta.colorVar }}>
+                <span className="kanban-head-left">
+                  {meta.label}
+                </span>
+                <span className="kanban-count">{colJobs.length}</span>
+              </div>
 
-            <div className="kanban-drop-body">
-              {shownJobs.map((job) => {
-                const isGo = isGoTrackJob(job);
-                const chance = job.match_details?.acceptance_score ?? job.match_score;
-                const prioClass = isGo
-                  ? 'prio-go'
-                  : chance >= 75
-                    ? 'prio-high'
-                    : chance >= 55
-                      ? 'prio-mid'
-                      : '';
-                return (
-                  <div
-                    key={job.id}
-                    role="button"
-                    tabIndex={0}
-                    className={`kanban-card${compact ? ' kanban-card-compact' : ''} ${prioClass} ${draggingId === job.id ? 'dragging' : ''}`}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('text/plain', String(job.id));
-                      e.dataTransfer.effectAllowed = 'move';
-                      setDraggingId(job.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggingId(null);
-                      setDragOverCol(null);
-                    }}
-                    onClick={() => onOpenJob(job.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onOpenJob(job.id);
-                      }
-                    }}
+              <div className="kanban-drop-body">
+                {shownJobs.map((job) => {
+                  const isGo = isGoTrackJob(job);
+                  const chance = job.match_details?.acceptance_score ?? job.match_score;
+                  const due = getDueBadge(job.follow_up_at);
+                  const prioClass = isGo
+                    ? 'prio-go'
+                    : chance >= 75
+                      ? 'prio-high'
+                      : chance >= 55
+                        ? 'prio-mid'
+                        : '';
+                  return (
+                    <div
+                      key={job.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`kanban-card${compact ? ' kanban-card-compact' : ''} ${prioClass} ${draggingId === job.id ? 'dragging' : ''}`}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/plain', String(job.id));
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDraggingId(job.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingId(null);
+                        setDragOverCol(null);
+                      }}
+                      onClick={() => onOpenJob(job.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenJob(job.id);
+                        }
+                      }}
+                    >
+                      <div className="kanban-card-title" title={job.title}>
+                        {job.title}
+                      </div>
+                      <div className="kanban-card-company">
+                        {job.company_name}
+                        {job.work_mode && job.work_mode !== 'unknown' ? ` · ${job.work_mode}` : ''}
+                      </div>
+                      {due && (
+                        <div style={{ marginBottom: 7 }}>
+                          <span
+                            className="badge tabular"
+                            title={due.title}
+                            style={{
+                              background: due.overdue ? 'var(--danger-soft)' : 'var(--warning-soft)',
+                              color: due.overdue ? 'var(--danger)' : 'var(--warning)',
+                              fontSize: 10.5,
+                              padding: '2px 7px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            <Clock size={10} />
+                            {due.label}
+                          </span>
+                        </div>
+                      )}
+                      <div className="kanban-card-foot">
+                        <div className="kanban-card-tags">
+                          <AtsBadge ats={job.ats_type} />
+                          {job.enrichment?.healthcare_edge && (
+                            <span
+                              className="badge"
+                              style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10, padding: '2px 7px' }}
+                            >
+                              Health
+                            </span>
+                          )}
+                          {isGo && (
+                            <span
+                              className="badge"
+                              style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 10, padding: '2px 7px' }}
+                            >
+                              Go
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }} title={`Acceptability Chance: ${chance}% · Rule Fit: ${job.match_score}%`}>
+                          <ScorePill score={chance} blocked={job.match_details?.blocked} />
+                          <span className="kanban-avatar" title={job.company_name}>
+                            {companyInitials(job.company_name)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {remaining > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ width: '100%', marginTop: 6, justifyContent: 'center', fontSize: 12 }}
+                    onClick={() => setColLimits((prev) => ({ ...prev, [status]: colLimit + COL_PAGE_SIZE }))}
                   >
-                    <div className="kanban-card-title" title={job.title}>
-                      {job.title}
-                    </div>
-                    <div className="kanban-card-company">
-                      {job.company_name}
-                      {job.work_mode && job.work_mode !== 'unknown' ? ` · ${job.work_mode}` : ''}
-                    </div>
-                    <div className="kanban-card-foot">
-                      <div className="kanban-card-tags">
-                        <AtsBadge ats={job.ats_type} />
-                        {job.enrichment?.healthcare_edge && (
-                          <span
-                            className="badge"
-                            style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10, padding: '2px 7px' }}
-                          >
-                            Health
-                          </span>
-                        )}
-                        {isGo && (
-                          <span
-                            className="badge"
-                            style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 10, padding: '2px 7px' }}
-                          >
-                            Go
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }} title={`Acceptability Chance: ${chance}% · Rule Fit: ${job.match_score}%`}>
-                        <ScorePill score={chance} blocked={job.match_details?.blocked} />
-                        <span className="kanban-avatar" title={job.company_name}>
-                          {companyInitials(job.company_name)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+                    Show {Math.min(COL_PAGE_SIZE, remaining)} more ({remaining} remaining)
+                  </button>
+                )}
 
-              {remaining > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ width: '100%', marginTop: 6, justifyContent: 'center', fontSize: 12 }}
-                  onClick={() => setColLimits((prev) => ({ ...prev, [status]: colLimit + COL_PAGE_SIZE }))}
-                >
-                  Show {Math.min(COL_PAGE_SIZE, remaining)} more ({remaining} remaining)
-                </button>
-              )}
-
-              {colJobs.length === 0 ? (
-                <div className="kanban-empty-drop">
-                  {showDropHere ? `Move to ${meta.label}` : 'Drop here'}
-                </div>
-              ) : (
-                showDropHere && (
-                  <div className="kanban-drop-banner">
-                    Drop to move to {meta.label}
+                {colJobs.length === 0 ? (
+                  <div className="kanban-empty-drop">
+                    {showDropHere ? `Move to ${meta.label}` : 'Drop here'}
                   </div>
-                )
-              )}
+                ) : (
+                  showDropHere && (
+                    <div className="kanban-drop-banner">
+                      Drop to move to {meta.label}
+                    </div>
+                  )
+                )}
+              </div>
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
+
+      {scrollState.left && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            bottom: 12,
+            width: 36,
+            pointerEvents: 'none',
+            background: 'linear-gradient(to right, var(--bg), transparent)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-start',
+            paddingLeft: 4,
+            color: 'var(--text-subtle)',
+          }}
+        >
+          <ChevronLeft size={16} />
+        </div>
+      )}
+
+      {scrollState.right && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            right: 0,
+            top: 0,
+            bottom: 12,
+            width: 44,
+            pointerEvents: 'none',
+            background: 'linear-gradient(to left, var(--bg) 20%, transparent)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            paddingRight: 4,
+            color: 'var(--text-muted)',
+          }}
+        >
+          <span
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 999,
+              background: 'var(--surface)',
+              border: '1px solid var(--border)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: 'var(--shadow-xs)',
+            }}
+          >
+            <ChevronRight size={14} />
+          </span>
+        </div>
+      )}
     </div>
   );
 }

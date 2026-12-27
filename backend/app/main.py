@@ -25,9 +25,9 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Job Applier & Tracker API",
+    title="RoleSignal API",
     version="0.3.0",
-    description="Local-first Job Tracker, Multi-Source Aggregator, ATS Sync, Resume/Answer Vault, Tailoring, and Extension Autofill API.",
+    description="Local-first Job Tracker, Multi-Source Aggregator, ATS Sync, Resume/Answer Vault, and Tailoring API.",
     lifespan=lifespan,
 )
 

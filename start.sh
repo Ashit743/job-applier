@@ -87,11 +87,11 @@ fi
 
 cleanup() {
   echo ""
-  echo "Stopping Job Applier..."
+  echo "Stopping RoleSignal..."
   kill "$BE_PID" "$FE_PID" 2>/dev/null || true
   rm -f "$ROOT/.backend.pid" "$ROOT/.frontend.pid"
 }
 trap cleanup INT TERM
 
-echo "Job Applier is running! Press Ctrl+C here (or run ./stop.sh) to stop."
+echo "RoleSignal is running! Press Ctrl+C here (or run ./stop.sh) to stop."
 wait
