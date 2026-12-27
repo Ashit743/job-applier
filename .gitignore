@@ -36,3 +36,7 @@ frontend/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Go build outputs
+services/fetcher-go/*.exe
+services/fetcher-go/bin/
