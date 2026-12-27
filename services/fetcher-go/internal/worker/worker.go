@@ -24,7 +24,7 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
-const maxRequestBytes = 4 << 20 // 4 MB cap on incoming FetchBatchRequest JSON
+const maxRequestBytes = 10 << 20 // 10 MB cap on incoming FetchBatchRequest JSON (matches Redpanda sync.requested)
 
 // Dispatcher owns the shared limiter, pooled HTTP clients, and adapter instances.
 type Dispatcher struct {
@@ -155,8 +155,13 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-// NewHandler mounts GET /healthz and POST /v1/fetch-batch onto a standard net/http ServeMux.
+// NewHandler mounts GET /healthz, GET /readyz, and POST /v1/fetch-batch onto a standard net/http ServeMux.
 func NewHandler(d *Dispatcher, logger *slog.Logger) http.Handler {
+	return NewHandlerWithReadiness(d, logger, nil)
+}
+
+// NewHandlerWithReadiness mounts the HTTP endpoints with a custom readiness probe callback for /readyz.
+func NewHandlerWithReadiness(d *Dispatcher, logger *slog.Logger, readyFn func() bool) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
@@ -165,6 +170,22 @@ func NewHandler(d *Dispatcher, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":            "ok",
+			"service":           "fetcher-go",
+			"contracts_version": contracts.Version,
+		})
+	})
+
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if readyFn != nil && !readyFn() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status":            "not_ready",
+				"service":           "fetcher-go",
+				"contracts_version": contracts.Version,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":            "ready",
 			"service":           "fetcher-go",
 			"contracts_version": contracts.Version,
 		})

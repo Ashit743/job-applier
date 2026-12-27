@@ -4,13 +4,18 @@ package kafkaworker
 
 import (
 	"bytes"
+	"container/list"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -19,21 +24,24 @@ import (
 )
 
 const (
-	TopicSyncRequested = "sync.requested"
-	TopicJobsRaw       = "jobs.raw"
-	TopicFetchEvents   = "fetch.events"
-	TopicJobsDLQ       = "jobs.dlq"
+	TopicSyncRequested    = "sync.requested"
+	TopicJobsRaw          = "jobs.raw"
+	TopicFetchEvents      = "fetch.events"
+	TopicJobsDLQ          = "jobs.dlq"
+	MaxDLQRawPayloadBytes = 256 * 1024 // 256 KiB cap keeps poison envelopes well under the 2 MB jobs.dlq topic limit
 )
 
 // DLQEnvelope wraps poison or permanently-failed messages with diagnostic metadata.
 type DLQEnvelope struct {
-	EventID       string    `json:"event_id"`
-	OriginalTopic string    `json:"original_topic"`
-	OriginalKey   string    `json:"original_key"`
-	Reason        string    `json:"reason"`
-	Attempts      int       `json:"attempts"`
-	RawPayload    string    `json:"raw_payload"`
-	OccurredAt    time.Time `json:"occurred_at"`
+	EventID           string    `json:"event_id"`
+	OriginalTopic     string    `json:"original_topic"`
+	OriginalKey       string    `json:"original_key"`
+	Reason            string    `json:"reason"`
+	Attempts          int       `json:"attempts"`
+	OriginalSizeBytes int       `json:"original_size_bytes"`
+	SHA256            string    `json:"sha256"`
+	RawPayload        string    `json:"raw_payload"`
+	OccurredAt        time.Time `json:"occurred_at"`
 }
 
 // Producer abstracts Kafka message publishing so unit tests run 100% offline.
@@ -46,12 +54,19 @@ type BatchRunner interface {
 	RunBatch(ctx context.Context, req contracts.FetchBatchRequest) []contracts.FetchBatchResult
 }
 
+type cacheEntry struct {
+	key string
+	exp time.Time
+}
+
 // IdempotencyCache tracks recently processed command_ids so redeliveries skip duplicate fetches.
+// Eviction is strict FIFO (oldest inserted/marked key first) once expired entries are pruned.
 type IdempotencyCache struct {
 	mu      sync.Mutex
 	ttl     time.Duration
 	maxSize int
-	seen    map[string]time.Time
+	seen    map[string]*list.Element
+	order   *list.List
 	clockFn func() time.Time
 }
 
@@ -65,7 +80,8 @@ func NewIdempotencyCache(ttl time.Duration, maxSize int) *IdempotencyCache {
 	return &IdempotencyCache{
 		ttl:     ttl,
 		maxSize: maxSize,
-		seen:    make(map[string]time.Time),
+		seen:    make(map[string]*list.Element),
+		order:   list.New(),
 		clockFn: time.Now,
 	}
 }
@@ -77,10 +93,12 @@ func (c *IdempotencyCache) Has(key string) bool {
 	now := c.clockFn()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if exp, ok := c.seen[key]; ok {
-		if now.Before(exp) {
+	if elem, ok := c.seen[key]; ok {
+		entry := elem.Value.(*cacheEntry)
+		if now.Before(entry.exp) {
 			return true
 		}
+		c.order.Remove(elem)
 		delete(c.seen, key)
 	}
 	return false
@@ -93,21 +111,31 @@ func (c *IdempotencyCache) Mark(key string) {
 	now := c.clockFn()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if elem, ok := c.seen[key]; ok {
+		entry := elem.Value.(*cacheEntry)
+		entry.exp = now.Add(c.ttl)
+		c.order.MoveToBack(elem)
+		return
+	}
 	if len(c.seen) >= c.maxSize {
-		for k, exp := range c.seen {
-			if !now.Before(exp) {
-				delete(c.seen, k)
+		for elem := c.order.Front(); elem != nil; {
+			next := elem.Next()
+			entry := elem.Value.(*cacheEntry)
+			if !now.Before(entry.exp) {
+				c.order.Remove(elem)
+				delete(c.seen, entry.key)
 			}
+			elem = next
 		}
-		if len(c.seen) >= c.maxSize {
-			// Drop one arbitrary expired/oldest slot to keep memory strictly bounded.
-			for k := range c.seen {
-				delete(c.seen, k)
-				break
-			}
+		for len(c.seen) >= c.maxSize && c.order.Len() > 0 {
+			oldest := c.order.Front()
+			entry := oldest.Value.(*cacheEntry)
+			c.order.Remove(oldest)
+			delete(c.seen, entry.key)
 		}
 	}
-	c.seen[key] = now.Add(c.ttl)
+	elem := c.order.PushBack(&cacheEntry{key: key, exp: now.Add(c.ttl)})
+	c.seen[key] = elem
 }
 
 // Processor handles individual sync.requested messages with manual-commit semantics.
@@ -120,14 +148,25 @@ type Processor struct {
 }
 
 func (p *Processor) publishDLQ(ctx context.Context, rawKey string, rawVal []byte, reason string, attempts int) error {
+	sum := sha256.Sum256(rawVal)
+	truncated := rawVal
+	if len(truncated) > MaxDLQRawPayloadBytes {
+		n := MaxDLQRawPayloadBytes
+		for n > 0 && MaxDLQRawPayloadBytes-n < utf8.UTFMax && !utf8.RuneStart(rawVal[n]) {
+			n--
+		}
+		truncated = rawVal[:n]
+	}
 	env := DLQEnvelope{
-		EventID:       fmt.Sprintf("dlq-%d", time.Now().UnixNano()),
-		OriginalTopic: TopicSyncRequested,
-		OriginalKey:   rawKey,
-		Reason:        reason,
-		Attempts:      attempts,
-		RawPayload:    string(rawVal),
-		OccurredAt:    time.Now().UTC(),
+		EventID:           fmt.Sprintf("dlq-%d", time.Now().UnixNano()),
+		OriginalTopic:     TopicSyncRequested,
+		OriginalKey:       rawKey,
+		Reason:            reason,
+		Attempts:          attempts,
+		OriginalSizeBytes: len(rawVal),
+		SHA256:            hex.EncodeToString(sum[:]),
+		RawPayload:        string(truncated),
+		OccurredAt:        time.Now().UTC(),
 	}
 	b, err := json.Marshal(env)
 	if err != nil {
@@ -178,9 +217,12 @@ func (p *Processor) ProcessRecord(ctx context.Context, rawKey string, rawVal []b
 		if !allTransient || attempt == maxAttempts || ctx.Err() != nil {
 			break
 		}
+		timer := time.NewTimer(time.Duration(attempt) * 250 * time.Millisecond)
 		select {
-		case <-time.After(time.Duration(attempt) * 250 * time.Millisecond):
+		case <-timer.C:
+			timer.Stop()
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
 		}
 	}
@@ -206,9 +248,39 @@ func (p *Processor) ProcessRecord(ctx context.Context, rawKey string, rawVal []b
 				}
 				summary := fmt.Sprintf(`{"command_id":%q,"run_id":%q,"company":%q,"source":%q,"postings":%d,"payload_bytes":%d}`,
 					r.CommandID, r.RunID, r.CompanyName, r.SourceName, len(r.Postings), len(payload))
-				return p.publishDLQ(ctx, partKey, []byte(summary), "message_too_large: "+err.Error(), 1)
+				errMsg := err.Error()
+				if len(errMsg) > 512 {
+					errMsg = errMsg[:512]
+				}
+				if dlqErr := p.publishDLQ(ctx, partKey, []byte(summary), "message_too_large: "+errMsg, 1); dlqErr != nil {
+					return dlqErr
+				}
+				// Publish a compact terminal error result so Python's Scatter-Gather barrier completes immediately.
+				r = contracts.FetchBatchResult{
+					SchemaVersion: contracts.Version,
+					CommandID:     r.CommandID,
+					RunID:         req.RunID,
+					TargetType:    r.TargetType,
+					SourceName:    r.SourceName,
+					CompanyName:   r.CompanyName,
+					Host:          r.Host,
+					Status:        contracts.StatusError,
+					Postings:      []contracts.RawPosting{},
+					RawFetched:    r.RawFetched,
+					DurationMS:    r.DurationMS,
+					ErrorType:     "message_too_large",
+					Error:         fmt.Sprintf("serialized payload (%d bytes) exceeded broker limit: %s", len(payload), errMsg),
+				}
+				compactPayload, merr := json.Marshal(r)
+				if merr != nil {
+					return merr
+				}
+				if pubErr := p.Producer.Publish(ctx, TopicJobsRaw, partKey, compactPayload); pubErr != nil {
+					return pubErr
+				}
+			} else {
+				return err // transient/broker error -> do NOT commit offset!
 			}
-			return err // transient/broker error -> do NOT commit offset!
 		}
 		evt := contracts.FetchHealthEvent{
 			SchemaVersion: contracts.Version,
@@ -257,6 +329,11 @@ func (f franzProducer) Publish(ctx context.Context, topic, key string, value []b
 
 // RunConsumer connects to Redpanda/Kafka with DisableAutoCommit and processes sync.requested until ctx cancels.
 func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worker.Dispatcher, logger *slog.Logger) error {
+	return RunConsumerWithStatus(ctx, brokers, groupID, d, logger, nil)
+}
+
+// RunConsumerWithStatus runs the consumer loop and updates ready for HTTP /readyz probes.
+func RunConsumerWithStatus(ctx context.Context, brokers []string, groupID string, d *worker.Dispatcher, logger *slog.Logger, ready *atomic.Bool) error {
 	if groupID == "" {
 		groupID = "fetcher-go-workers"
 	}
@@ -273,6 +350,10 @@ func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worke
 		return fmt.Errorf("kafkaworker: failed creating client: %w", err)
 	}
 	defer cl.Close()
+	if ready != nil {
+		ready.Store(true)
+		defer ready.Store(false)
+	}
 
 	proc := &Processor{
 		Runner:     d,
@@ -344,9 +425,15 @@ func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worke
 			toCommit = append(toCommit, rec)
 		}
 		if len(toCommit) > 0 {
-			if err := cl.CommitRecords(ctx, toCommit...); err != nil {
+			commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			if err := cl.CommitRecords(commitCtx, toCommit...); err != nil {
 				logger.Warn("offset commit failed", "count", len(toCommit), "error", err)
 			}
+			cancel()
+		}
+		if ctx.Err() != nil {
+			logger.Info("kafka consumer stopping cleanly")
+			return nil
 		}
 	}
 }

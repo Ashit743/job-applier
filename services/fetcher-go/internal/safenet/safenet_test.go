@@ -17,14 +17,19 @@ func TestIsBlockedHost(t *testing.T) {
 		want bool
 	}{
 		{"linkedin root", "https://www.linkedin.com/jobs/view/123", true},
+		{"linkedin trailing dot", "https://www.linkedin.com./jobs/view/123", true},
 		{"naukri", "https://naukri.com/job-listings", true},
 		{"indeed india", "https://in.indeed.com/viewjob?jk=abc", true},
+		{"indeed trailing dot", "https://in.indeed.com./viewjob?jk=abc", true},
 		{"instahyre", "https://www.instahyre.com/job-1", true},
 		{"wellfound", "https://wellfound.com/jobs/1", true},
 		{"cutshort", "https://cutshort.io/job/1", true},
 		{"workday tenant", "https://acme.wd5.myworkdayjobs.com/careers", true},
+		{"workday trailing dot", "https://acme.wd5.myworkdayjobs.com./careers", true},
 		{"localhost", "http://localhost:8000/api/health", true},
+		{"localhost trailing dot", "http://localhost.:8000/api/health", true},
 		{"dot local", "http://printer.local/status", true},
+		{"dot local trailing dot", "http://printer.local./status", true},
 		{"greenhouse allowed", "https://boards-api.greenhouse.io/v1/boards/stripe/jobs", false},
 		{"eightfold allowed", "https://paypal.eightfold.ai/api/pcsx/search", false},
 		{"amazon allowed", "https://www.amazon.jobs/en/search.json", false},
@@ -88,9 +93,18 @@ func TestNewClientBlocksLoopbackAtDialLevel(t *testing.T) {
 		t.Fatalf("expected ErrNonPublicIP, got: %v", err)
 	}
 
-	// SafeGet also rejects restricted URLs before opening any socket.
+	// SafeGet also rejects restricted URLs (including trailing-dot FQDNs) before opening any socket.
 	if _, err := SafeGet(ctx, client, "https://www.linkedin.com/jobs/view/1", "", nil); !errors.Is(err, ErrBlockedHost) {
 		t.Fatalf("expected ErrBlockedHost, got: %v", err)
+	}
+	if _, err := SafeGet(ctx, client, "https://linkedin.com./jobs/view/1", "", nil); !errors.Is(err, ErrBlockedHost) {
+		t.Fatalf("expected ErrBlockedHost for trailing dot, got: %v", err)
+	}
+	if _, err := SafeGet(ctx, client, "https://acme.myworkdayjobs.com./job/1", "", nil); !errors.Is(err, ErrBlockedHost) {
+		t.Fatalf("expected ErrBlockedHost for workday trailing dot, got: %v", err)
+	}
+	if _, err := ValidateURL("http://127.0.0.1./secret", ""); !errors.Is(err, ErrNonPublicIP) {
+		t.Fatalf("expected ErrNonPublicIP for loopback trailing dot, got: %v", err)
 	}
 	if _, err := SafeGet(ctx, client, "ftp://example.com/file", "", nil); !errors.Is(err, ErrInvalidScheme) {
 		t.Fatalf("expected ErrInvalidScheme, got: %v", err)
@@ -134,6 +148,9 @@ func TestCheckRedirectRules(t *testing.T) {
 	pinned := buildCheckRedirect(4, "jobs.intuit.com")
 	if err := pinned(mustURL("https://jobs.intuit.com/sitemap2.xml"), []*http.Request{mustURL("https://jobs.intuit.com/sitemap.xml")}); err != nil {
 		t.Fatalf("expected same-host redirect allowed, got %v", err)
+	}
+	if err := pinned(mustURL("https://jobs.intuit.com./sitemap2.xml"), []*http.Request{mustURL("https://jobs.intuit.com/sitemap.xml")}); err != nil {
+		t.Fatalf("expected same-host trailing-dot redirect allowed, got %v", err)
 	}
 	if err := pinned(mustURL("https://evil.example/sitemap.xml"), []*http.Request{mustURL("https://jobs.intuit.com/sitemap.xml")}); !errors.Is(err, ErrCrossHostRedirect) {
 		t.Fatalf("expected ErrCrossHostRedirect, got %v", err)

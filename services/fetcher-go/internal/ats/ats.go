@@ -82,6 +82,7 @@ type Client struct {
 	lim        *limiter.Limiter
 	endpoints  Endpoints
 	skipSafe   bool // unexported; only enabled by unit tests hitting httptest.NewServer
+	sleepFn    func(context.Context, time.Duration) error
 }
 
 // Option customizes an ats.Client.
@@ -100,6 +101,28 @@ func WithLimiter(l *limiter.Limiter) Option {
 		if l != nil {
 			a.lim = l
 		}
+	}
+}
+
+func WithSleep(fn func(context.Context, time.Duration) error) Option {
+	return func(a *Client) {
+		if fn != nil {
+			a.sleepFn = fn
+		}
+	}
+}
+
+func defaultContextSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -135,6 +158,7 @@ func New(opts ...Option) *Client {
 		httpClient: safenet.NewClient(safenet.WithTimeout(25 * time.Second)),
 		lim:        limiter.New(),
 		endpoints:  defaultEndpoints(),
+		sleepFn:    defaultContextSleep,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -250,6 +274,10 @@ func flexID(raw json.RawMessage) string {
 	return string(trimmed)
 }
 
+func isTransientStatus(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
 func (c *Client) doGet(ctx context.Context, rawURL string) (*http.Response, error) {
 	if c.skipSafe {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -260,6 +288,26 @@ func (c *Client) doGet(ctx context.Context, rawURL string) (*http.Response, erro
 		return c.httpClient.Do(req)
 	}
 	return safenet.SafeGet(ctx, c.httpClient, rawURL, "", nil)
+}
+
+// doGetWithRetry performs 1 bounded context-aware retry for transient 502/503/504 responses.
+// 429 and all other non-transient statuses are returned immediately without retrying.
+func (c *Client) doGetWithRetry(ctx context.Context, rawURL string) (*http.Response, error) {
+	const maxRetries = 1
+	for attempt := 0; ; attempt++ {
+		resp, err := c.doGet(ctx, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		if !isTransientStatus(resp.StatusCode) || attempt >= maxRetries {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if err := c.sleepFn(ctx, 250*time.Millisecond); err != nil {
+			return nil, err
+		}
+	}
 }
 
 func applyHTTPError(res *contracts.FetchBatchResult, host string, resp *http.Response) {
@@ -314,9 +362,6 @@ func (c *Client) targetURL(target contracts.FetchTarget) (apiURL, host string, e
 		return "", "", fmt.Errorf("%w: %q", ErrUnsupportedATS, target.SourceName)
 	}
 	host = limiter.HostName(apiURL)
-	if target.Host != "" {
-		host = strings.ToLower(strings.TrimSpace(target.Host))
-	}
 	return apiURL, host, nil
 }
 
@@ -374,7 +419,7 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 		return res
 	}
 
-	resp, err := c.doGet(ctx, apiURL)
+	resp, err := c.doGetWithRetry(ctx, apiURL)
 	if err != nil {
 		res.Status = contracts.StatusError
 		res.ErrorType = "network_error"
@@ -836,7 +881,7 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 			return
 		}
 		pageURL := fmt.Sprintf("%s/v1/companies/%s/postings?offset=%d&limit=%d", c.endpoints.SmartRecruitersBase, escSlug, offset, limit)
-		resp, err := c.doGet(ctx, pageURL)
+		resp, err := c.doGetWithRetry(ctx, pageURL)
 		if err != nil {
 			res.Status = contracts.StatusError
 			res.ErrorType = "network_error"
@@ -887,7 +932,7 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 			wantsDetail := strings.Contains(locLow, "bengaluru") || strings.Contains(locLow, "bangalore") || strings.Contains(locLow, "blr")
 			if raw.ID != "" && wantsDetail && detailsFetched < maxDetails {
 				detURL := fmt.Sprintf("%s/v1/companies/%s/postings/%s", c.endpoints.SmartRecruitersBase, escSlug, url.PathEscape(raw.ID))
-				if dr, derr := c.doGet(ctx, detURL); derr == nil {
+				if dr, derr := c.doGetWithRetry(ctx, detURL); derr == nil {
 					if dr.StatusCode == http.StatusOK {
 						if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
 							var det srDetailResp
@@ -971,7 +1016,7 @@ func ripplingLocation(raw json.RawMessage) string {
 func (c *Client) fetchRippling(ctx context.Context, target contracts.FetchTarget, host string, res *contracts.FetchBatchResult) {
 	escSlug := url.PathEscape(strings.TrimSpace(target.Slug))
 	listURL := fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs", c.endpoints.RipplingBase, escSlug)
-	resp, err := c.doGet(ctx, listURL)
+	resp, err := c.doGetWithRetry(ctx, listURL)
 	if err != nil {
 		res.Status = contracts.StatusError
 		res.ErrorType = "network_error"
@@ -1015,7 +1060,7 @@ func (c *Client) fetchRippling(ctx context.Context, target contracts.FetchTarget
 		var posted *time.Time
 		if j.UUID != "" && detailsFetched < maxDetails {
 			detURL := fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs/%s", c.endpoints.RipplingBase, escSlug, url.PathEscape(j.UUID))
-			if dr, derr := c.doGet(ctx, detURL); derr == nil {
+			if dr, derr := c.doGetWithRetry(ctx, detURL); derr == nil {
 				if dr.StatusCode == http.StatusOK {
 					if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
 						var dd struct {

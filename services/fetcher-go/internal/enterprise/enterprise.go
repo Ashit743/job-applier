@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,12 +35,14 @@ var PhenomBases = map[string]string{
 
 // Client fetches official enterprise career APIs.
 type Client struct {
-	httpClient    *http.Client
-	lim           *limiter.Limiter
-	amazonBase    string
-	atlassianURL  string
-	skipSafe      bool // unit-test-only flag for local httptest.NewServer
-	baseOverride  string
+	httpClient   *http.Client
+	lim          *limiter.Limiter
+	amazonBase   string
+	atlassianURL string
+	skipSafe     bool // unit-test-only flag for local httptest.NewServer
+	baseOverride string
+	sleepFn      func(context.Context, time.Duration) error
+	jitterFn     func(min, max time.Duration) time.Duration
 }
 
 type Option func(*Client)
@@ -58,12 +63,112 @@ func WithLimiter(l *limiter.Limiter) Option {
 	}
 }
 
+func WithSleep(fn func(context.Context, time.Duration) error) Option {
+	return func(c *Client) {
+		if fn != nil {
+			c.sleepFn = fn
+		}
+	}
+}
+
+func WithJitterFunc(fn func(min, max time.Duration) time.Duration) Option {
+	return func(c *Client) {
+		if fn != nil {
+			c.jitterFn = fn
+		}
+	}
+}
+
+func defaultContextSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func defaultJitter(min, max time.Duration) time.Duration {
+	if max <= min {
+		return min
+	}
+	return min + time.Duration(rand.Int64N(int64(max-min)+1))
+}
+
+func eightfoldJitterBounds(target contracts.FetchTarget) (minD, maxD time.Duration) {
+	minMS := target.EightfoldJitterMinMS
+	if minMS < 2500 {
+		minMS = 2500
+	}
+	maxMS := target.EightfoldJitterMaxMS
+	if maxMS < minMS {
+		maxMS = 4500
+		if maxMS < minMS {
+			maxMS = minMS
+		}
+	}
+	return time.Duration(minMS) * time.Millisecond, time.Duration(maxMS) * time.Millisecond
+}
+
+func parseEpochValue(s string) *time.Time {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if n <= 0 {
+			return nil
+		}
+		if n >= 1_000_000_000_000 {
+			t := time.UnixMilli(n).UTC()
+			return &t
+		}
+		t := time.Unix(n, 0).UTC()
+		return &t
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+			return nil
+		}
+		if f >= 1e12 {
+			t := time.UnixMilli(int64(f)).UTC()
+			return &t
+		}
+		sec, frac := math.Modf(f)
+		t := time.Unix(int64(sec), int64(frac*1e9)).UTC()
+		return &t
+	}
+	return nil
+}
+
+func parseFlexibleTimestamp(raw json.RawMessage) *time.Time {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(trimmed, &str); err == nil {
+		str = strings.TrimSpace(str)
+		if str == "" {
+			return nil
+		}
+		if t := ats.ParseFlexibleTime(str); t != nil {
+			return t
+		}
+		return parseEpochValue(str)
+	}
+	return parseEpochValue(string(trimmed))
+}
+
 func New(opts ...Option) *Client {
 	c := &Client{
 		httpClient:   safenet.NewClient(safenet.WithTimeout(22 * time.Second)),
 		lim:          limiter.New(),
 		amazonBase:   "https://www.amazon.jobs",
 		atlassianURL: "https://www.atlassian.com/endpoint/careers/listings",
+		sleepFn:      defaultContextSleep,
+		jitterFn:     defaultJitter,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -204,6 +309,14 @@ func (c *Client) fetchAmazon(ctx context.Context, target contracts.FetchTarget, 
 			res.ErrorType = "cancelled"
 			res.Error = ctx.Err().Error()
 			return
+		}
+		if page > 0 {
+			if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
+				res.Status = contracts.StatusError
+				res.ErrorType = "cancelled"
+				res.Error = err.Error()
+				return
+			}
 		}
 		offset := page * 100
 		u := fmt.Sprintf("%s/en/search.json?normalized_country_code%%5B%%5D=IND&normalized_city_name%%5B%%5D=Bengaluru&category%%5B%%5D=software-development&result_limit=100&offset=%d&sort=recent", strings.TrimRight(base, "/"), offset)
@@ -426,9 +539,12 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 		WorkLocationOption string          `json:"workLocationOption"`
 		StdLocations       []string        `json:"standardizedLocations"`
 		Locations          []string        `json:"locations"`
+		PostedTs           json.RawMessage `json:"postedTs"`
+		CreationTs         json.RawMessage `json:"creationTs"`
 	}
 	var positions []efPos
 	seen := make(map[string]struct{})
+	minJitter, maxJitter := eightfoldJitterBounds(target)
 
 	for page := 0; page < maxPages; page++ {
 		if ctx.Err() != nil {
@@ -436,6 +552,18 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 			res.ErrorType = "cancelled"
 			res.Error = ctx.Err().Error()
 			return
+		}
+		if page > 0 {
+			gap := c.jitterFn(minJitter, maxJitter)
+			if gap < minJitter {
+				gap = minJitter
+			}
+			if err := c.sleepFn(ctx, gap); err != nil {
+				res.Status = contracts.StatusError
+				res.ErrorType = "cancelled"
+				res.Error = err.Error()
+				return
+			}
 		}
 		startOff := page * pageSize
 		q := url.Values{
@@ -527,6 +655,14 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 		}
 		jd := fmt.Sprintf("Official %s Careers listing (%s).", target.CompanyName, p.Department)
 		if pid != "" && detailsFetched < maxDetails {
+			if detailsFetched > 0 {
+				if err := c.sleepFn(ctx, 250*time.Millisecond); err != nil {
+					res.Status = contracts.StatusError
+					res.ErrorType = "cancelled"
+					res.Error = err.Error()
+					return
+				}
+			}
 			dq := url.Values{"position_id": {pid}, "domain": {domain}}
 			dr, derr := c.doReq(ctx, http.MethodGet, baseURL+"/api/pcsx/position_details?"+dq.Encode(), nil)
 			if derr == nil {
@@ -565,6 +701,10 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 		if extID == "" {
 			extID = pid
 		}
+		posted := parseFlexibleTimestamp(p.PostedTs)
+		if posted == nil {
+			posted = parseFlexibleTimestamp(p.CreationTs)
+		}
 		workMode := ats.InferWorkMode(matchedLoc+" "+p.WorkLocationOption, jd)
 		res.Postings = append(res.Postings, contracts.RawPosting{
 			SchemaVersion:    contracts.Version,
@@ -579,6 +719,7 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 			SourceURL:        posURL,
 			JDRaw:            jd,
 			ATSType:          "custom",
+			DatePosted:       posted,
 			PrimaryApplyKind: "direct_ats",
 		})
 	}
@@ -612,6 +753,14 @@ func (c *Client) fetchPhenom(ctx context.Context, target contracts.FetchTarget, 
 			res.ErrorType = "cancelled"
 			res.Error = ctx.Err().Error()
 			return
+		}
+		if page > 0 {
+			if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
+				res.Status = contracts.StatusError
+				res.ErrorType = "cancelled"
+				res.Error = err.Error()
+				return
+			}
 		}
 		payload := map[string]any{
 			"lang":            "en_us",
@@ -703,6 +852,14 @@ func (c *Client) fetchPhenom(ctx context.Context, target contracts.FetchTarget, 
 			}
 			jd := ats.StripHTML(j.DescriptionTeaser)
 			if seq != "" && detailsFetched < maxDetails {
+				if detailsFetched > 0 {
+					if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
+						res.Status = contracts.StatusError
+						res.ErrorType = "cancelled"
+						res.Error = err.Error()
+						return
+					}
+				}
 				detPayload := map[string]any{
 					"lang": "en_us", "deviceType": "desktop", "country": "us",
 					"pageName": "job", "ddoKey": "jobDetail", "jobSeqNo": seq,
@@ -800,6 +957,14 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 			res.Error = ctx.Err().Error()
 			return
 		}
+		if page > 0 {
+			if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
+				res.Status = contracts.StatusError
+				res.ErrorType = "cancelled"
+				res.Error = err.Error()
+				return
+			}
+		}
 		offset := page * 50
 		u := fmt.Sprintf("%s/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=%s,limit=50,offset=%d,keyword=Software,location=India", baseURL, url.PathEscape(siteNumber), offset)
 		resp, err := c.doReq(ctx, http.MethodGet, u, nil)
@@ -865,6 +1030,14 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 			jd := ats.StripHTML(req.ShortDescriptionStr)
 			fetchedDetail := false
 			if detailsFetched < maxDetails && (looksBengaluru(locBlob) || strings.EqualFold(strings.TrimSpace(locBlob), "india")) {
+				if detailsFetched > 0 {
+					if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
+						res.Status = contracts.StatusError
+						res.ErrorType = "cancelled"
+						res.Error = err.Error()
+						return
+					}
+				}
 				du := fmt.Sprintf("%s/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?onlyData=true&finder=ById;Id=%%22%s%%22,siteNumber=%s", baseURL, url.QueryEscape(rid), url.QueryEscape(siteNumber))
 				if dr, derr := c.doReq(ctx, http.MethodGet, du, nil); derr == nil {
 					if dr.StatusCode == http.StatusOK {

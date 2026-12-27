@@ -59,6 +59,7 @@ func IsBlockedHost(rawURL string) bool {
 }
 
 func isHostBlocked(host string) bool {
+	host = strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
 	if host == "" {
 		return true
 	}
@@ -124,14 +125,14 @@ func ValidateURL(rawURL, allowedHost string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidScheme, err)
 	}
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
 	if (scheme != "http" && scheme != "https") || host == "" {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidScheme, rawURL)
 	}
 	if isHostBlocked(host) {
 		return nil, fmt.Errorf("%w: %s", ErrBlockedHost, host)
 	}
-	if allowedHost != "" && host != strings.ToLower(allowedHost) {
+	if allowedHost != "" && host != strings.TrimRight(strings.ToLower(allowedHost), ".") {
 		return nil, fmt.Errorf("%w: got %s, want %s", ErrCrossHostRedirect, host, allowedHost)
 	}
 	// Literal IP URLs fail fast even before invoking the dialer.
@@ -169,7 +170,7 @@ func WithMaxRedirects(n int) Option {
 
 func WithAllowedHost(host string) Option {
 	return func(c *config) {
-		c.allowedHost = strings.ToLower(strings.TrimSpace(host))
+		c.allowedHost = strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
 	}
 }
 

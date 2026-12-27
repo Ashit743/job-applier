@@ -1,5 +1,5 @@
 // Package enricher performs single-URL JD upgrades and liveness checks
-// (Amazon, Phenom, Eightfold, and JSON-LD HTML fallback) while honoring NEVER_FETCH_HOSTS & limiter.
+// (Amazon, Eightfold, and JSON-LD HTML fallback) while honoring NEVER_FETCH_HOSTS & limiter.
 package enricher
 
 import (

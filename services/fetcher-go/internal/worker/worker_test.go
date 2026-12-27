@@ -91,4 +91,24 @@ func TestHealthzAndFetchBatchWorkerPool(t *testing.T) {
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown field, got %d", recBad.Code)
 	}
+
+	// 4. GET /readyz reflects readiness callback while /healthz stays 200
+	ready := false
+	readyHandler := NewHandlerWithReadiness(d, nil, func() bool { return ready })
+	recNotReady := httptest.NewRecorder()
+	readyHandler.ServeHTTP(recNotReady, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recNotReady.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz expected 503 when not ready, got %d", recNotReady.Code)
+	}
+	recHealth := httptest.NewRecorder()
+	readyHandler.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("healthz expected 200 even when not ready, got %d", recHealth.Code)
+	}
+	ready = true
+	recReady := httptest.NewRecorder()
+	readyHandler.ServeHTTP(recReady, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recReady.Code != http.StatusOK {
+		t.Fatalf("readyz expected 200 when ready, got %d", recReady.Code)
+	}
 }

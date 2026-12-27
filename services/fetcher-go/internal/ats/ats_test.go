@@ -192,26 +192,26 @@ func TestCooldown429AndInvalidSlug(t *testing.T) {
 	defer srv.Close()
 	client := newTestClient(srv.URL)
 
-	// 1. Active cooldown skips network completely
+	// 1. Active cooldown keyed by actual apiURL host skips network even with untrusted target.Host override.
 	cd := client.Fetch(context.Background(), contracts.FetchTarget{
 		CommandID:       "c-cd",
 		TargetType:      contracts.TargetATSBoard,
 		SourceName:      "greenhouse",
 		CompanyName:     "CoolCo",
-		Host:            "boards-api.greenhouse.io",
+		Host:            "evil-override.example",
 		Slug:            "coolco",
-		ActiveCooldowns: map[string]string{"boards-api.greenhouse.io": "until 2026-12-27T12:00:00Z"},
+		ActiveCooldowns: map[string]string{"127.0.0.1": "until 2026-12-27T12:00:00Z"},
 	})
-	if cd.Status != contracts.StatusCooldown || hits.Load() != 0 {
-		t.Fatalf("expected cooldown with 0 hits, got status=%s hits=%d", cd.Status, hits.Load())
+	if cd.Status != contracts.StatusCooldown || cd.Host != "127.0.0.1" || hits.Load() != 0 {
+		t.Fatalf("expected cooldown on apiURL host 127.0.0.1 with 0 hits, got status=%s host=%s hits=%d", cd.Status, cd.Host, hits.Load())
 	}
 
-	// 2. HTTP 429 reports StatusRateLimited + CooldownCode=429 + Retry-After -> 2h
+	// 2. HTTP 429 reports StatusRateLimited + CooldownCode=429 + Retry-After -> 2h, with ZERO retries.
 	rl := client.Fetch(context.Background(), contracts.FetchTarget{
 		CommandID: "c-rl", TargetType: contracts.TargetATSBoard, SourceName: "greenhouse", CompanyName: "HotCo", Slug: "hotco",
 	})
-	if rl.Status != contracts.StatusRateLimited || rl.CooldownCode == nil || *rl.CooldownCode != 429 || rl.CooldownHours != 2 {
-		t.Fatalf("expected 429 rate limited (2h), got %+v", rl)
+	if rl.Status != contracts.StatusRateLimited || rl.CooldownCode == nil || *rl.CooldownCode != 429 || rl.CooldownHours != 2 || hits.Load() != 1 {
+		t.Fatalf("expected 429 rate limited (2h, 1 hit), got %+v hits=%d", rl, hits.Load())
 	}
 
 	// 3. Invalid slug rejected before HTTP
@@ -241,5 +241,50 @@ func TestInferWorkModeParity(t *testing.T) {
 		if got := InferWorkMode(tc.loc, tc.jd); got != tc.want {
 			t.Fatalf("InferWorkMode(%q, %q) = %q, want %q", tc.loc, tc.jd, got, tc.want)
 		}
+	}
+}
+
+func TestTransient502_503_504SingleRetry(t *testing.T) {
+	for _, code := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if hits.Add(1) == 1 {
+					w.WriteHeader(code)
+					return
+				}
+				w.Write([]byte(`{"jobs":[{"id":1,"title":"SWE","absolute_url":"https://boards.greenhouse.io/x/jobs/1"}]}`))
+			}))
+			defer srv.Close()
+
+			var sleeps int
+			c := newTestClient(srv.URL)
+			c.sleepFn = func(context.Context, time.Duration) error {
+				sleeps++
+				return nil
+			}
+			res := c.Fetch(context.Background(), contracts.FetchTarget{
+				CommandID: "r1", TargetType: contracts.TargetATSBoard, SourceName: "greenhouse", CompanyName: "Co", Slug: "co",
+			})
+			if res.Status != contracts.StatusOK || len(res.Postings) != 1 || hits.Load() != 2 || sleeps != 1 {
+				t.Fatalf("expected 1 retry succeeding for %d, got status=%s postings=%d hits=%d sleeps=%d", code, res.Status, len(res.Postings), hits.Load(), sleeps)
+			}
+		})
+	}
+
+	// Persistent 503 stops after exactly 1 retry (2 total hits).
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+	c.sleepFn = func(context.Context, time.Duration) error { return nil }
+	res := c.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "r2", TargetType: contracts.TargetATSBoard, SourceName: "greenhouse", CompanyName: "Co", Slug: "co",
+	})
+	if res.Status != contracts.StatusError || hits.Load() != 2 {
+		t.Fatalf("expected bounded 2 hits on persistent 503, got status=%s hits=%d", res.Status, hits.Load())
 	}
 }
