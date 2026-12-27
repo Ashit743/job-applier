@@ -603,7 +603,22 @@ export function CompaniesPage({
                   />
                   <span className="tabular">
                     <strong>{statusPrefix}:</strong>{' '}
-                    {odTotalCount > 0 || odDoneCount > 0 ? `${odDoneCount}/${odTotalCount || '?'}` : `${pct}%`}
+                    {odTotalCount > 0 || odDoneCount > 0 ? `Step ${odDoneCount}/${odTotalCount || '?'}` : `${pct}%`}
+                    {!odRunning && odTask.status === 'completed' && odTask.kind === 'on_demand_sync' && ' steps'}
+                    {displayPhase && (
+                      <span className="muted" style={{ fontWeight: 400 }}>
+                        {' · '}
+                        {displayPhase}
+                      </span>
+                    )}
+                    {kafkaBoards > 0 && (
+                      <>
+                        {' · '}
+                        <span style={{ color: 'var(--primary)' }} title="Boards/portals fetched asynchronously by Go + Kafka and ingested into SQLite">
+                          Kafka: <strong>{kafkaBoards}</strong> boards
+                        </span>
+                      </>
+                    )}
                     {' · '}
                     <span style={{ color: 'var(--success)', fontWeight: 600 }}>+{liveAdded} new</span>
                     {' · '}
@@ -664,6 +679,48 @@ export function CompaniesPage({
                   <div style={{ width: '100%', height: 6, background: 'var(--surface-alt)', borderRadius: 999, overflow: 'hidden' }}>
                     <div style={{ width: `${pct}%`, height: '100%', background: barColor, borderRadius: 999, transition: 'width 0.25s ease' }} />
                   </div>
+                  {odTask.kind === 'on_demand_sync' && (() => {
+                    const doneStages = new Set(odStepLogs.map((x) => x.stage));
+                    const curLow = `${odPhase} ${odCurrentLabel}`.toLowerCase();
+                    const stages = [
+                      { label: '1. Fetch/Enqueue', done: doneStages.has('fetch_parallel') || doneStages.has('fetch_ats') || doneStages.has('fetch_enterprise') || doneStages.has('fetch_queries'), active: odRunning && (curLow.includes('parallel fetch') || curLow.includes('sync.requested')) },
+                      { label: '2. Gmail & Alerts', done: doneStages.has('resolve_alerts'), active: odRunning && (curLow.includes('gmail') || curLow.includes('resolve alert')) },
+                      { label: '3. JD Enrich', done: doneStages.has('enrich'), active: odRunning && curLow.includes('enrich') },
+                      { label: '4. Code Filter', done: doneStages.has('code_filter'), active: odRunning && curLow.includes('code filter') },
+                      { label: '5. Prune & Audit', done: doneStages.has('prune') && (doneStages.has('registry_audit') || !odRunning), active: odRunning && (curLow.includes('prune') || curLow.includes('flywheel') || curLow.includes('registry')) },
+                      { label: '6. Gemini AI', done: doneStages.has('ai_verify'), active: odRunning && curLow.includes('gemini') },
+                    ];
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                          {stages.map((st) => {
+                            const bg = st.done ? 'var(--success-soft)' : st.active ? 'var(--primary-soft, rgba(59,130,246,0.16))' : 'var(--surface-alt)';
+                            const fg = st.done ? 'var(--success)' : st.active ? 'var(--primary)' : 'var(--text-muted)';
+                            const icon = st.done ? '✓' : st.active ? '●' : '○';
+                            return (
+                              <span
+                                key={st.label}
+                                style={{
+                                  padding: '2px 7px',
+                                  borderRadius: 999,
+                                  background: bg,
+                                  color: fg,
+                                  fontWeight: st.active ? 600 : 500,
+                                }}
+                              >
+                                {icon} {st.label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                        {kafkaBoards > 0 && (
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            <code>Step {odDoneCount}/{odTotalCount || '?'}</code> counts Python pipeline steps (1–6 above; Gemini reserves up to 15 slots and shrinks if fewer JDs need AI). Go + Kafka fetch the 300+ ATS/GCC boards asynchronously in parallel (<code>Kafka Boards: {kafkaBoards}</code>).
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, marginTop: 8, alignItems: 'center', justifyContent: 'space-between' }}>
                     <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', minWidth: 0 }}>
                       <span>Fetched: <strong>{liveFetched}</strong></span>
