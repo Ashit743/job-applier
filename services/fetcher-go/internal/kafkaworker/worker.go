@@ -1,0 +1,299 @@
+// Package kafkaworker runs the Phase 2 Redpanda/Kafka consumer loop for fetcher-go.
+// Guarantees: manual offset commits, TTL command_id idempotency, bounded retries, and DLQ routing.
+package kafkaworker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"github.com/Ashit743/job-applier/services/fetcher-go/internal/contracts"
+	"github.com/Ashit743/job-applier/services/fetcher-go/internal/worker"
+)
+
+const (
+	TopicSyncRequested = "sync.requested"
+	TopicJobsRaw       = "jobs.raw"
+	TopicFetchEvents   = "fetch.events"
+	TopicJobsDLQ       = "jobs.dlq"
+)
+
+// DLQEnvelope wraps poison or permanently-failed messages with diagnostic metadata.
+type DLQEnvelope struct {
+	EventID       string    `json:"event_id"`
+	OriginalTopic string    `json:"original_topic"`
+	OriginalKey   string    `json:"original_key"`
+	Reason        string    `json:"reason"`
+	Attempts      int       `json:"attempts"`
+	RawPayload    string    `json:"raw_payload"`
+	OccurredAt    time.Time `json:"occurred_at"`
+}
+
+// Producer abstracts Kafka message publishing so unit tests run 100% offline.
+type Producer interface {
+	Publish(ctx context.Context, topic, key string, value []byte) error
+}
+
+// BatchRunner abstracts worker.Dispatcher.RunBatch for deterministic offline tests.
+type BatchRunner interface {
+	RunBatch(ctx context.Context, req contracts.FetchBatchRequest) []contracts.FetchBatchResult
+}
+
+// IdempotencyCache tracks recently processed command_ids so redeliveries skip duplicate fetches.
+type IdempotencyCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	maxSize int
+	seen    map[string]time.Time
+	clockFn func() time.Time
+}
+
+func NewIdempotencyCache(ttl time.Duration, maxSize int) *IdempotencyCache {
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
+	}
+	if maxSize <= 0 {
+		maxSize = 5000
+	}
+	return &IdempotencyCache{
+		ttl:     ttl,
+		maxSize: maxSize,
+		seen:    make(map[string]time.Time),
+		clockFn: time.Now,
+	}
+}
+
+func (c *IdempotencyCache) Has(key string) bool {
+	if key == "" {
+		return false
+	}
+	now := c.clockFn()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if exp, ok := c.seen[key]; ok {
+		if now.Before(exp) {
+			return true
+		}
+		delete(c.seen, key)
+	}
+	return false
+}
+
+func (c *IdempotencyCache) Mark(key string) {
+	if key == "" {
+		return
+	}
+	now := c.clockFn()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.seen) >= c.maxSize {
+		for k, exp := range c.seen {
+			if !now.Before(exp) {
+				delete(c.seen, k)
+			}
+		}
+		if len(c.seen) >= c.maxSize {
+			// Drop one arbitrary expired/oldest slot to keep memory strictly bounded.
+			for k := range c.seen {
+				delete(c.seen, k)
+				break
+			}
+		}
+	}
+	c.seen[key] = now.Add(c.ttl)
+}
+
+// Processor handles individual sync.requested messages with manual-commit semantics.
+type Processor struct {
+	Runner     BatchRunner
+	Producer   Producer
+	Cache      *IdempotencyCache
+	MaxRetries int
+	Logger     *slog.Logger
+}
+
+func (p *Processor) publishDLQ(ctx context.Context, rawKey string, rawVal []byte, reason string, attempts int) error {
+	env := DLQEnvelope{
+		EventID:       fmt.Sprintf("dlq-%d", time.Now().UnixNano()),
+		OriginalTopic: TopicSyncRequested,
+		OriginalKey:   rawKey,
+		Reason:        reason,
+		Attempts:      attempts,
+		RawPayload:    string(rawVal),
+		OccurredAt:    time.Now().UTC(),
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	return p.Producer.Publish(ctx, TopicJobsDLQ, rawKey, b)
+}
+
+// ProcessRecord decodes, deduplicates, executes, and publishes results.
+// Returning nil means it is SAFE to commit the Kafka offset (either published or routed to DLQ).
+// Returning a non-nil error means publishing to Kafka failed, so DO NOT commit the offset!
+func (p *Processor) ProcessRecord(ctx context.Context, rawKey string, rawVal []byte) error {
+	var req contracts.FetchBatchRequest
+	dec := json.NewDecoder(bytes.NewReader(rawVal))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if p.Logger != nil {
+			p.Logger.Warn("poison sync.requested message routed to DLQ", "key", rawKey, "error", err)
+		}
+		return p.publishDLQ(ctx, rawKey, rawVal, "json_decode_error: "+err.Error(), 1)
+	}
+	if req.CommandID == "" || req.RunID == "" || len(req.Targets) == 0 {
+		return p.publishDLQ(ctx, rawKey, rawVal, "invalid_request: command_id, run_id, and targets required", 1)
+	}
+
+	if p.Cache != nil && p.Cache.Has(req.CommandID) {
+		if p.Logger != nil {
+			p.Logger.Info("skipping duplicate command_id", "command_id", req.CommandID)
+		}
+		return nil
+	}
+
+	maxAttempts := p.MaxRetries + 1
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+
+	var results []contracts.FetchBatchResult
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		results = p.Runner.RunBatch(ctx, req)
+		allTransient := len(results) > 0
+		for _, r := range results {
+			if r.ErrorType != "network_error" && r.ErrorType != "read_error" {
+				allTransient = false
+				break
+			}
+		}
+		if !allTransient || attempt == maxAttempts || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-time.After(time.Duration(attempt) * 250 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	for _, r := range results {
+		if r.Postings == nil {
+			r.Postings = []contracts.RawPosting{}
+		}
+		r.RunID = req.RunID
+		r.SchemaVersion = contracts.Version
+		payload, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		partKey := strings.ToLower(strings.TrimSpace(r.CompanyName))
+		if partKey == "" {
+			partKey = r.Host
+		}
+		if err := p.Producer.Publish(ctx, TopicJobsRaw, partKey, payload); err != nil {
+			return err // do NOT commit offset!
+		}
+		evt := contracts.FetchHealthEvent{
+			SchemaVersion: contracts.Version,
+			EventID:       fmt.Sprintf("evt-%s-%d", r.CommandID, time.Now().UnixNano()),
+			RunID:         req.RunID,
+			CommandID:     r.CommandID,
+			Stage:         string(r.TargetType),
+			Host:          r.Host,
+			Label:         r.CompanyName,
+			Status:        contracts.HealthStatus(r.Status),
+			Fetched:       r.RawFetched,
+			DurationMS:    r.DurationMS,
+			Message:       r.Error,
+			OccurredAt:    time.Now().UTC(),
+		}
+		if evt.Status == contracts.HealthStatus(contracts.StatusNotModified) {
+			evt.Status = contracts.HealthSkipped
+		} else if !evt.Status.IsValid() {
+			evt.Status = contracts.HealthCompleted
+		}
+		eb, err := json.Marshal(evt)
+		if err == nil {
+			_ = p.Producer.Publish(ctx, TopicFetchEvents, req.RunID, eb)
+		}
+	}
+
+	if p.Cache != nil {
+		p.Cache.Mark(req.CommandID)
+	}
+	return nil
+}
+
+// franzProducer wraps *kgo.Client for synchronous ACK-checked publishes.
+type franzProducer struct {
+	client *kgo.Client
+}
+
+func (f franzProducer) Publish(ctx context.Context, topic, key string, value []byte) error {
+	rec := &kgo.Record{
+		Topic: topic,
+		Key:   []byte(key),
+		Value: value,
+	}
+	return f.client.ProduceSync(ctx, rec).FirstErr()
+}
+
+// RunConsumer connects to Redpanda/Kafka with DisableAutoCommit and processes sync.requested until ctx cancels.
+func RunConsumer(ctx context.Context, brokers []string, groupID string, d *worker.Dispatcher, logger *slog.Logger) error {
+	if groupID == "" {
+		groupID = "fetcher-go-workers"
+	}
+	cl, err := kgo.NewClient(
+		kgo.SeedBrokers(brokers...),
+		kgo.ConsumerGroup(groupID),
+		kgo.ConsumeTopics(TopicSyncRequested),
+		kgo.DisableAutoCommit(),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+	)
+	if err != nil {
+		return fmt.Errorf("kafkaworker: failed creating client: %w", err)
+	}
+	defer cl.Close()
+
+	proc := &Processor{
+		Runner:     d,
+		Producer:   franzProducer{client: cl},
+		Cache:      NewIdempotencyCache(30*time.Minute, 5000),
+		MaxRetries: 2,
+		Logger:     logger,
+	}
+
+	logger.Info("kafka consumer started", "brokers", brokers, "group", groupID, "topic", TopicSyncRequested)
+	for {
+		fetches := cl.PollFetches(ctx)
+		if ctx.Err() != nil {
+			logger.Info("kafka consumer stopping cleanly")
+			return nil
+		}
+		if errs := fetches.Errors(); len(errs) > 0 {
+			for _, e := range errs {
+				logger.Warn("kafka fetch error", "topic", e.Topic, "partition", e.Partition, "error", e.Err)
+			}
+		}
+		iter := fetches.RecordIter()
+		for !iter.Done() {
+			rec := iter.Next()
+			if err := proc.ProcessRecord(ctx, string(rec.Key), rec.Value); err != nil {
+				logger.Error("failed publishing result; withholding offset commit", "topic", rec.Topic, "offset", rec.Offset, "error", err)
+				continue
+			}
+			if err := cl.CommitRecords(ctx, rec); err != nil {
+				logger.Warn("offset commit failed", "topic", rec.Topic, "offset", rec.Offset, "error", err)
+			}
+		}
+	}
+}

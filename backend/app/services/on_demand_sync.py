@@ -456,6 +456,29 @@ def iter_on_demand_sync_events(
     bg_threads: list[threading.Thread] = []
 
     if ats_snaps:
+        backend_mode = get_fetch_backend()
+        if backend_mode == "go_kafka":
+            req = ats_snaps_to_request(f"sync-{int(time.time())}", ats_snaps, cooldown_map)
+            kafka_disp = build_sync_dispatcher("go_kafka", session=session)
+            relay_stats = kafka_disp.enqueue_and_flush(req)  # type: ignore[attr-defined]
+            yield {
+                "type": "step_done",
+                "stage": "fetch_parallel",
+                "index": idx,
+                "total": expected_stage1,
+                "label": f"Kafka outbox -> sync.requested ({len(ats_snaps)} ATS boards)",
+                "status": "ok" if relay_stats.get("failed", 0) == 0 else "error",
+                "fetched": 0,
+                "added": 0,
+                "merged": 0,
+                "filtered_out": 0,
+                "expired": 0,
+                "duration_ms": 0,
+                "note": f"published={relay_stats.get('published', 0)} failed={relay_stats.get('failed', 0)} (results arrive on jobs.raw)",
+            }
+            ats_snaps = []
+
+    if ats_snaps:
         def _run_ats_lane() -> None:
             if get_fetch_backend() == "go_http":
                 try:
@@ -466,11 +489,16 @@ def iter_on_demand_sync_events(
                         result_q.put(("ats", (snap, result_to_ats_batch(snap, res))))
                     return
                 except Exception as exc:
-                    allow_fb = os.getenv("GO_FETCHER_FALLBACK", "true").strip().lower() not in ("0", "false", "no")
-                    if not allow_fb:
-                        for snap in ats_snaps:
-                            result_q.put(("ats", (snap, {"company_id": snap["id"], "company_name": snap["name"], "ats_type": snap["ats_type"], "status": "error", "error": f"go_http failed: {exc}"})))
-                        return
+                    # Fail loudly (no silent fallback to Python).
+                    for snap in ats_snaps:
+                        result_q.put(("ats", (snap, {
+                            "company_id": snap["id"],
+                            "company_name": snap["name"],
+                            "ats_type": snap["ats_type"],
+                            "status": "error",
+                            "error": f"go_http failed: {exc}",
+                        })))
+                    return
 
             async def _go() -> None:
                 limiter = HostRateLimiter(global_limit=14, default_per_host=2)

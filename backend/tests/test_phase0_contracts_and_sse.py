@@ -195,25 +195,19 @@ def test_sync_dispatcher_python_go_http_fallback_and_kafka_seam() -> None:
     got = go_disp.fetch_batch(req)
     assert len(got) == 1 and got[0].postings[0].title == "Backend Engineer"
 
-    # Go HTTP 503 falls back cleanly to Python when GO_FETCHER_FALLBACK=true
-    fallback_called = [False]
-
-    def _fb_runner(_r: FetchBatchRequest) -> list[FetchBatchResult]:
-        fallback_called[0] = True
-        return [sample_result]
-
-    go_fb = sync_dispatcher.build_sync_dispatcher(
+    # Go HTTP 503 fails loudly by default (NO silent fallback to Python)
+    go_fail = sync_dispatcher.build_sync_dispatcher(
         "go_http",
-        python_runner=_fb_runner,
+        python_runner=lambda _r: [sample_result],
         go_base_url="http://127.0.0.1:8090",
         go_transport=httpx.MockTransport(lambda _req: httpx.Response(503)),
     )
-    assert len(go_fb.fetch_batch(req)) == 1
-    assert fallback_called[0] is True
+    with pytest.raises(httpx.HTTPStatusError):
+        go_fail.fetch_batch(req)
 
-    # Kafka seam fails explicitly until Phase 2
+    # Kafka dispatcher is async outbox-based (sync fetch_batch explicitly disallowed)
     kafka_disp = sync_dispatcher.build_sync_dispatcher("go_kafka")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError):
         kafka_disp.fetch_batch(req)
 
 

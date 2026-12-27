@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/contracts"
+	"github.com/Ashit743/job-applier/services/fetcher-go/internal/kafkaworker"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/worker"
 )
 
@@ -38,9 +40,24 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	// Listen for Ctrl+C / SIGTERM so in-flight fetches drain cleanly before exit.
+	// Shared shutdown context drains both HTTP and optional Kafka consumer on Ctrl+C / SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if rawBrokers := strings.TrimSpace(os.Getenv("KAFKA_BROKERS")); rawBrokers != "" {
+		var brokers []string
+		for _, b := range strings.Split(rawBrokers, ",") {
+			if s := strings.TrimSpace(b); s != "" {
+				brokers = append(brokers, s)
+			}
+		}
+		groupID := strings.TrimSpace(os.Getenv("KAFKA_GROUP_ID"))
+		go func() {
+			if err := kafkaworker.RunConsumer(ctx, brokers, groupID, dispatcher, logger); err != nil {
+				logger.Error("kafka consumer exited with error", "error", err)
+			}
+		}()
+	}
 
 	go func() {
 		logger.Info("fetcher-go listening",

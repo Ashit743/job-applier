@@ -92,14 +92,40 @@ class GoHttpSyncDispatcher:
 
 
 class GoKafkaSyncDispatcher:
-    """Explicit Phase 2 seam — activates once Redpanda Compose profile is enabled."""
+    """Phase 2 transactional-outbox dispatcher publishing sync.requested via Redpanda/Kafka."""
 
     backend_name = "go_kafka"
 
+    def __init__(self, session=None, producer=None) -> None:
+        self._session = session
+        self._producer = producer
+
+    def enqueue_and_flush(self, request: FetchBatchRequest) -> dict[str, int]:
+        from .kafka_events import (
+            ConfluentKafkaProducer,
+            OutboxRelay,
+            TOPIC_SYNC_REQUESTED,
+            enqueue_outbox_event,
+        )
+
+        if self._session is None:
+            raise RuntimeError("GoKafkaSyncDispatcher requires a SQLModel Session for outbox persistence.")
+        part_key = request.targets[0].host if request.targets else request.run_id
+        enqueue_outbox_event(
+            self._session,
+            topic=TOPIC_SYNC_REQUESTED,
+            partition_key=part_key,
+            payload=request.model_dump(mode="json"),
+            event_id=request.command_id,
+            commit=True,
+        )
+        producer = self._producer if self._producer is not None else ConfluentKafkaProducer()
+        return OutboxRelay(producer).flush_pending(self._session)
+
     def fetch_batch(self, request: FetchBatchRequest) -> list[FetchBatchResult]:
-        raise NotImplementedError(
-            "FETCH_BACKEND=go_kafka activates in Phase 2 once Redpanda/Kafka is running. "
-            "Use FETCH_BACKEND=python or FETCH_BACKEND=go_http."
+        raise RuntimeError(
+            "GoKafkaSyncDispatcher is asynchronous (fire-and-forget via outbox_events -> sync.requested). "
+            "Call enqueue_and_flush(request) and consume results from jobs.raw."
         )
 
 
@@ -109,18 +135,21 @@ def build_sync_dispatcher(
     python_runner: Callable[[FetchBatchRequest], list[FetchBatchResult]] | None = None,
     go_base_url: str | None = None,
     go_transport: httpx.BaseTransport | None = None,
+    session=None,
+    kafka_producer=None,
 ) -> SyncDispatcher:
     selected = (backend or get_fetch_backend()).strip().lower()
     py_disp = PythonSyncDispatcher(runner=python_runner)
     if selected == "go_http":
-        allow_fallback = os.getenv("GO_FETCHER_FALLBACK", "true").strip().lower() not in ("0", "false", "no")
+        # No silent fallback to Python by default; opt in explicitly via GO_FETCHER_FALLBACK=true.
+        allow_fallback = os.getenv("GO_FETCHER_FALLBACK", "false").strip().lower() in ("1", "true", "yes")
         return GoHttpSyncDispatcher(
             base_url=go_base_url,
             fallback=py_disp if (allow_fallback and python_runner is not None) else None,
             transport=go_transport,
         )
     if selected == "go_kafka":
-        return GoKafkaSyncDispatcher()
+        return GoKafkaSyncDispatcher(session=session, producer=kafka_producer)
     return py_disp
 
 

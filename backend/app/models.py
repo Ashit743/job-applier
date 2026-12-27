@@ -339,3 +339,32 @@ class EmbeddingCache(SQLModel, table=True):
     dims: int = 0
     vector_blob: bytes = b""
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+# --- Phase 2 Event-Driven Outbox & Idempotency Tables ---
+class OutboxEvent(SQLModel, table=True):
+    """Transactional outbox row written in the same SQLite transaction as domain changes."""
+
+    __tablename__ = "outbox_events"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    event_id: str = Field(unique=True, index=True)
+    topic: str = Field(index=True)
+    partition_key: str = ""
+    payload_json: str
+    status: str = Field(default="pending", index=True)  # pending | published | failed
+    attempts: int = 0
+    last_error: str = ""
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    published_at: Optional[datetime] = None
+
+
+class ProcessedEvent(SQLModel, table=True):
+    """Consumer-side deduplication ledger guaranteeing idempotent ingestion on redelivery."""
+
+    __tablename__ = "processed_events"
+
+    event_id: str = Field(primary_key=True)
+    topic: str = Field(index=True)
+    source_service: str = "python-core"
+    processed_at: datetime = Field(default_factory=utcnow)
