@@ -5,6 +5,8 @@ A local-first **Job Discovery, Data Enrichment & Application Tracker** powered b
 > **Default Runtime Stack (`go_kafka` — no silent Python fallback):**
 > Running `.\start.ps1` (Windows) or `./start.sh` (macOS/Linux) launches the **full stack automatically**: Redpanda (`:19092`) + Console (`:8080`) + Go Fetcher Worker (`:8090`, `/readyz`) + FastAPI Core (`:8000`, no `--reload`) + Vite Frontend (`:5173`). `.\stop.ps1` / `./stop.sh` tears everything back down (volumes kept; pass `-KeepDocker` / `--keep-docker` to leave Redpanda up).
 
+> **Current Role Scope:** RoleSignal is currently **highly optimized for my specific role profile** (Bengaluru Backend / Full-Stack SDE II). Generalizing scoring heuristics, rules, and sourcing templates across arbitrary roles will be taken up in a future iteration.
+
 > **Architecture Docs:** [Architecture v2 — v1 → v2 Design, Diagrams & ADRs](./docs/ARCHITECTURE_V2.md) · [Phase 2 Kafka Runbook & Chaos Labs](./docs/PHASE2_RUNBOOK.md) · [Historical Handoff Notes](./HANDOFF.md)
 
 ## Key Highlights
@@ -14,6 +16,45 @@ A local-first **Job Discovery, Data Enrichment & Application Tracker** powered b
 - **Zero scraping** — never scrapes LinkedIn, Naukri, Indeed, Instahyre, Wellfound, or Cutshort, and never polls `*.myworkdayjobs.com` directly.
 - **Deep enrichment & Gemini verification** — full-JD enrichment (`404` detection, ETag/`304` sitemap caching), comp bands, notice-period flags, interview styles, **Go Track** segregation, Kanban + Table views, Application Snapshots, Tailoring Studio, and **Gemini Flash-Lite** JD verification paced at `<=11 RPM`.
 - **Full event-driven `go_kafka` stack by default** — **Redpanda/Kafka** scatter-gather pipeline with transactional outbox, idempotency, Dead Letter Queue (`jobs.dlq`), fail-loud errors, and **zero automatic fallback to Python**.
+
+---
+
+## Screenshots
+
+*(Captured locally with PII masked by default in Profile & Resumes and Quotas & Gmail.)*
+
+### Focus — Daily 15-Minute Cockpit
+![Focus view](./docs/screenshots/01-focus.png)
+
+### Pipeline — Split View & Triage Queue
+![Pipeline view](./docs/screenshots/02-pipeline.png)
+
+### Applications — List View
+![Applications List view](./docs/screenshots/03-applications-list.png)
+
+### Applications — Kanban Board
+![Applications Board view](./docs/screenshots/04-applications-board.png)
+
+### Applications — Contacts & Referrals
+![Contacts view](./docs/screenshots/05-contacts.png)
+
+### Settings — Sources & Sync (`On-Demand Sync`)
+![Settings Sources and Sync view](./docs/screenshots/06-settings-sources.png)
+
+### Settings — Watchlist & ATS
+![Settings Watchlist view](./docs/screenshots/07-settings-watchlist.png)
+
+### Settings — Rules & Blocklist
+![Settings Rules and Blocklist view](./docs/screenshots/08-settings-rules.png)
+
+### Settings — Quotas & Gmail (Masked)
+![Settings Quotas and Gmail view](./docs/screenshots/09-settings-quotas.png)
+
+### Settings — Profile & Resumes (Masked)
+![Settings Profile and Resumes view](./docs/screenshots/10-settings-profile.png)
+
+### Insights — Outcomes, Conversion Funnel & Source Scorecard
+![Insights view](./docs/screenshots/11-insights.png)
 
 ---
 
