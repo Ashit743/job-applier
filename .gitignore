@@ -40,3 +40,7 @@ Thumbs.db
 # Go build outputs
 services/fetcher-go/*.exe
 services/fetcher-go/bin/
+
+# Local runtime PID & log files
+*.pid
+.*.log
