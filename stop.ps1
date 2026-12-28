@@ -28,7 +28,7 @@ foreach ($pidFile in @(".fetcher.pid", ".backend.pid", ".frontend.pid")) {
 }
 
 foreach ($port in @(8090, 8000, 5173)) {
-    $conns = Get-NetTCPConnection -LocalPort $port -State Listen
+    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     foreach ($c in $conns) {
         Stop-ProcessGracefully -targetPid ([int]$c.OwningProcess)
     }

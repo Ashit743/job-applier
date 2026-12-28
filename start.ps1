@@ -1,5 +1,6 @@
 param(
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$NoTabs
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,6 +78,15 @@ if ($fetchBackend -ne "go_kafka") {
     throw "RoleSignal runs the full go_kafka stack only (no standalone python/go_http fallback). Got FETCH_BACKEND='$fetchBackend'."
 }
 
+function ConvertTo-EncodedPsCommand([string]$Script) {
+    $bytes = [System.Text.Encoding]::Unicode.GetBytes($Script)
+    return [Convert]::ToBase64String($bytes)
+}
+
+function Escape-PsSingleQuoted([string]$Value) {
+    return $Value.Replace("'", "''")
+}
+
 if ($fetchBackend -in @("go_http", "go_kafka")) {
     if (-not (Test-Path $fetcherBin)) {
         $goCmd = Get-Command go -ErrorAction SilentlyContinue
@@ -129,7 +139,109 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
             Write-Host "    Redpanda is UP! (Console: http://127.0.0.1:8080)" -ForegroundColor Green
         }
     }
+}
 
+$wtCmd = if (-not $isUnix -and -not $NoTabs) { Get-Command wt.exe -ErrorAction SilentlyContinue } else { $null }
+$useWindowsTerminalTabs = $null -ne $wtCmd
+
+if ($useWindowsTerminalTabs) {
+    Write-Host "0/3 Launching Go Fetcher, FastAPI, Vite UI, and Redpanda logs in one Windows Terminal window (4 tabs)..." -ForegroundColor Cyan
+    $psExe = "powershell.exe"
+
+    $goScript = @"
+Set-Location '$(Escape-PsSingleQuoted $fetcherDir)'
+`$env:FETCH_BACKEND = '$(Escape-PsSingleQuoted $fetchBackend)'
+`$env:KAFKA_BROKERS = '$(Escape-PsSingleQuoted $kafkaBrokers)'
+`$env:KAFKA_GROUP_ID = '$(Escape-PsSingleQuoted $kafkaGroupId)'
+& '$(Escape-PsSingleQuoted $fetcherBin)'
+"@
+    $beScript = @"
+Set-Location '$(Escape-PsSingleQuoted $backendDir)'
+`$env:FETCH_BACKEND = '$(Escape-PsSingleQuoted $fetchBackend)'
+`$env:GO_FETCHER_URL = '$(Escape-PsSingleQuoted $goFetcherUrl)'
+`$env:KAFKA_BROKERS = '$(Escape-PsSingleQuoted $kafkaBrokers)'
+`$env:KAFKA_PY_GROUP_ID = '$(Escape-PsSingleQuoted $kafkaPyGroupId)'
+& '$(Escape-PsSingleQuoted $venvPython)' -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+"@
+    $feScript = @"
+Set-Location '$(Escape-PsSingleQuoted $frontendDir)'
+& '$(Escape-PsSingleQuoted $npmCmd)' run dev
+"@
+    $rpScript = @"
+Set-Location '$(Escape-PsSingleQuoted $root)'
+docker compose --profile events logs -f --tail 50 redpanda redpanda-console
+"@
+
+    $goEnc = ConvertTo-EncodedPsCommand $goScript
+    $beEnc = ConvertTo-EncodedPsCommand $beScript
+    $feEnc = ConvertTo-EncodedPsCommand $feScript
+    $rpEnc = ConvertTo-EncodedPsCommand $rpScript
+
+    $wtArgString = @(
+        '-w', 'RoleSignal',
+        'new-tab', '--title', '"Go Fetcher"', '--suppressApplicationTitle', '-d', "`"$fetcherDir`"", $psExe, '-NoLogo', '-NoExit', '-EncodedCommand', $goEnc,
+        ';',
+        'new-tab', '--title', '"FastAPI"', '--suppressApplicationTitle', '-d', "`"$backendDir`"", $psExe, '-NoLogo', '-NoExit', '-EncodedCommand', $beEnc,
+        ';',
+        'new-tab', '--title', '"Vite UI"', '--suppressApplicationTitle', '-d', "`"$frontendDir`"", $psExe, '-NoLogo', '-NoExit', '-EncodedCommand', $feEnc,
+        ';',
+        'new-tab', '--title', '"Redpanda"', '--suppressApplicationTitle', '-d', "`"$root`"", $psExe, '-NoLogo', '-NoExit', '-EncodedCommand', $rpEnc
+    ) -join ' '
+
+    Start-Process -FilePath $wtCmd.Source -ArgumentList $wtArgString | Out-Null
+
+    $goProbePath = if ($fetchBackend -eq "go_kafka") { "/readyz" } else { "/healthz" }
+    $goExpectedStatus = if ($fetchBackend -eq "go_kafka") { "ready" } else { "ok" }
+    $goReady = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            $gh = Invoke-RestMethod -Uri "$($goFetcherUrl.TrimEnd('/'))$goProbePath" -TimeoutSec 2
+            if ($gh.status -eq $goExpectedStatus) {
+                $goReady = $true
+                break
+            }
+        } catch {
+            # keep waiting
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $goReady) {
+        throw "Go Fetcher Worker did not report '$goExpectedStatus' on $goFetcherUrl$goProbePath within 20 seconds."
+    }
+    Write-Host "    Go Fetcher is UP!" -ForegroundColor Green
+
+    $backendReady = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        try {
+            $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/health" -TimeoutSec 2
+            if ($health.status -eq "ok") {
+                $backendReady = $true
+                break
+            }
+        } catch {
+            # keep waiting
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $backendReady) {
+        throw "Backend did not respond on http://127.0.0.1:8000/api/health within 30 seconds."
+    }
+    Write-Host "    Backend is UP!" -ForegroundColor Green
+
+    $frontendReady = $false
+    for ($i = 0; $i -lt 25; $i++) {
+        try {
+            $resp = Invoke-WebRequest -Uri "http://127.0.0.1:5173" -UseBasicParsing -TimeoutSec 2
+            if ($resp.StatusCode -eq 200) {
+                $frontendReady = $true
+                break
+            }
+        } catch {
+            # keep waiting
+        }
+        Start-Sleep -Seconds 1
+    }
+} else {
     Write-Host "0/3 Starting Go Fetcher Worker ($fetchBackend) on $goFetcherUrl ..." -ForegroundColor Cyan
     $prevFetchBackend = $env:FETCH_BACKEND
     $prevKafkaBrokers = $env:KAFKA_BROKERS
@@ -175,7 +287,6 @@ if ($fetchBackend -in @("go_http", "go_kafka")) {
         throw "Go Fetcher Worker did not report '$goExpectedStatus' on $goFetcherUrl$goProbePath within 15 seconds."
     }
     Write-Host "    Go Fetcher is UP!" -ForegroundColor Green
-}
 
 Write-Host "1/3 Starting FastAPI backend (FETCH_BACKEND=$fetchBackend) on http://127.0.0.1:8000 ..." -ForegroundColor Cyan
 # Disable uvicorn --reload in go_kafka mode so watcher restarts cannot spawn duplicate Kafka consumers.
@@ -250,6 +361,7 @@ for ($i = 0; $i -lt 25; $i++) {
         # keep waiting
     }
     Start-Sleep -Seconds 1
+}
 }
 
 if ($frontendReady) {
