@@ -40,6 +40,8 @@ from ..services.gmail_sync import (
 from ..services.scoring import get_builtin_regex_catalog, is_hard_mismatch_jd, is_hard_mismatch_title, score_job
 
 router = APIRouter(prefix="/api/config", tags=["config"])
+_gmail_oauth_lock = threading.Lock()
+_gmail_oauth_running = False
 
 
 class RuntimeConfigUpdate(BaseModel):
@@ -489,6 +491,7 @@ def gmail_settings_endpoint(payload: GmailSettingsRequest, session: Session = De
 
 @router.post("/gmail/connect", status_code=202)
 def gmail_connect_endpoint(session: Session = Depends(get_session)) -> dict[str, Any]:
+    global _gmail_oauth_running
     st = get_gmail_status(session)
     if not st["packages_installed"]:
         raise HTTPException(status_code=400, detail="Google OAuth packages missing in backend/.venv.")
@@ -497,14 +500,27 @@ def gmail_connect_endpoint(session: Session = Depends(get_session)) -> dict[str,
             status_code=400,
             detail="Add GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET to backend/.env and restart the backend first.",
         )
+    with _gmail_oauth_lock:
+        if _gmail_oauth_running:
+            raise HTTPException(
+                status_code=409,
+                detail="Gmail OAuth consent is already running. Complete or close the browser window first.",
+            )
+        _gmail_oauth_running = True
+
     from ..database import engine
 
     def _oauth_bg() -> None:
-        with Session(engine) as s:
-            try:
-                run_gmail_oauth_flow(s)
-            except Exception as exc:
-                set_setting(s, "gmail_last_error", str(exc)[:400])
+        global _gmail_oauth_running
+        try:
+            with Session(engine) as s:
+                try:
+                    run_gmail_oauth_flow(s)
+                except Exception as exc:
+                    set_setting(s, "gmail_last_error", str(exc)[:400])
+        finally:
+            with _gmail_oauth_lock:
+                _gmail_oauth_running = False
 
     threading.Thread(target=_oauth_bg, daemon=True, name="gmail-oauth-consent").start()
     return {"started": True, "message": "Opened Google OAuth consent in your default browser (read-only gmail.readonly). Refresh status after approving."}

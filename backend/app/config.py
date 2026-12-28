@@ -30,7 +30,7 @@ _PINNED_EXTENSION_ID = os.getenv("ALLOWED_EXTENSION_ID", "").strip().lower()
 CHROME_EXTENSION_ORIGIN_REGEX = (
     rf"^chrome-extension://{re.escape(_PINNED_EXTENSION_ID)}$"
     if re.fullmatch(r"[a-p]{32}", _PINNED_EXTENSION_ID)
-    else r"^chrome-extension://[a-p]{32}$"
+    else None
 )
 
 

@@ -11,9 +11,12 @@ export function StatusBadge({ status }: { status: JobStatus }) {
   );
 }
 
-export function AtsBadge({ ats }: { ats: AtsType }) {
+export function AtsBadge({ ats, mono = false }: { ats: AtsType; mono?: boolean }) {
   return (
-    <span className="badge badge-ats" data-kind={ats}>
+    <span
+      className={mono ? 'badge rd-badge-ats-mono' : 'badge badge-ats'}
+      data-kind={mono ? undefined : ats}
+    >
       {getAtsLabel(ats)}
     </span>
   );

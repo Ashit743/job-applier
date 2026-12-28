@@ -2,12 +2,17 @@ from collections.abc import Generator
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
+import threading
 from sqlalchemy import event, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from .config import DATABASE_URL, ensure_data_dirs
 
 ensure_data_dirs()
+
+# Shared re-entrant write lock keeping SQLite WAL effectively single-writer across
+# background Kafka ingestion, sync stages, rescore-all, and bulk-apply.
+DB_WRITE_LOCK = threading.RLock()
 
 connect_args = {"check_same_thread": False, "timeout": 15} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, echo=False, connect_args=connect_args)

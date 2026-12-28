@@ -1,0 +1,103 @@
+{
+  "$id": "https://rolesignal.local/contracts/v1/FetchTarget.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Stateless command snapshot sent to a fetcher worker (zero SQLite access needed).",
+  "properties": {
+    "active_cooldowns": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Active Cooldowns",
+      "type": "object"
+    },
+    "command_id": {
+      "title": "Command Id",
+      "type": "string"
+    },
+    "company_name": {
+      "title": "Company Name",
+      "type": "string"
+    },
+    "domain": {
+      "default": "",
+      "title": "Domain",
+      "type": "string"
+    },
+    "eightfold_jitter_max_ms": {
+      "default": 4500,
+      "title": "Eightfold Jitter Max Ms",
+      "type": "integer"
+    },
+    "eightfold_jitter_min_ms": {
+      "default": 2500,
+      "title": "Eightfold Jitter Min Ms",
+      "type": "integer"
+    },
+    "etag": {
+      "default": "",
+      "title": "Etag",
+      "type": "string"
+    },
+    "host": {
+      "title": "Host",
+      "type": "string"
+    },
+    "known_urls": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Known Urls",
+      "type": "array"
+    },
+    "last_modified": {
+      "default": "",
+      "title": "Last Modified",
+      "type": "string"
+    },
+    "max_pages": {
+      "default": 16,
+      "title": "Max Pages",
+      "type": "integer"
+    },
+    "schema_version": {
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "slug": {
+      "default": "",
+      "title": "Slug",
+      "type": "string"
+    },
+    "source_name": {
+      "title": "Source Name",
+      "type": "string"
+    },
+    "target_type": {
+      "enum": [
+        "ats_board",
+        "enterprise_portal",
+        "sitemap_jsonld",
+        "enrich_jd",
+        "liveness_check",
+        "probe_ats"
+      ],
+      "title": "Target Type",
+      "type": "string"
+    },
+    "url": {
+      "default": "",
+      "title": "Url",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command_id",
+    "target_type",
+    "source_name",
+    "company_name",
+    "host"
+  ],
+  "title": "FetchTarget",
+  "type": "object"
+}

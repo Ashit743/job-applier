@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Plus, Printer, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import {
@@ -12,10 +12,12 @@ import {
 } from '../types';
 import { safeHttpUrl, buildReferralSearchUrl } from '../utils/urls';
 import { formatShortDate, formatAge, toIstFollowUpIso, IST_OFFSET_MS } from '../utils/dates';
-import { getScoreTone, getStatusMeta, normalizeJdToParagraphs } from '../utils/jobMeta';
+import { getScoreBadgeStyle, getStatusMeta, normalizeJdToParagraphs } from '../utils/jobMeta';
 import { AppliedCaptureModal } from './AppliedCaptureModal';
 import { InlineConfirm } from './InlineConfirm';
+import { getFocusableElements, useBodyScrollLock } from './ModalSheet';
 import { AtsBadge } from './StatusBadge';
+import { TabBar, getTabId, getTabPanelId } from './Tabs';
 import {
   INSUFFICIENT_JD_MESSAGE,
   JobDecisionStrip,
@@ -99,17 +101,6 @@ function toIstDateInput(raw: string | null | undefined): string {
   return new Date(ts + IST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
-function getScoreBadgeColors(score: number, blocked?: boolean): { background: string; color: string } {
-  if (blocked) return { background: 'var(--danger-soft)', color: 'var(--danger)' };
-  const tone = getScoreTone(score);
-  if (tone === 'high') return { background: 'var(--success-soft)', color: 'var(--success)' };
-  if (tone === 'mid') return { background: 'var(--warning-soft)', color: 'var(--warning)' };
-  return { background: 'var(--danger-soft)', color: 'var(--danger)' };
-}
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 interface Props {
   jobId: number;
   resumes: ResumeVariant[];
@@ -129,6 +120,8 @@ export function JobDetailDrawer({
   onChanged,
   notify,
 }: Props) {
+  const idPrefix = useId();
+  const titleId = `${idPrefix}-drawer-title`;
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'overview' | 'tailor' | 'application' | 'timeline'>('overview');
@@ -138,6 +131,10 @@ export function JobDetailDrawer({
   const detailSeqRef = useRef(0);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevBtnRef = useRef<HTMLButtonElement | null>(null);
+  const nextBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useBodyScrollLock(true);
 
   // Application form state
   const [resumeId, setResumeId] = useState<number | ''>('');
@@ -199,6 +196,16 @@ export function JobDetailDrawer({
   const prevJobId = queueIndex > 0 ? queueIds[queueIndex - 1] : null;
   const nextJobId = queueIndex >= 0 && queueIndex < queueIds.length - 1 ? queueIds[queueIndex + 1] : null;
 
+  // Keep keyboard focus inside the drawer when Next/Prev disables at queue boundaries
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active === prevBtnRef.current && prevJobId === null) {
+      (nextJobId !== null ? nextBtnRef.current : closeBtnRef.current)?.focus();
+    } else if (active === nextBtnRef.current && nextJobId === null) {
+      (prevJobId !== null ? prevBtnRef.current : closeBtnRef.current)?.focus();
+    }
+  }, [prevJobId, nextJobId]);
+
   useEffect(() => {
     setTailorPack(null);
     setShowAppliedModal(false);
@@ -218,9 +225,7 @@ export function JobDetailDrawer({
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || showAppliedModal) return;
       if (e.key === 'Tab' && drawerRef.current) {
-        const focusables = Array.from(drawerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-          (el) => el.offsetParent !== null,
-        );
+        const focusables = getFocusableElements(drawerRef.current);
         if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
@@ -470,7 +475,7 @@ export function JobDetailDrawer({
         className="drawer"
         role="dialog"
         aria-modal="true"
-        aria-label={detail ? `${detail.title} details` : 'Job details'}
+        aria-labelledby={titleId}
       >
         <div className="drawer-head">
           <div style={{ minWidth: 0 }}>
@@ -493,7 +498,7 @@ export function JobDetailDrawer({
                   <span title={scoreTooltip} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <span
                       className="score-pill tabular"
-                      style={getScoreBadgeColors(accScore, detail.match_details?.blocked)}
+                      style={getScoreBadgeStyle(accScore, detail.match_details?.blocked)}
                     >
                       {detail.match_details?.blocked ? 'Blocked' : `${accScore}%`}
                     </span>
@@ -553,7 +558,7 @@ export function JobDetailDrawer({
                     </span>
                   )}
                 </div>
-                <h2 style={{ margin: 0, fontSize: 19 }}>
+                <h2 id={titleId} style={{ margin: 0, fontSize: 19 }}>
                   {detail.title}
                   {loading && detail.id !== jobId && (
                     <span className="muted" style={{ fontSize: 12, fontWeight: 400, marginLeft: 8 }}>
@@ -569,7 +574,7 @@ export function JobDetailDrawer({
                 </div>
               </>
             ) : (
-              <div>Loading job...</div>
+              <h2 id={titleId} style={{ margin: 0, fontSize: 16 }}>Loading job…</h2>
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -579,6 +584,7 @@ export function JobDetailDrawer({
                   {queueIndex + 1}/{queueIds.length}
                 </span>
                 <button
+                  ref={prevBtnRef}
                   type="button"
                   className="btn btn-ghost btn-sm"
                   style={{ minWidth: 28, minHeight: 28, width: 28, height: 28, padding: 0, display: 'inline-grid', placeItems: 'center' }}
@@ -590,6 +596,7 @@ export function JobDetailDrawer({
                   <ChevronLeft size={16} />
                 </button>
                 <button
+                  ref={nextBtnRef}
                   type="button"
                   className="btn btn-ghost btn-sm"
                   style={{ minWidth: 28, minHeight: 28, width: 28, height: 28, padding: 0, display: 'inline-grid', placeItems: 'center' }}
@@ -628,10 +635,10 @@ export function JobDetailDrawer({
                 aria-label="Job status"
                 value={detail.status}
                 onChange={(e) => void handleStatusChange(e.target.value as JobStatus)}
-                style={{ fontWeight: 500, textTransform: 'capitalize', height: 32 }}
+                style={{ fontWeight: 500, height: 32 }}
               >
                 {JOB_STATUSES.map((s) => (
-                  <option key={s} value={s}>{s}</option>
+                  <option key={s} value={s}>{getStatusMeta(s).label}</option>
                 ))}
               </select>
               {applyUrl ? (
@@ -671,47 +678,26 @@ export function JobDetailDrawer({
               </button>
             </div>
 
-            <div className="tabs" role="tablist" aria-label="Job detail sections">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'overview'}
-                className={`tab-btn ${tab === 'overview' ? 'active' : ''}`}
-                onClick={() => setTab('overview')}
-              >
-                Overview &amp; JD
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'tailor'}
-                className={`tab-btn ${tab === 'tailor' ? 'active' : ''}`}
-                onClick={() => setTab('tailor')}
-              >
-                Tailor
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'application'}
-                className={`tab-btn ${tab === 'application' ? 'active' : ''}`}
-                onClick={() => setTab('application')}
-              >
-                Application Snapshot
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'timeline'}
-                className={`tab-btn ${tab === 'timeline' ? 'active' : ''}`}
-                onClick={() => setTab('timeline')}
-              >
-                Timeline ({detail.timeline.length})
-              </button>
-            </div>
+            <TabBar
+              idPrefix={idPrefix}
+              ariaLabel="Job detail sections"
+              activeId={tab}
+              onChange={setTab}
+              items={[
+                { id: 'overview', label: 'Overview & JD' },
+                { id: 'tailor', label: 'Tailor' },
+                { id: 'application', label: 'Application Snapshot' },
+                { id: 'timeline', label: `Timeline (${detail.timeline.length})` },
+              ]}
+            />
 
             {tab === 'overview' && (
-              <>
+              <div
+                id={getTabPanelId(idPrefix, 'overview')}
+                role="tabpanel"
+                aria-labelledby={getTabId(idPrefix, 'overview')}
+                style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+              >
                 <JobDecisionStrip
                   job={detail}
                   resumes={resumes}
@@ -736,7 +722,7 @@ export function JobDetailDrawer({
                 )}
 
                 {detail.enrichment && (
-                  <div className="card" style={{ padding: 14, background: 'var(--bg)' }}>
+                  <div className="rd-inset">
                     <div
                       className="card-title"
                       style={{ marginBottom: 10, fontSize: 13.5, flexWrap: 'wrap', gap: 8 }}
@@ -850,11 +836,11 @@ export function JobDetailDrawer({
                   </div>
                 )}
 
-                <div className="card" style={{ padding: 14 }}>
+                <div className="rd-inset">
                   <div className="card-title" style={{ marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
                     <span>Match Breakdown</span>
                     <span className="muted tabular">
-                      Best Chance: <strong>{accScore}%</strong>
+                      Chance: <strong>{accScore}%</strong> · Fit: <strong>{detail.match_score}%</strong>
                     </span>
                   </div>
                   {(detail.match_details.acceptance_reasons || []).length > 0 && (
@@ -997,13 +983,28 @@ export function JobDetailDrawer({
                         ))}
                   </div>
                 </div>
-              </>
+              </div>
             )}
 
             {tab === 'tailor' && (
-              <>
-                <div className="alert alert-info">
-                  Generates a <strong>strictly grounded</strong> summary, top matching verified bullets, keyword gaps, and cover letter draft. Set <code>LLM_PROVIDER</code> in <code>backend/.env</code> (Gemini / OpenAI / Ollama) to upgrade from the instant local engine.
+              <div
+                id={getTabPanelId(idPrefix, 'tailor')}
+                role="tabpanel"
+                aria-labelledby={getTabId(idPrefix, 'tailor')}
+                style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+              >
+                <div className="rd-inset" style={{ fontSize: 12.5 }}>
+                  <div>
+                    Generates a <strong>strictly grounded</strong> summary, matching verified bullets, keyword gaps, and a cover letter draft using your selected template or LLM.
+                  </div>
+                  <details style={{ marginTop: 6 }}>
+                    <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
+                      Engine setup hint
+                    </summary>
+                    <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                      Set <code>LLM_PROVIDER</code> in <code>backend/.env</code> (Gemini / OpenAI / Ollama) to upgrade from the instant <strong>Local template</strong> engine.
+                    </div>
+                  </details>
                 </div>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <button
@@ -1013,7 +1014,7 @@ export function JobDetailDrawer({
                     onClick={handleGenerateTailor}
                     disabled={tailoring}
                   >
-                    <Sparkles size={14} /> {tailoring ? 'Generating...' : 'Generate Tailored Pack'}
+                    <Sparkles size={14} /> {tailoring ? 'Generating…' : 'Generate Tailored Pack'}
                   </button>
                   <a
                     href={`/api/jobs/${detail.id}/tailored-resume`}
@@ -1028,18 +1029,20 @@ export function JobDetailDrawer({
 
                 {tailorPack && (
                   <>
-                    <div className="muted">
-                      Mode: <strong>{tailorPack.mode === 'llm' ? `LLM (${tailorPack.provider})` : 'Grounded Local Engine'}</strong>
-                      {tailorPack.recommended_resume_name ? ` · Recommended base: ${tailorPack.recommended_resume_name}` : ''}
+                    <div className="muted" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="badge rd-chip-neutral" style={{ fontSize: 'var(--text-xs)' }}>
+                        {tailorPack.mode === 'llm' ? `LLM (${tailorPack.provider})` : 'Local template'}
+                      </span>
+                      {tailorPack.recommended_resume_name ? `Recommended base: ${tailorPack.recommended_resume_name}` : ''}
                     </div>
                     {tailorPack.warnings.map((w, i) => (
                       <div key={i} className="alert alert-warn">{w}</div>
                     ))}
-                    <div className="card" style={{ padding: 14 }}>
+                    <div className="rd-inset">
                       <div className="card-title" style={{ marginBottom: 6 }}>Tailored Summary</div>
                       <div style={{ fontSize: 13 }}>{tailorPack.tailored_summary}</div>
                     </div>
-                    <div className="card" style={{ padding: 14 }}>
+                    <div className="rd-inset">
                       <div className="card-title" style={{ marginBottom: 6 }}>Top Matching Verified Bullets</div>
                       <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
                         {tailorPack.highlighted_bullets.map((b, i) => (
@@ -1048,7 +1051,7 @@ export function JobDetailDrawer({
                       </ul>
                     </div>
                     <div className="grid-2">
-                      <div className="card" style={{ padding: 12 }}>
+                      <div className="rd-inset">
                         <div className="muted" style={{ fontWeight: 600, marginBottom: 6 }}>Matched JD Keywords</div>
                         <div className="chip-list">
                           {tailorPack.matched_keywords.length > 0
@@ -1056,7 +1059,7 @@ export function JobDetailDrawer({
                             : <span className="muted">None detected yet</span>}
                         </div>
                       </div>
-                      <div className="card" style={{ padding: 12 }}>
+                      <div className="rd-inset">
                         <div className="muted" style={{ fontWeight: 600, marginBottom: 6 }}>JD Terms Not in Profile (Verify!)</div>
                         <div className="chip-list">
                           {tailorPack.missing_keywords.length > 0
@@ -1076,11 +1079,16 @@ export function JobDetailDrawer({
                     </div>
                   </>
                 )}
-              </>
+              </div>
             )}
 
             {tab === 'application' && (
-              <>
+              <div
+                id={getTabPanelId(idPrefix, 'application')}
+                role="tabpanel"
+                aria-labelledby={getTabId(idPrefix, 'application')}
+                style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+              >
                 <div className="alert alert-info">
                   Selecting a resume variant saves an immutable snapshot for this job so future edits won&apos;t erase what you actually sent.
                 </div>
@@ -1247,12 +1255,17 @@ export function JobDetailDrawer({
                     Save &amp; Mark Applied
                   </button>
                 </div>
-              </>
+              </div>
             )}
 
             {tab === 'timeline' && (
-              <>
-                <form onSubmit={handleAddEvent} className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div
+                id={getTabPanelId(idPrefix, 'timeline')}
+                role="tabpanel"
+                aria-labelledby={getTabId(idPrefix, 'timeline')}
+                style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+              >
+                <form onSubmit={handleAddEvent} className="rd-inset" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div className="field-grid">
                     <div className="field">
                       <label htmlFor="drw-event-type">Event Type</label>
@@ -1316,7 +1329,7 @@ export function JobDetailDrawer({
                     </div>
                   ))}
                 </div>
-              </>
+              </div>
             )}
 
             <div className="drawer-footer-danger">

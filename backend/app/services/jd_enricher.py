@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import re
 import time
@@ -13,9 +14,13 @@ from .company_intel import build_job_enrichment
 from .http_utils import (
     HostRateLimiter,
     NEVER_FETCH_HOSTS,
+    SYNC_EIGHTFOLD_PACER,
+    SyncHostPacer,
     async_safe_http_get,
     create_async_http_client,
+    eightfold_portal_target,
     is_blocked_board_host,
+    is_eightfold_host,
     safe_http_get,
 )
 from .ingestion import ensure_public_http_url, is_domain_in_cooldown, trip_domain_cooldown
@@ -135,27 +140,27 @@ def _enrich_phenom_job(client: httpx.Client, company_name: str, apply_url: str, 
     return f"{desc}\n\nSkills: {skills}".strip() if (desc and skills) else desc
 
 
-def _enrich_eightfold_job(client: httpx.Client, apply_url: str, external_id: str) -> str:
-    low = (apply_url or "").lower()
-    host_map = (
-        ("apply.careers.microsoft.com", "https://apply.careers.microsoft.com", "microsoft.com"),
-        ("paypal.eightfold.ai", "https://paypal.eightfold.ai", "paypal.com"),
-        ("morganstanley.eightfold.ai", "https://morganstanley.eightfold.ai", "morganstanley.com"),
-        ("nvidia.eightfold.ai", "https://nvidia.eightfold.ai", "nvidia.com"),
-        ("careers.qualcomm.com", "https://careers.qualcomm.com", "qualcomm.com"),
-    )
-    for match, base, domain in host_map:
-        if match in low:
-            m = re.search(r"/job/(\d+)", apply_url)
-            pid = m.group(1) if m else external_id
-            if not pid:
-                return ""
-            r = client.get(f"{base}/api/pcsx/position_details", params={"position_id": pid, "domain": domain})
-            if r.status_code in (429, 403):
-                r.raise_for_status()
-            if r.status_code == 200:
-                dd = r.json().get("data") or {}
-                return strip_html(str(dd.get("jobDescription") or dd.get("description") or ""))
+def _enrich_eightfold_job(
+    client: httpx.Client,
+    apply_url: str,
+    external_id: str,
+    *,
+    company_name: str = "",
+) -> str:
+    target = eightfold_portal_target(apply_url, company_name)
+    if target is None:
+        return ""
+    base, domain = target
+    m = re.search(r"/job/(\d+)", apply_url)
+    pid = m.group(1) if m else external_id
+    if not pid:
+        return ""
+    r = client.get(f"{base}/api/pcsx/position_details", params={"position_id": pid, "domain": domain})
+    if r.status_code in (429, 403):
+        r.raise_for_status()
+    if r.status_code == 200:
+        dd = r.json().get("data") or {}
+        return strip_html(str(dd.get("jobDescription") or dd.get("description") or ""))
     return ""
 
 
@@ -194,6 +199,7 @@ def try_enrich_single_job(
     profile: Profile | None,
     *,
     client_override: httpx.Client | None = None,
+    pacer: SyncHostPacer | None = None,
 ) -> tuple[bool, bool, str]:
     """Attempt a polite official-source full-JD upgrade for ONE thin job before Gemini verification.
 
@@ -221,8 +227,10 @@ def try_enrich_single_job(
             elif (job.company_name or "").strip().lower() in PHENOM_BASES:
                 full_jd = _enrich_phenom_job(client, job.company_name, apply_url, job.external_id)
                 source_used = "phenom_jobDetail"
-            elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com")):
-                full_jd = _enrich_eightfold_job(client, apply_url, job.external_id)
+            elif is_eightfold_host(apply_url):
+                active_pacer = pacer or SYNC_EIGHTFOLD_PACER
+                with active_pacer.acquire(host or apply_url):
+                    full_jd = _enrich_eightfold_job(client, apply_url, job.external_id, company_name=job.company_name)
                 source_used = "eightfold_detail"
             else:
                 full_jd, is_dead = _enrich_via_jsonld(client, apply_url)
@@ -373,30 +381,27 @@ async def _async_enrich_phenom_job(client: httpx.AsyncClient, company_name: str,
     return f"{desc}\n\nSkills: {skills}".strip() if (desc and skills) else desc
 
 
-async def _async_enrich_eightfold_job(client: httpx.AsyncClient, apply_url: str, external_id: str) -> str:
-    low = (apply_url or "").lower()
-    host_map = (
-        ("apply.careers.microsoft.com", "https://apply.careers.microsoft.com", "microsoft.com"),
-        ("paypal.eightfold.ai", "https://paypal.eightfold.ai", "paypal.com"),
-        ("morganstanley.eightfold.ai", "https://morganstanley.eightfold.ai", "morganstanley.com"),
-        ("nvidia.eightfold.ai", "https://nvidia.eightfold.ai", "nvidia.com"),
-        ("careers.qualcomm.com", "https://careers.qualcomm.com", "qualcomm.com"),
-        ("dolby.eightfold.ai", "https://dolby.eightfold.ai", "dolby.com"),
-        ("jobs.kraftheinz.com", "https://jobs.kraftheinz.com", "kraftheinz.com"),
-        ("vodafone.eightfold.ai", "https://vodafone.eightfold.ai", "vodafone.com"),
-    )
-    for match, base, domain in host_map:
-        if match in low:
-            m = re.search(r"/job/(\d+)", apply_url)
-            pid = m.group(1) if m else external_id
-            if not pid:
-                return ""
-            r = await client.get(f"{base}/api/pcsx/position_details", params={"position_id": pid, "domain": domain})
-            if r.status_code in (429, 403):
-                r.raise_for_status()
-            if r.status_code == 200:
-                dd = r.json().get("data") or {}
-                return strip_html(str(dd.get("jobDescription") or dd.get("description") or ""))
+async def _async_enrich_eightfold_job(
+    client: httpx.AsyncClient,
+    apply_url: str,
+    external_id: str,
+    *,
+    company_name: str = "",
+) -> str:
+    target = eightfold_portal_target(apply_url, company_name)
+    if target is None:
+        return ""
+    base, domain = target
+    m = re.search(r"/job/(\d+)", apply_url)
+    pid = m.group(1) if m else external_id
+    if not pid:
+        return ""
+    r = await client.get(f"{base}/api/pcsx/position_details", params={"position_id": pid, "domain": domain})
+    if r.status_code in (429, 403):
+        r.raise_for_status()
+    if r.status_code == 200:
+        dd = r.json().get("data") or {}
+        return strip_html(str(dd.get("jobDescription") or dd.get("description") or ""))
     return ""
 
 
@@ -491,8 +496,8 @@ async def async_enrich_thin_jobs(
                 elif (sn["company_name"] or "").strip().lower() in PHENOM_BASES:
                     full_jd = await _async_enrich_phenom_job(client, sn["company_name"], url, sn["external_id"])
                     source_used = "phenom_jobDetail"
-                elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com", "jobs.kraftheinz.com")):
-                    full_jd = await _async_enrich_eightfold_job(client, url, sn["external_id"])
+                elif is_eightfold_host(url):
+                    full_jd = await _async_enrich_eightfold_job(client, url, sn["external_id"], company_name=sn["company_name"])
                     source_used = "eightfold_detail"
                 else:
                     full_jd, is_dead = await _async_enrich_via_jsonld(client, url)
@@ -685,8 +690,9 @@ def enrich_thin_jobs(
                 elif (job.company_name or "").strip().lower() in PHENOM_BASES:
                     full_jd = _enrich_phenom_job(client, job.company_name, job.apply_url, job.external_id)
                     source_used = "phenom_jobDetail"
-                elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com", "jobs.kraftheinz.com")):
-                    full_jd = _enrich_eightfold_job(client, job.apply_url, job.external_id)
+                elif is_eightfold_host(job.apply_url or ""):
+                    with SYNC_EIGHTFOLD_PACER.acquire(host or job.apply_url):
+                        full_jd = _enrich_eightfold_job(client, job.apply_url, job.external_id, company_name=job.company_name)
                     source_used = "eightfold_detail"
                 else:
                     full_jd, is_dead = _enrich_via_jsonld(client, job.apply_url)
@@ -781,12 +787,42 @@ _CLOSED_LISTING_PHRASES = (
 )
 
 
+def _detect_closed_listing_phrase(raw_html: str) -> str | None:
+    """Inspect title, h1, and main visible text for closed-listing phrases (ignoring nav/footer/script/style)."""
+    if not raw_html:
+        return None
+    sample = raw_html[:120000]
+    cleaned = re.sub(r"<!--.*?-->", " ", sample, flags=re.DOTALL)
+    cleaned = re.sub(
+        r"<(script|style|noscript|footer|nav)\b[^>]*>.*?</\1>",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    chunks: list[str] = []
+    title_m = re.search(r"<title\b[^>]*>(.*?)</title>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    if title_m:
+        chunks.append(title_m.group(1))
+    for h1_m in re.finditer(r"<h1\b[^>]*>(.*?)</h1>", cleaned, flags=re.IGNORECASE | re.DOTALL):
+        chunks.append(h1_m.group(1))
+    main_m = re.search(r"<main\b[^>]*>(.*?)</main>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    chunks.append(main_m.group(1) if main_m else cleaned)
+    for chunk in chunks:
+        text = html.unescape(re.sub(r"<[^>]+>", " ", chunk))
+        text = re.sub(r"\s+", " ", text).strip().lower()
+        hit = next((ph for ph in _CLOSED_LISTING_PHRASES if ph in text), None)
+        if hit:
+            return hit
+    return None
+
+
 def recheck_older_jobs_liveness(
     session: Session,
     *,
     limit: int = 30,
     min_age_days: int = 14,
     client_override: httpx.Client | None = None,
+    pacer: SyncHostPacer | None = None,
 ) -> dict[str, Any]:
     """Layer 2 targeted liveness recheck for up to 30 older (>14d) or undated active jobs.
 
@@ -848,8 +884,10 @@ def recheck_older_jobs_liveness(
                     if not jd_txt:
                         is_closed = True
                         reason = "Absent from official Phenom career API"
-                elif any(h in low_url for h in ("eightfold.ai", "apply.careers.microsoft.com", "careers.qualcomm.com")):
-                    jd_txt = _enrich_eightfold_job(client, url, job.external_id)
+                elif is_eightfold_host(url):
+                    active_pacer = pacer or SYNC_EIGHTFOLD_PACER
+                    with active_pacer.acquire(host or url):
+                        jd_txt = _enrich_eightfold_job(client, url, job.external_id, company_name=job.company_name)
                     if not jd_txt:
                         is_closed = True
                         reason = "Absent from official Eightfold PCSX API"
@@ -870,8 +908,7 @@ def recheck_older_jobs_liveness(
                         skipped_cooldown += 1
                         continue
                     elif r.status_code == 200:
-                        body_low = (r.text or "")[:120000].lower()
-                        hit = next((ph for ph in _CLOSED_LISTING_PHRASES if ph in body_low), None)
+                        hit = _detect_closed_listing_phrase(r.text or "")
                         if hit:
                             is_closed = True
                             reason = f"Closed notice on page: '{hit}'"

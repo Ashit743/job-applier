@@ -5,7 +5,7 @@ import logging
 import socket
 
 logger = logging.getLogger(__name__)
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import urlsplit
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -23,6 +23,27 @@ MAX_RAW_EVENTS_PER_REASON = {
     "missing_fields": 5,
 }
 DEFAULT_MAX_RAW_EVENTS_PER_REASON = 5
+
+PostIngestAtsHook = Callable[[Session, str, str, Optional[Profile]], Optional[Company]]
+_POST_INGEST_ATS_HOOK: Optional[PostIngestAtsHook] = None
+
+
+def register_post_ingest_ats_hook(hook: Optional[PostIngestAtsHook]) -> None:
+    """Register the callback invoked when ingestion or aggregators discover an official ATS URL."""
+    global _POST_INGEST_ATS_HOOK
+    _POST_INGEST_ATS_HOOK = hook
+
+
+def notify_discovered_ats_url(
+    session: Session,
+    url: str,
+    company_name: str,
+    profile: Optional[Profile] = None,
+) -> Optional[Company]:
+    """Invoke the registered post-ingest ATS registration hook, if configured."""
+    if _POST_INGEST_ATS_HOOK is None:
+        return None
+    return _POST_INGEST_ATS_HOOK(session, url, company_name, profile)
 
 APPLY_KIND_RANK = {
     "direct_ats": 3,
@@ -79,12 +100,18 @@ class RawJobPosting(BaseModel):
 
 
 def ensure_public_http_url(raw_url: str) -> str:
-    """Reject non-http(s) URLs and private/loopback/link-local hosts (SSRF protection)."""
+    """Reject non-http(s) URLs and private/loopback/link-local hosts (SSRF protection).
+
+    Note: Python validates DNS ahead of httpx connect (TOCTOU DNS-rebinding limit);
+    use Go Fetcher's DialControl when socket-level IP pinning is required.
+    """
     cleaned = (raw_url or "").strip()
     parts = urlsplit(cleaned)
     if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
         raise ValueError("URL must be a valid public http:// or https:// URL.")
-    host = parts.hostname.lower()
+    host = parts.hostname.rstrip(".").lower()
+    if not host:
+        raise ValueError("URL must be a valid public http:// or https:// URL.")
     if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
         raise ValueError("Refusing to fetch private or local host.")
     try:
@@ -116,7 +143,13 @@ def is_domain_in_cooldown(session: Session, domain: str) -> DomainCooldown | Non
 
 
 def trip_domain_cooldown(
-    session: Session, domain: str, *, status_code: int = 429, hours: int = 6, reason: str = ""
+    session: Session,
+    domain: str,
+    *,
+    status_code: int = 429,
+    hours: int = 6,
+    reason: str = "",
+    commit: bool = True,
 ) -> None:
     dom = domain.lower().strip()
     until = utcnow() + timedelta(hours=hours)
@@ -129,7 +162,10 @@ def trip_domain_cooldown(
         row.reason = reason
         row.updated_at = utcnow()
     session.add(row)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
 
 
 def clear_domain_cooldown(session: Session, domain: str) -> None:
@@ -355,6 +391,7 @@ def record_sync_run(
     rejection_counts: dict[str, int] | None = None,
     rejection_samples: list[dict[str, str]] | None = None,
     page_logs_json: str = "{}",
+    commit: bool = True,
 ) -> SyncRun:
     run = SyncRun(
         source_name=source_name,
@@ -373,8 +410,11 @@ def record_sync_run(
         started_at=utcnow(),
     )
     session.add(run)
-    session.commit()
-    session.refresh(run)
+    if commit:
+        session.commit()
+        session.refresh(run)
+    else:
+        session.flush()
     if rejection_samples and run.id is not None:
         now = utcnow()
         events = [
@@ -392,7 +432,10 @@ def record_sync_run(
             for s in rejection_samples
         ]
         session.add_all(events)
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     return run
 
 
@@ -405,6 +448,7 @@ def ingest_postings(
     source_label: str = "ats_sync",
     exclude_blocked: bool = True,
     collector: RejectionCollector | None = None,
+    commit: bool = True,
 ) -> dict[str, int]:
     """Unified ingestion with cross-source entity resolution, merge, classification, and scoring."""
     now = utcnow()
@@ -414,6 +458,7 @@ def ingest_postings(
     filtered_out = 0
     seen_canonical_urls: set[str] = set()
     catalog_dirty = False
+    active_by_canon_co: dict[str, list[Job]] | None = None
 
     for raw in postings:
         if not raw.title.strip() or not raw.apply_url.strip():
@@ -447,14 +492,13 @@ def ingest_postings(
             ).first()
         # Sprint 3 near-duplicate JD clustering (5-gram token Jaccard >= 0.88 inside same canonical company)
         if not existing and len((raw.jd_raw or "").strip()) >= 350:
-            same_co_rows = session.exec(
-                select(Job).where(Job.is_active == True)  # noqa: E712
-            ).all()
-            for cand in same_co_rows:
-                if canonicalize_company_name(cand.company_name) != canon_company:
-                    continue
-                if len((cand.jd_raw or "").strip()) < 350:
-                    continue
+            if active_by_canon_co is None:
+                active_by_canon_co = {}
+                for cand in session.exec(select(Job).where(Job.is_active == True)).all():  # noqa: E712
+                    if len((cand.jd_raw or "").strip()) >= 350:
+                        ckey = canonicalize_company_name(cand.company_name)
+                        active_by_canon_co.setdefault(ckey, []).append(cand)
+            for cand in active_by_canon_co.get(canon_company, ()):
                 if jd_jaccard_similarity(cand.jd_raw, raw.jd_raw, n=5) >= 0.88:
                     existing = cand
                     break
@@ -596,8 +640,7 @@ def ingest_postings(
             )
             if source_label in {"gmail_alert", "serpapi_gjobs", "serpapi_workday", "jsearch", "jsonld_sitemap", "sitemap_jsonld"}:
                 try:
-                    from .alert_resolver import passive_register_ats_board
-                    passive_register_ats_board(session, canon_apply, raw.company_name, profile)
+                    notify_discovered_ats_url(session, canon_apply, raw.company_name, profile)
                 except Exception:
                     pass
             if new_source or changed:
@@ -735,6 +778,8 @@ def ingest_postings(
         )
         session.add(job)
         session.flush()
+        if active_by_canon_co is not None and len((job.jd_raw or "").strip()) >= 350:
+            active_by_canon_co.setdefault(canon_company, []).append(job)
         _attach_job_source(
             session,
             job_id=job.id,  # type: ignore[arg-type]
@@ -746,8 +791,7 @@ def ingest_postings(
         )
         if source_label in {"gmail_alert", "serpapi_gjobs", "serpapi_workday", "jsearch", "jsonld_sitemap", "sitemap_jsonld"}:
             try:
-                from .alert_resolver import passive_register_ats_board
-                p_co = passive_register_ats_board(session, canon_apply, raw.company_name, profile)
+                p_co = notify_discovered_ats_url(session, canon_apply, raw.company_name, profile)
                 if p_co and job.company_id is None:
                     job.company_id = p_co.id
                     session.add(job)
@@ -761,7 +805,10 @@ def ingest_postings(
         ))
         added += 1
 
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     if catalog_dirty:
         refresh_company_catalog_cache(session)
     return {

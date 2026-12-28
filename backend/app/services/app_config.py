@@ -531,7 +531,7 @@ def get_setting(session: Session, key: str, default: Any = None) -> Any:
         return default
 
 
-def set_setting(session: Session, key: str, value: Any) -> AppSetting:
+def set_setting(session: Session, key: str, value: Any, *, commit: bool = True) -> AppSetting:
     row = session.get(AppSetting, key)
     encoded = json.dumps(value)
     if row:
@@ -540,8 +540,11 @@ def set_setting(session: Session, key: str, value: Any) -> AppSetting:
     else:
         row = AppSetting(key=key, value_json=encoded, updated_at=utcnow())
     session.add(row)
-    session.commit()
-    session.refresh(row)
+    if commit:
+        session.commit()
+        session.refresh(row)
+    else:
+        session.flush()
     return row
 
 

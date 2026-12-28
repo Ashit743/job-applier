@@ -238,6 +238,19 @@ class BulkStatusUpdate(BaseModel):
     status: JobStatus
 
 
+class BulkApplyRequest(BaseModel):
+    job_ids: list[int]
+    resume_id: Optional[int] = None
+    follow_up_date: Optional[str] = None
+    notes: str = ""
+
+
+class BulkApplyResponse(BaseModel):
+    updated: int
+    failed: list[int] = Field(default_factory=list)
+    skipped: list[int] = Field(default_factory=list)
+
+
 class MatchDetails(BaseModel):
     matched_skills: list[str] = Field(default_factory=list)
     missing_skills: list[str] = Field(default_factory=list)
@@ -251,6 +264,7 @@ class MatchDetails(BaseModel):
     score_version: str = ""
     yoe_gap: Optional[float] = None
     comp_tier: str = ""
+    est_25l_plus: bool = False
     embedding_sim: Optional[float] = None
     recommended_resume_id: Optional[int] = None
     recommended_resume_name: str = ""
@@ -496,7 +510,7 @@ class AlertImportResponse(BaseModel):
 
 class TailorResponse(BaseModel):
     job_id: int
-    mode: str  # llm | grounded_local
+    mode: str  # llm | template
     provider: str
     tailored_summary: str
     cover_letter: str

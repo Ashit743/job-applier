@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 from sqlmodel import Session, select
 
+from ..database import DB_WRITE_LOCK
 from ..models import Application, Job, Profile, TimelineEvent
 from .ats import canonicalize_url, infer_work_mode
 from .ats_sync import strip_html
@@ -1045,6 +1046,11 @@ def _fetch_sitemap_jsonld(
     *,
     max_pages: int = 16,
     session: Session | None = None,
+    sitemap_etag: str = "",
+    sitemap_last_modified: str = "",
+    known_urls: set[str] | None = None,
+    cache_out: dict[str, str] | None = None,
+    status_out: dict[str, str] | None = None,
 ) -> tuple[list[RawJobPosting], int]:
     """Fetch Bengaluru engineering pages from an XML sitemap/sitemapindex via ETag + schema.org JobPosting JSON-LD."""
     out: list[RawJobPosting] = []
@@ -1053,30 +1059,42 @@ def _fetch_sitemap_jsonld(
     if not isinstance(cache, dict):
         cache = {}
     sm_host = (urlsplit(sitemap_url).hostname or "").lower()
-    existing_urls: set[str] = set()
-    if session is not None:
-        existing_urls = {
-            u for u in session.exec(select(Job.canonical_url)).all() if u
-        }
+    if known_urls is not None:
+        existing_urls = set(known_urls)
+    elif session is not None:
+        existing_urls = {u for u in session.exec(select(Job.canonical_url)).all() if u}
+    else:
+        existing_urls = set()
     with httpx.Client(timeout=16.0, follow_redirects=False, headers=HEADERS) as c:
         meta = cache.get(sitemap_url) if isinstance(cache.get(sitemap_url), dict) else {}
+        eff_etag = sitemap_etag or str(meta.get("etag") or "")
+        eff_last_mod = sitemap_last_modified or str(meta.get("last_modified") or "")
         req_headers = dict(HEADERS)
-        if meta.get("etag"):
-            req_headers["If-None-Match"] = str(meta["etag"])
-        if meta.get("last_modified"):
-            req_headers["If-Modified-Since"] = str(meta["last_modified"])
+        if eff_etag:
+            req_headers["If-None-Match"] = eff_etag
+        if eff_last_mod:
+            req_headers["If-Modified-Since"] = eff_last_mod
         r = safe_http_get(
             c, sitemap_url, headers=req_headers, allowed_host=sm_host, use_retry=True, source_name="sitemap_jsonld"
         )
         if r.status_code == 304:
+            if status_out is not None:
+                status_out["status"] = "not_modified"
             return [], 0
         r.raise_for_status()
-        if session is not None and (r.headers.get("etag") or r.headers.get("last-modified")):
-            cache[sitemap_url] = {
-                "etag": r.headers.get("etag") or "",
-                "last_modified": r.headers.get("last-modified") or "",
-            }
-            set_setting(session, cache_key, cache)
+        new_etag = r.headers.get("etag") or ""
+        new_last_mod = r.headers.get("last-modified") or ""
+        if new_etag or new_last_mod:
+            if cache_out is not None:
+                cache_out["url"] = sitemap_url
+                cache_out["etag"] = new_etag
+                cache_out["last_modified"] = new_last_mod
+            if session is not None:
+                cache[sitemap_url] = {
+                    "etag": new_etag,
+                    "last_modified": new_last_mod,
+                }
+                set_setting(session, cache_key, cache)
         page_urls, child_sitemaps = _extract_sitemap_urls(r.text)
         # Recurse into up to 3 career/job child sitemaps if root is a <sitemapindex>
         for child in [u for u in child_sitemaps if any(k in u.lower() for k in ("job", "career", "position", "en"))][:3]:
@@ -1128,6 +1146,10 @@ def _portal_entry(
     *,
     cfg: "PersonalConfig | None" = None,
     sync_cadence: str = "daily",
+    url: str = "",
+    domain: str = "",
+    slug: str = "",
+    max_pages: int = 0,
 ) -> dict[str, Any]:
     """Keep portal['fetcher'] as a 1-arg (col=None) callable while letting sync_enterprise_portal inject cfg."""
     default_fetcher = lambda col=None: cfg_fn(col, cfg)  # noqa: E731
@@ -1137,6 +1159,10 @@ def _portal_entry(
         "host": host,
         "label": label,
         "sync_cadence": sync_cadence,
+        "url": url,
+        "domain": domain,
+        "slug": slug,
+        "max_pages": max_pages,
         "fetcher": default_fetcher,
         "_default_fetcher": default_fetcher,
         "_cfg_fetcher": cfg_fn,
@@ -1147,66 +1173,66 @@ def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[
     """52 direct official Tier-1 GCC, Healthcare/Pharma GCC, Eightfold, Oracle Cloud & Rippling career APIs (zero SerpApi credits, zero scraping)."""
     return [
         # Amazon, Atlassian & Rippling (direct official APIs!)
-        _portal_entry("amazon_jobs", "Amazon", "www.amazon.jobs", "Amazon · amazon.jobs", lambda col=None, c=None: _fetch_amazon(collector=col, cfg=c), cfg=cfg),
-        _portal_entry("atlassian_careers", "Atlassian", "www.atlassian.com", "Atlassian · official JSON", lambda col=None, c=None: _fetch_atlassian(collector=col, cfg=c), cfg=cfg),
-        _portal_entry("rippling_ats", "Rippling", "api.rippling.com", "Rippling · official ATS JSON", lambda col=None, c=None: _fetch_rippling("Rippling", "rippling", cfg=c), cfg=cfg),
-        _portal_entry("rippling_ats", "RSA Security", "api.rippling.com", "RSA Security · official Rippling ATS", lambda col=None, c=None: _fetch_rippling("RSA Security", "rsa-security", cfg=c), cfg=cfg),
-        _portal_entry("rippling_ats", "Esper", "api.rippling.com", "Esper · official Rippling ATS", lambda col=None, c=None: _fetch_rippling("Esper", "esper", cfg=c), cfg=cfg),
+        _portal_entry("amazon_jobs", "Amazon", "www.amazon.jobs", "Amazon · amazon.jobs", lambda col=None, c=None: _fetch_amazon(collector=col, cfg=c), cfg=cfg, url="https://www.amazon.jobs", max_pages=25),
+        _portal_entry("atlassian_careers", "Atlassian", "www.atlassian.com", "Atlassian · official JSON", lambda col=None, c=None: _fetch_atlassian(collector=col, cfg=c), cfg=cfg, url="https://www.atlassian.com/endpoint/careers/listings"),
+        _portal_entry("rippling_ats", "Rippling", "api.rippling.com", "Rippling · official ATS JSON", lambda col=None, c=None: _fetch_rippling("Rippling", "rippling", cfg=c), cfg=cfg, slug="rippling"),
+        _portal_entry("rippling_ats", "RSA Security", "api.rippling.com", "RSA Security · official Rippling ATS", lambda col=None, c=None: _fetch_rippling("RSA Security", "rsa-security", cfg=c), cfg=cfg, slug="rsa-security"),
+        _portal_entry("rippling_ats", "Esper", "api.rippling.com", "Esper · official Rippling ATS", lambda col=None, c=None: _fetch_rippling("Esper", "esper", cfg=c), cfg=cfg, slug="esper"),
         # Eightfold PCSX (official JSON + full JD details!)
-        _portal_entry("eightfold_pcsx", "Microsoft", "apply.careers.microsoft.com", "Microsoft · PCSX official (weekly paced)", lambda col=None, c=None: _fetch_eightfold_pcsx("Microsoft", "https://apply.careers.microsoft.com", "microsoft.com", num=100, max_pages=5, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly"),
-        _portal_entry("eightfold_pcsx", "PayPal", "paypal.eightfold.ai", "PayPal · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("PayPal", "https://paypal.eightfold.ai", "paypal.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "Morgan Stanley", "morganstanley.eightfold.ai", "Morgan Stanley · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Morgan Stanley", "https://morganstanley.eightfold.ai", "morganstanley.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "NVIDIA", "nvidia.eightfold.ai", "NVIDIA · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("NVIDIA", "https://nvidia.eightfold.ai", "nvidia.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "Qualcomm", "careers.qualcomm.com", "Qualcomm · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualcomm", "https://careers.qualcomm.com", "qualcomm.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "Eightfold.ai", "app.eightfold.ai", "Eightfold.ai · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Eightfold.ai", "https://app.eightfold.ai", "eightfold.ai", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "Dolby Laboratories", "dolby.eightfold.ai", "Dolby · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dolby Laboratories", "https://dolby.eightfold.ai", "dolby.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "Kraft Heinz", "jobs.kraftheinz.com", "Kraft Heinz · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Kraft Heinz", "https://jobs.kraftheinz.com", "kraftheinz.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "Vodafone Intelligent Solutions (VOIS)", "vodafone.eightfold.ai", "Vodafone VOIS · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Vodafone Intelligent Solutions (VOIS)", "https://vodafone.eightfold.ai", "vodafone.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly"),
-        _portal_entry("eightfold_pcsx", "Dexcom", "dexcom.eightfold.ai", "Dexcom · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dexcom", "https://dexcom.eightfold.ai", "dexcom.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("eightfold_pcsx", "AstraZeneca", "astrazeneca.eightfold.ai", "AstraZeneca · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("AstraZeneca", "https://astrazeneca.eightfold.ai", "astrazeneca.com", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly"),
-        _portal_entry("eightfold_pcsx", "Eaton", "eaton.eightfold.ai", "Eaton · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Eaton", "https://eaton.eightfold.ai", "eaton.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly"),
-        _portal_entry("eightfold_pcsx", "Qualitrol", "app.eightfold.ai", "Qualitrol (Ralliant) · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualitrol", "https://app.eightfold.ai", "ralliant.com", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("eightfold_pcsx", "Microsoft", "apply.careers.microsoft.com", "Microsoft · PCSX official (weekly paced)", lambda col=None, c=None: _fetch_eightfold_pcsx("Microsoft", "https://apply.careers.microsoft.com", "microsoft.com", num=100, max_pages=5, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://apply.careers.microsoft.com", domain="microsoft.com", max_pages=5),
+        _portal_entry("eightfold_pcsx", "PayPal", "paypal.eightfold.ai", "PayPal · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("PayPal", "https://paypal.eightfold.ai", "paypal.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg, url="https://paypal.eightfold.ai", domain="paypal.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Morgan Stanley", "morganstanley.eightfold.ai", "Morgan Stanley · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Morgan Stanley", "https://morganstanley.eightfold.ai", "morganstanley.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg, url="https://morganstanley.eightfold.ai", domain="morganstanley.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "NVIDIA", "nvidia.eightfold.ai", "NVIDIA · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("NVIDIA", "https://nvidia.eightfold.ai", "nvidia.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://nvidia.eightfold.ai", domain="nvidia.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Qualcomm", "careers.qualcomm.com", "Qualcomm · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualcomm", "https://careers.qualcomm.com", "qualcomm.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://careers.qualcomm.com", domain="qualcomm.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Eightfold.ai", "app.eightfold.ai", "Eightfold.ai · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Eightfold.ai", "https://app.eightfold.ai", "eightfold.ai", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://app.eightfold.ai", domain="eightfold.ai", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Dolby Laboratories", "dolby.eightfold.ai", "Dolby · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dolby Laboratories", "https://dolby.eightfold.ai", "dolby.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://dolby.eightfold.ai", domain="dolby.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Kraft Heinz", "jobs.kraftheinz.com", "Kraft Heinz · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Kraft Heinz", "https://jobs.kraftheinz.com", "kraftheinz.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://jobs.kraftheinz.com", domain="kraftheinz.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Vodafone Intelligent Solutions (VOIS)", "vodafone.eightfold.ai", "Vodafone VOIS · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Vodafone Intelligent Solutions (VOIS)", "https://vodafone.eightfold.ai", "vodafone.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://vodafone.eightfold.ai", domain="vodafone.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Dexcom", "dexcom.eightfold.ai", "Dexcom · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dexcom", "https://dexcom.eightfold.ai", "dexcom.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://dexcom.eightfold.ai", domain="dexcom.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "AstraZeneca", "astrazeneca.eightfold.ai", "AstraZeneca · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("AstraZeneca", "https://astrazeneca.eightfold.ai", "astrazeneca.com", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://astrazeneca.eightfold.ai", domain="astrazeneca.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Eaton", "eaton.eightfold.ai", "Eaton · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Eaton", "https://eaton.eightfold.ai", "eaton.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://eaton.eightfold.ai", domain="eaton.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "Qualitrol", "app.eightfold.ai", "Qualitrol (Ralliant) · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualitrol", "https://app.eightfold.ai", "ralliant.com", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg, url="https://app.eightfold.ai", domain="ralliant.com", max_pages=10),
         # Phenom (serves direct *.myworkdayjobs.com apply links — zero Workday 429s!)
-        _portal_entry("phenom_official", "Cisco", "careers.cisco.com", "Cisco · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Cisco", "https://careers.cisco.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Adobe", "careers.adobe.com", "Adobe · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Adobe", "https://careers.adobe.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "GE HealthCare", "careers.gehealthcare.com", "GE HealthCare · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GE HealthCare", "https://careers.gehealthcare.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Mastercard", "careers.mastercard.com", "Mastercard · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Mastercard", "https://careers.mastercard.com", country_india=True, max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "HPE", "careers.hpe.com", "HPE · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("HPE", "https://careers.hpe.com", country_india=True, max_jobs=100, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Philips", "www.careers.philips.com", "Philips · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Philips", "https://www.careers.philips.com", country_india=True, max_jobs=50, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Cisco", "careers.cisco.com", "Cisco · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Cisco", "https://careers.cisco.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg, url="https://careers.cisco.com"),
+        _portal_entry("phenom_official", "Adobe", "careers.adobe.com", "Adobe · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Adobe", "https://careers.adobe.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.adobe.com"),
+        _portal_entry("phenom_official", "GE HealthCare", "careers.gehealthcare.com", "GE HealthCare · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GE HealthCare", "https://careers.gehealthcare.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg, url="https://careers.gehealthcare.com"),
+        _portal_entry("phenom_official", "Mastercard", "careers.mastercard.com", "Mastercard · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Mastercard", "https://careers.mastercard.com", country_india=True, max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.mastercard.com", domain="country:India"),
+        _portal_entry("phenom_official", "HPE", "careers.hpe.com", "HPE · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("HPE", "https://careers.hpe.com", country_india=True, max_jobs=100, collector=col, cfg=c), cfg=cfg, url="https://careers.hpe.com", domain="country:India"),
+        _portal_entry("phenom_official", "Philips", "www.careers.philips.com", "Philips · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Philips", "https://www.careers.philips.com", country_india=True, max_jobs=50, collector=col, cfg=c), cfg=cfg, url="https://www.careers.philips.com", domain="country:India"),
         # Healthcare / Pharma / Life-Sciences GCCs via Phenom → Workday (zero 429s!)
-        _portal_entry("phenom_official", "Evernorth", "jobs.thecignagroup.com", "Evernorth (Cigna) · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Evernorth", "https://jobs.thecignagroup.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Merck KGaA", "careers.merckgroup.com", "Merck KGaA · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Merck KGaA", "https://careers.merckgroup.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Danaher", "jobs.danaher.com", "Danaher · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Danaher", "https://jobs.danaher.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "GSK", "jobs.gsk.com", "GSK · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GSK", "https://jobs.gsk.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Thermo Fisher", "jobs.thermofisher.com", "Thermo Fisher · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Thermo Fisher", "https://jobs.thermofisher.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Eli Lilly", "careers.lilly.com", "Eli Lilly · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Eli Lilly", "https://careers.lilly.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Roche", "careers.roche.com", "Roche · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Roche", "https://careers.roche.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "athenahealth", "careers.athenahealth.com", "athenahealth · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("athenahealth", "https://careers.athenahealth.com", country_india=True, max_jobs=60, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "Evernorth", "jobs.thecignagroup.com", "Evernorth (Cigna) · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Evernorth", "https://jobs.thecignagroup.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://jobs.thecignagroup.com"),
+        _portal_entry("phenom_official", "Merck KGaA", "careers.merckgroup.com", "Merck KGaA · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Merck KGaA", "https://careers.merckgroup.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.merckgroup.com"),
+        _portal_entry("phenom_official", "Danaher", "jobs.danaher.com", "Danaher · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Danaher", "https://jobs.danaher.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://jobs.danaher.com"),
+        _portal_entry("phenom_official", "GSK", "jobs.gsk.com", "GSK · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GSK", "https://jobs.gsk.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://jobs.gsk.com"),
+        _portal_entry("phenom_official", "Thermo Fisher", "jobs.thermofisher.com", "Thermo Fisher · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Thermo Fisher", "https://jobs.thermofisher.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://jobs.thermofisher.com"),
+        _portal_entry("phenom_official", "Eli Lilly", "careers.lilly.com", "Eli Lilly · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Eli Lilly", "https://careers.lilly.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg, url="https://careers.lilly.com"),
+        _portal_entry("phenom_official", "Roche", "careers.roche.com", "Roche · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Roche", "https://careers.roche.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg, url="https://careers.roche.com"),
+        _portal_entry("phenom_official", "athenahealth", "careers.athenahealth.com", "athenahealth · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("athenahealth", "https://careers.athenahealth.com", country_india=True, max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.athenahealth.com", domain="country:India"),
         # Sprint 2 newly verified Fortune-500 GCCs via Phenom → Workday (zero 429s!)
-        _portal_entry("phenom_official", "State Street", "careers.statestreet.com", "State Street · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("State Street", "https://careers.statestreet.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "Baker Hughes", "careers.bakerhughes.com", "Baker Hughes · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Baker Hughes", "https://careers.bakerhughes.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "GE Aerospace", "careers.geaerospace.com", "GE Aerospace · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GE Aerospace", "https://careers.geaerospace.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "ABB", "careers.abb", "ABB · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("ABB", "https://careers.abb", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
+        _portal_entry("phenom_official", "State Street", "careers.statestreet.com", "State Street · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("State Street", "https://careers.statestreet.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.statestreet.com"),
+        _portal_entry("phenom_official", "Baker Hughes", "careers.bakerhughes.com", "Baker Hughes · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("Baker Hughes", "https://careers.bakerhughes.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.bakerhughes.com"),
+        _portal_entry("phenom_official", "GE Aerospace", "careers.geaerospace.com", "GE Aerospace · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("GE Aerospace", "https://careers.geaerospace.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg, url="https://careers.geaerospace.com"),
+        _portal_entry("phenom_official", "ABB", "careers.abb", "ABB · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("ABB", "https://careers.abb", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg, url="https://careers.abb"),
         # LinkedIn Pages 5-26 live-verified Phenom & Sitemap JSON-LD portals (zero Workday 429s!)
-        _portal_entry("phenom_official", "eBay", "jobs.ebayinc.com", "eBay · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("eBay", "https://jobs.ebayinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "WEX", "careers.wexinc.com", "WEX · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("WEX", "https://careers.wexinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg),
-        _portal_entry("phenom_official", "IDFC FIRST Bank", "careers.idfcfirst.bank.in", "IDFC FIRST Bank · Phenom", lambda col=None, c=None: _fetch_phenom("IDFC FIRST Bank", "https://careers.idfcfirst.bank.in", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg),
-        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Takeda", "host": "jobs.takeda.com", "label": "Takeda · Sitemap JSON-LD (weekly)", "sync_cadence": "weekly", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Takeda", "https://jobs.takeda.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Palo Alto Networks", "host": "jobs.paloaltonetworks.com", "label": "Palo Alto Networks · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Palo Alto Networks", "https://jobs.paloaltonetworks.com/sitemap.xml", max_pages=16, session=s)},
-        {"key": "sitemap_jsonld", "company_name": "Cargill", "host": "careers.cargill.com", "label": "Cargill · Sitemap JSON-LD", "fetcher": lambda col=None, s=None: _fetch_sitemap_jsonld("Cargill", "https://careers.cargill.com/sitemap.xml", max_pages=16, session=s)},
+        _portal_entry("phenom_official", "eBay", "jobs.ebayinc.com", "eBay · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("eBay", "https://jobs.ebayinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg, url="https://jobs.ebayinc.com"),
+        _portal_entry("phenom_official", "WEX", "careers.wexinc.com", "WEX · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("WEX", "https://careers.wexinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg, url="https://careers.wexinc.com"),
+        _portal_entry("phenom_official", "IDFC FIRST Bank", "careers.idfcfirst.bank.in", "IDFC FIRST Bank · Phenom", lambda col=None, c=None: _fetch_phenom("IDFC FIRST Bank", "https://careers.idfcfirst.bank.in", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.idfcfirst.bank.in"),
+        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "sitemap_url": "https://careers.unitedhealthgroup.com/sitemap.xml", "max_pages": 16, "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "sitemap_url": "https://jobs.intuit.com/sitemap.xml", "max_pages": 16, "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Takeda", "host": "jobs.takeda.com", "sitemap_url": "https://jobs.takeda.com/sitemap.xml", "max_pages": 16, "label": "Takeda · Sitemap JSON-LD (weekly)", "sync_cadence": "weekly", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Takeda", "https://jobs.takeda.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Palo Alto Networks", "host": "jobs.paloaltonetworks.com", "sitemap_url": "https://jobs.paloaltonetworks.com/sitemap.xml", "max_pages": 16, "label": "Palo Alto Networks · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Palo Alto Networks", "https://jobs.paloaltonetworks.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        {"key": "sitemap_jsonld", "company_name": "Cargill", "host": "careers.cargill.com", "sitemap_url": "https://careers.cargill.com/sitemap.xml", "max_pages": 16, "label": "Cargill · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Cargill", "https://careers.cargill.com/sitemap.xml", max_pages=16, session=s, **kw)},
         # Jibe (Booking.com retired: DNS/404; Schneider Electric retired 2026-12-24: careers.se.com timed out 6/6 runs ~49s
         # across /api/jobs, /global/en, and /sitemap.xml on both HTTP/1.1 & HTTP/2 — ATS is Workday, covered via catalog/alerts)
         # Oracle Recruiting Cloud (keyword=Software + location=India, full JD details!)
-        _portal_entry("oracle_cloud", "JPMorgan Chase", "jpmc.fa.oraclecloud.com", "JPMorgan Chase · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("JPMorgan Chase", "jpmc.fa.oraclecloud.com", "CX_1001", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "Oracle", "eeho.fa.us2.oraclecloud.com", "Oracle · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Oracle", "eeho.fa.us2.oraclecloud.com", "CX_45001", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "Honeywell", "ibqbjb.fa.ocs.oraclecloud.com", "Honeywell · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Honeywell", "ibqbjb.fa.ocs.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "Nokia", "fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com", "Nokia · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Nokia", "fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "American Express", "egug.fa.us2.oraclecloud.com", "American Express · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("American Express", "egug.fa.us2.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "Pearson", "hccz.fa.em3.oraclecloud.com", "Pearson · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Pearson", "hccz.fa.em3.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "Tejas Networks", "iablcp.fa.ocs.oraclecloud.com", "Tejas Networks · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Tejas Networks", "iablcp.fa.ocs.oraclecloud.com", "TejasNetworks", "Software", collector=col, cfg=c), cfg=cfg),
-        _portal_entry("oracle_cloud", "Resideo", "ehtl.fa.us6.oraclecloud.com", "Resideo · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Resideo", "ehtl.fa.us6.oraclecloud.com", "CX", "Software", collector=col, cfg=c), cfg=cfg),
+        _portal_entry("oracle_cloud", "JPMorgan Chase", "jpmc.fa.oraclecloud.com", "JPMorgan Chase · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("JPMorgan Chase", "jpmc.fa.oraclecloud.com", "CX_1001", "Software", collector=col, cfg=c), cfg=cfg, slug="CX_1001"),
+        _portal_entry("oracle_cloud", "Oracle", "eeho.fa.us2.oraclecloud.com", "Oracle · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Oracle", "eeho.fa.us2.oraclecloud.com", "CX_45001", "Software", collector=col, cfg=c), cfg=cfg, slug="CX_45001"),
+        _portal_entry("oracle_cloud", "Honeywell", "ibqbjb.fa.ocs.oraclecloud.com", "Honeywell · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Honeywell", "ibqbjb.fa.ocs.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg, slug="CX_1"),
+        _portal_entry("oracle_cloud", "Nokia", "fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com", "Nokia · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Nokia", "fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg, slug="CX_1"),
+        _portal_entry("oracle_cloud", "American Express", "egug.fa.us2.oraclecloud.com", "American Express · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("American Express", "egug.fa.us2.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg, slug="CX_1"),
+        _portal_entry("oracle_cloud", "Pearson", "hccz.fa.em3.oraclecloud.com", "Pearson · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Pearson", "hccz.fa.em3.oraclecloud.com", "CX_1", "Software", collector=col, cfg=c), cfg=cfg, slug="CX_1"),
+        _portal_entry("oracle_cloud", "Tejas Networks", "iablcp.fa.ocs.oraclecloud.com", "Tejas Networks · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Tejas Networks", "iablcp.fa.ocs.oraclecloud.com", "TejasNetworks", "Software", collector=col, cfg=c), cfg=cfg, slug="TejasNetworks"),
+        _portal_entry("oracle_cloud", "Resideo", "ehtl.fa.us6.oraclecloud.com", "Resideo · Oracle Cloud", lambda col=None, c=None: _fetch_oracle_cloud("Resideo", "ehtl.fa.us6.oraclecloud.com", "CX", "Software", collector=col, cfg=c), cfg=cfg, slug="CX"),
     ]
 
 
@@ -1238,12 +1264,16 @@ def fetch_enterprise_portal_batch(
     *,
     cooldown_map: dict[str, str],
     cfg: "PersonalConfig | None" = None,
+    sitemap_cache: dict[str, dict[str, str]] | None = None,
+    known_urls: set[str] | None = None,
 ) -> dict[str, Any]:
     """Pure-network fetch for ONE enterprise portal (ZERO DB session access — safe in worker threads!)."""
     t0 = time.monotonic()
     portal_key = portal["key"]
     company_name = portal["company_name"]
     host = portal["host"]
+    cache_out: dict[str, str] = {}
+    status_out: dict[str, str] = {}
     batch: dict[str, Any] = {
         "portal": portal_key,
         "company_name": company_name,
@@ -1252,6 +1282,7 @@ def fetch_enterprise_portal_batch(
         "status": "ok",
         "postings": [],
         "raw_fetched": 0,
+        "new_sitemap_meta": None,
         "collector": RejectionCollector(portal_key, company_name),
         "duration_ms": 0,
         "error": None,
@@ -1271,7 +1302,17 @@ def fetch_enterprise_portal_batch(
     base_fetcher = portal["fetcher"]
     cfg_fetcher = portal.get("_cfg_fetcher")
     if portal_key == "sitemap_jsonld":
-        wrapped = lambda col=None: base_fetcher(col, None)  # noqa: E731
+        sm_url = str(portal.get("sitemap_url") or "")
+        sm_meta = (sitemap_cache or {}).get(sm_url, {}) if isinstance(sitemap_cache, dict) else {}
+        wrapped = lambda col=None: base_fetcher(  # noqa: E731
+            col,
+            None,
+            sitemap_etag=str(sm_meta.get("etag") or ""),
+            sitemap_last_modified=str(sm_meta.get("last_modified") or ""),
+            known_urls=known_urls,
+            cache_out=cache_out,
+            status_out=status_out,
+        )
     elif base_fetcher is portal.get("_default_fetcher") and callable(cfg_fetcher):
         wrapped = lambda col=None: cfg_fetcher(col, cfg)  # noqa: E731
     else:
@@ -1285,6 +1326,10 @@ def fetch_enterprise_portal_batch(
             postings, raw_fetched = wrapped()
         batch["postings"] = postings
         batch["raw_fetched"] = raw_fetched
+        if status_out.get("status") == "not_modified":
+            batch["status"] = "not_modified"
+        if cache_out.get("url"):
+            batch["new_sitemap_meta"] = cache_out
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         if code in (429, 403):
@@ -1328,8 +1373,27 @@ def apply_enterprise_portal_batch(
     *,
     profile: Profile | None,
     cfg: "PersonalConfig | None" = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Single serialized SQLite writer transaction for ONE fetched enterprise portal batch."""
+    with DB_WRITE_LOCK:
+        return _apply_enterprise_portal_batch_unlocked(
+            session,
+            batch,
+            profile=profile,
+            cfg=cfg,
+            commit=commit,
+        )
+
+
+def _apply_enterprise_portal_batch_unlocked(
+    session: Session,
+    batch: dict[str, Any],
+    *,
+    profile: Profile | None,
+    cfg: "PersonalConfig | None" = None,
+    commit: bool = True,
+) -> dict[str, Any]:
     portal_key = batch["portal"]
     company_name = batch["company_name"]
     host = batch["host"]
@@ -1337,7 +1401,7 @@ def apply_enterprise_portal_batch(
     st = batch.get("status", "ok")
 
     if st == "cooldown":
-        record_sync_run(session, source_name=portal_key, company_name=company_name, status="cooldown", error=batch.get("error") or "")
+        record_sync_run(session, source_name=portal_key, company_name=company_name, status="cooldown", error=batch.get("error") or "", commit=commit)
         return {
             "portal": portal_key,
             "company_name": company_name,
@@ -1350,6 +1414,41 @@ def apply_enterprise_portal_batch(
             "duration_ms": int(batch.get("duration_ms") or 0),
         }
 
+    if st == "not_modified":
+        record_sync_run(
+            session,
+            source_name=portal_key,
+            company_name=company_name,
+            status="ok",
+            duration_ms=int(batch.get("duration_ms") or 0),
+            page_logs_json=collector.page_logs_json(),
+            commit=commit,
+        )
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "not_modified": True,
+            "error": None,
+            "duration_ms": int(batch.get("duration_ms") or 0),
+        }
+
+    new_sm_meta = batch.get("new_sitemap_meta")
+    if st == "ok" and isinstance(new_sm_meta, dict) and new_sm_meta.get("url"):
+        cache_key = "enterprise_sitemap_cache"
+        cur_cache = get_setting(session, cache_key, {})
+        if not isinstance(cur_cache, dict):
+            cur_cache = {}
+        cur_cache[str(new_sm_meta["url"])] = {
+            "etag": str(new_sm_meta.get("etag") or ""),
+            "last_modified": str(new_sm_meta.get("last_modified") or ""),
+        }
+        set_setting(session, cache_key, cur_cache, commit=commit)
+
     if st != "ok":
         if batch.get("cooldown_code") in (429, 403):
             trip_domain_cooldown(
@@ -1358,6 +1457,7 @@ def apply_enterprise_portal_batch(
                 status_code=int(batch["cooldown_code"]),
                 hours=int(batch.get("cooldown_hours") or 6),
                 reason=f"HTTP {batch['cooldown_code']}",
+                commit=commit,
             )
         record_sync_run(
             session,
@@ -1367,6 +1467,7 @@ def apply_enterprise_portal_batch(
             duration_ms=int(batch.get("duration_ms") or 0),
             error=batch.get("error") or "",
             page_logs_json=collector.page_logs_json(),
+            commit=commit,
         )
         return {
             "portal": portal_key,
@@ -1403,7 +1504,7 @@ def apply_enterprise_portal_batch(
                 continue
         kept.append(p)
 
-    stats = ingest_postings(session, kept, profile=profile, source_label=portal_key, collector=collector)
+    stats = ingest_postings(session, kept, profile=profile, source_label=portal_key, collector=collector, commit=commit)
     expired_count = 0
     if portal_key != "sitemap_jsonld" and len(postings) >= 1:
         miss_threshold = max(1, int(pcfg.missed_sync_expire_threshold or 2))
@@ -1445,7 +1546,10 @@ def apply_enterprise_portal_batch(
                         ej.closed_at = now_diff
                         expired_count += 1
                 session.add(ej)
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     total_filtered = pre_filtered + stats["filtered_out"]
     record_sync_run(
         session,
@@ -1461,6 +1565,7 @@ def apply_enterprise_portal_batch(
         rejection_counts=collector.counts,
         rejection_samples=collector.samples,
         page_logs_json=collector.page_logs_json(),
+        commit=commit,
     )
     return {
         "portal": portal_key,

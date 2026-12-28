@@ -102,32 +102,6 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
       className={embedded ? 'rd-embedded' : undefined}
       style={{ display: 'flex', flexDirection: 'column', gap: embedded ? 14 : 18 }}
     >
-      <style>{`
-        .rd-contact-row-1 {
-          display: grid;
-          grid-template-columns: repeat(4, minmax(0, 1fr));
-          gap: 12px;
-        }
-        .rd-contact-row-2 {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto;
-          gap: 12px;
-          align-items: end;
-          margin-top: 12px;
-        }
-        @media (max-width: 960px) {
-          .rd-contact-row-1,
-          .rd-contact-row-2 {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-          }
-        }
-        @media (max-width: 560px) {
-          .rd-contact-row-1,
-          .rd-contact-row-2 {
-            grid-template-columns: minmax(0, 1fr);
-          }
-        }
-      `}</style>
       <form onSubmit={handleAdd} className="card" style={embedded ? { padding: '14px 16px' } : undefined}>
         <h3 className="card-title" style={embedded ? { fontSize: 14, marginBottom: 10 } : undefined}>
           {embedded ? 'Add Contact' : 'Add Recruiter, Hiring Manager, or Referral'}
@@ -214,12 +188,12 @@ export function ContactsPage({ contacts, embedded = false, onRefresh, notify }: 
         <table>
           <thead>
             <tr>
-              <th>Contact</th>
-              <th>Company / Role</th>
-              <th>Type</th>
-              <th>Email</th>
-              <th>Notes</th>
-              <th style={{ width: 136 }}>Actions</th>
+              <th scope="col">Contact</th>
+              <th scope="col">Company / Role</th>
+              <th scope="col">Type</th>
+              <th scope="col">Email</th>
+              <th scope="col">Notes</th>
+              <th scope="col" style={{ width: 136 }}>Actions</th>
             </tr>
           </thead>
           <tbody>

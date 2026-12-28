@@ -274,6 +274,8 @@ export interface SourceFacet {
   label: string;
   group: string;
   count: number;
+  low_roi?: boolean;
+  warning?: string | null;
 }
 
 export interface JobsMetaResponse {
@@ -698,6 +700,61 @@ export type TaskKind =
   | 'gmail_sync'
   | 'resolve_alerts';
 
+export interface BulkApplyRequest {
+  job_ids: number[];
+  resume_id?: number | null;
+  follow_up_date?: string | null;
+  notes?: string;
+}
+
+export interface BulkApplyResponse {
+  updated: number;
+  failed: number[];
+  skipped?: number[];
+}
+
+export interface VerifyAiSummary {
+  verified?: number;
+  flagged_mismatch?: number;
+  remaining_unverified?: number;
+  errors?: string[];
+  error_count?: number;
+}
+
+export interface ReclassifySummary {
+  reclassified?: number;
+}
+
+export interface PurgeMismatchesSummary {
+  deleted_mismatches?: number;
+  kept_go_roles?: number;
+}
+
+export interface GmailSyncSummary {
+  emails_checked?: number;
+  added?: number;
+  merged?: number;
+  error?: string | null;
+  resolved?: ResolveAlertsSummary;
+}
+
+export interface ResolveAlertsSummary {
+  checked_alerts?: number;
+  upgraded_jobs_count?: number;
+  auto_added_boards?: string[];
+  skipped_service?: number;
+}
+
+export type TaskSummary =
+  | OnDemandSyncResult
+  | PruneResult
+  | VerifyAiSummary
+  | ReclassifySummary
+  | PurgeMismatchesSummary
+  | GmailSyncSummary
+  | ResolveAlertsSummary
+  | Record<string, unknown>;
+
 export interface BackendTaskStatus {
   task_id: string | null;
   kind: TaskKind;
@@ -708,7 +765,17 @@ export interface BackendTaskStatus {
   total: number;
   current_label: string;
   logs: SyncStepLog[];
-  summary: Record<string, unknown> | null;
+  kafka_run_id?: string | null;
+  kafka_expected?: number;
+  kafka_stats?: {
+    boards: number;
+    fetched: number;
+    added: number;
+    merged: number;
+    filtered_out: number;
+    errors: number;
+  };
+  summary: TaskSummary | null;
   error: string;
   started_at: string | null;
   finished_at: string | null;
@@ -723,32 +790,102 @@ export interface AiStatus {
   ollama_base_url: string;
 }
 
+export interface DueFollowUpItem extends Job {
+  is_overdue?: boolean;
+}
+
+export interface FunnelCounts {
+  discovered: number;
+  shortlisted: number;
+  applied: number;
+  callback: number;
+  interview: number;
+  offer: number;
+}
+
+export interface SourceScorecardEntry {
+  runs: number;
+  fetched: number;
+  added: number;
+  historical_added?: number;
+  merged: number;
+  filtered: number;
+  errors: number;
+  active_jobs?: number;
+  inactive_jobs?: number;
+  historical_jobs?: number;
+  ai_verified: number;
+  ai_match: number;
+  applied: number;
+  responded: number;
+  rejected?: number;
+  added_per_1k_fetched: number;
+  error_rate_pct: number;
+  ai_true_match_rate_pct: number | null;
+  avg_freshness_days: number | null;
+  callback_rate_pct: number | null;
+  rejection_rate_pct?: number | null;
+  low_roi?: boolean;
+  roi_tier?: string;
+  warning?: string | boolean | null;
+  note?: string | null;
+}
+
+export interface ResumeAbSummary {
+  assigned_variant_count: number;
+  assigned_applied: number;
+  unassigned_applied: number;
+  has_comparable_variants: boolean;
+  min_sample_met: boolean;
+  note: string;
+}
+
 export interface AnalyticsData {
   total_jobs: number;
+  inactive_jobs?: number;
   applied_count: number;
+  applied_7d?: number;
+  active_interviews?: number;
   responded_count: number;
+  callback_count?: number;
+  rejected_count?: number;
   interview_count: number;
   offer_count: number;
   response_rate: number;
+  callback_rate?: number;
+  rejection_rate?: number;
   avg_match_score: number;
+  avg_match_score_recommended?: number;
+  recommended_count?: number;
+  funnel?: FunnelCounts;
   by_status: Record<string, number>;
   by_ats: Record<string, number>;
   by_source: Record<string, number>;
   by_work_mode: Record<string, number>;
   due_follow_ups: Job[];
+  due_follow_ups_items?: DueFollowUpItem[];
+  due_follow_ups_total?: number;
+  overdue_follow_ups_count?: number;
+  upcoming_follow_ups_count?: number;
   data_health?: {
     total: number;
     full_jd_count: number;
+    teaser_jd_count?: number;
+    short_jd_count?: number;
     enriched_count: number;
+    ai_verified_count?: number;
     work_mode_known_count: number;
     evergreen_60d_count: number;
     undated_count: number;
   };
   outcome_insights?: {
-    by_resume_variant: Record<string, { applied: number; responded: number }>;
-    by_apply_window: Record<string, { applied: number; responded: number }>;
-    by_referral: Record<string, { applied: number; responded: number }>;
+    by_resume_variant: Record<string, { applied: number; responded: number; rejected?: number }>;
+    unassigned_resume_applications?: { applied: number; responded: number; rejected?: number };
+    resume_ab_summary?: ResumeAbSummary;
+    by_apply_window: Record<string, { applied: number; responded: number; rejected?: number }>;
+    by_referral: Record<string, { applied: number; responded: number; rejected?: number }>;
   };
+  source_scorecard?: Record<string, SourceScorecardEntry>;
 }
 
 export interface EmbeddingsStatus {

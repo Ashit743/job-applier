@@ -6,7 +6,16 @@ backend/__pycache__/
 .pytest_cache/
 
 # Local secrets, tokens & runtime DB artifacts (never commit!)
+.env
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
+credentials.json
+client_secret*.json
+*.pem
+*.key
 backend/data/*
 backend/data/gmail_token.json
 backend/data/backups/
@@ -27,3 +36,11 @@ frontend/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Go build outputs
+services/fetcher-go/*.exe
+services/fetcher-go/bin/
+
+# Local runtime PID & log files
+*.pid
+.*.log

@@ -1,5 +1,4 @@
-import type { CSSProperties } from 'react';
-import type { AnalyticsData } from '../types';
+import type { AnalyticsData, FunnelCounts } from '../types';
 import type { QuickFilter } from '../utils/jobFilters';
 
 export type InsightsQuickFilter = QuickFilter;
@@ -8,28 +7,6 @@ interface Props {
   analytics: AnalyticsData | null;
   onNavigatePipeline: (pill?: InsightsQuickFilter) => void;
   onNavigateApplications: () => void;
-}
-
-interface SourceScorecardEntry {
-  runs: number;
-  fetched: number;
-  added: number;
-  merged: number;
-  filtered: number;
-  errors: number;
-  ai_verified: number;
-  ai_match: number;
-  applied: number;
-  responded: number;
-  added_per_1k_fetched: number;
-  error_rate_pct: number;
-  ai_true_match_rate_pct: number | null;
-  avg_freshness_days: number | null;
-  callback_rate_pct: number | null;
-  warning?: string | boolean | null;
-  low_roi?: boolean;
-  roi_status?: string | null;
-  note?: string | null;
 }
 
 const OUTCOME_MIN_N = 5;
@@ -132,46 +109,7 @@ function formatLabel(key: string, map: Record<string, string> = LABEL_MAP): stri
     const sLabel = sub ? formatLabel(sub, map) : '';
     return sLabel ? `${pLabel} · ${sLabel}` : pLabel;
   }
-  return key
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function asOptionalNumber(raw: Record<string, unknown>, key: string): number | undefined {
-  const val = raw[key];
-  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
-}
-
-function asScorecard(raw: Record<string, unknown>): Record<string, SourceScorecardEntry> {
-  const sc = raw.source_scorecard;
-  if (!sc || typeof sc !== 'object' || Array.isArray(sc)) return {};
-  const out: Record<string, SourceScorecardEntry> = {};
-  for (const [k, v] of Object.entries(sc as Record<string, unknown>)) {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
-    const item = v as Record<string, unknown>;
-    out[k] = {
-      runs: typeof item.runs === 'number' ? item.runs : 0,
-      fetched: typeof item.fetched === 'number' ? item.fetched : 0,
-      added: typeof item.added === 'number' ? item.added : 0,
-      merged: typeof item.merged === 'number' ? item.merged : 0,
-      filtered: typeof item.filtered === 'number' ? item.filtered : 0,
-      errors: typeof item.errors === 'number' ? item.errors : 0,
-      ai_verified: typeof item.ai_verified === 'number' ? item.ai_verified : 0,
-      ai_match: typeof item.ai_match === 'number' ? item.ai_match : 0,
-      applied: typeof item.applied === 'number' ? item.applied : 0,
-      responded: typeof item.responded === 'number' ? item.responded : 0,
-      added_per_1k_fetched: typeof item.added_per_1k_fetched === 'number' ? item.added_per_1k_fetched : 0,
-      error_rate_pct: typeof item.error_rate_pct === 'number' ? item.error_rate_pct : 0,
-      ai_true_match_rate_pct: typeof item.ai_true_match_rate_pct === 'number' ? item.ai_true_match_rate_pct : null,
-      avg_freshness_days: typeof item.avg_freshness_days === 'number' ? item.avg_freshness_days : null,
-      callback_rate_pct: typeof item.callback_rate_pct === 'number' ? item.callback_rate_pct : null,
-      warning: typeof item.warning === 'string' || typeof item.warning === 'boolean' ? item.warning : null,
-      low_roi: typeof item.low_roi === 'boolean' ? item.low_roi : undefined,
-      roi_status: typeof item.roi_status === 'string' ? item.roi_status : null,
-      note: typeof item.note === 'string' ? item.note : null,
-    };
-  }
-  return out;
+  return key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 interface BarCardProps {
@@ -254,29 +192,13 @@ function OutcomeBucketGroup({ heading, buckets, labelMap, minN = OUTCOME_MIN_N }
     const readinessText = `${heading}: ${totalApplied}/${minN} logged — needs ${needed} more application${needed === 1 ? '' : 's'} for signal.`;
     if (entries.length === 0) {
       return (
-        <div
-          className="rd-muted tabular"
-          style={{
-            fontSize: 12.5,
-            padding: '8px 12px',
-            borderRadius: 'var(--radius-sm)',
-            background: 'var(--surface-alt)',
-            border: '1px solid var(--rd-hairline)',
-          }}
-        >
+        <div className="rd-inset rd-muted tabular" style={{ fontSize: 12.5 }}>
           {readinessText}
         </div>
       );
     }
     return (
-      <details
-        style={{
-          padding: '8px 12px',
-          borderRadius: 'var(--radius-sm)',
-          background: 'var(--surface-alt)',
-          border: '1px solid var(--rd-hairline)',
-        }}
-      >
+      <details className="rd-inset">
         <summary className="rd-muted tabular" style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 500 }}>
           {readinessText}
         </summary>
@@ -335,17 +257,6 @@ function OutcomeBucketGroup({ heading, buckets, labelMap, minN = OUTCOME_MIN_N }
   );
 }
 
-const kpiButtonStyle: CSSProperties = {
-  textAlign: 'left',
-  cursor: 'pointer',
-  color: 'inherit',
-  font: 'inherit',
-  width: '100%',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 4,
-};
-
 export function InsightsPage({
   analytics,
   onNavigatePipeline,
@@ -355,14 +266,14 @@ export function InsightsPage({
     return (
       <div className="rd-insights">
         <div className="rd-card">
-          <div className="rd-empty">Loading insights...</div>
+          <div className="rd-empty">Loading insights…</div>
         </div>
       </div>
     );
   }
 
-  const raw = analytics as unknown as Record<string, unknown>;
   const appliedCount = analytics.applied_count ?? 0;
+  const applied7d = analytics.applied_7d ?? 0;
   const closedApplied =
     (analytics.by_status.rejected ?? 0) +
     (analytics.by_status.ghosted ?? 0) +
@@ -374,158 +285,144 @@ export function InsightsPage({
     (analytics.by_status.screening ?? 0) +
     (analytics.by_status.interview ?? 0) +
     (analytics.by_status.offer ?? 0);
+  const callbackCount = analytics.callback_count ?? fallbackCallbackCount;
   const callbackRate =
-    asOptionalNumber(raw, 'callback_rate') ??
-    (appliedCount > 0 ? Math.round((fallbackCallbackCount / appliedCount) * 1000) / 10 : 0);
-  const callbackCount = asOptionalNumber(raw, 'callback_count') ?? fallbackCallbackCount;
+    analytics.callback_rate ??
+    (appliedCount > 0 ? Math.round((callbackCount / appliedCount) * 1000) / 10 : 0);
 
-  const fallbackRejectionCount = analytics.by_status.rejected ?? 0;
-  const rejectionRate =
-    asOptionalNumber(raw, 'rejection_rate') ??
-    (appliedCount > 0 ? Math.round((fallbackRejectionCount / appliedCount) * 1000) / 10 : 0);
-  const rejectionCount = asOptionalNumber(raw, 'rejection_count') ?? fallbackRejectionCount;
+  const activeInterviews = analytics.active_interviews ?? (analytics.by_status.interview ?? 0);
+  const followUpsDue = analytics.due_follow_ups_total ?? analytics.due_follow_ups.length;
+  const overdueFollowUps = analytics.overdue_follow_ups_count ?? 0;
+  const avgMatchRec = analytics.avg_match_score_recommended;
+  const rejectionRate = analytics.rejection_rate ?? 0;
 
-  const avgMatchRec = asOptionalNumber(raw, 'avg_match_score_recommended');
-  const avgMatchDisplay = avgMatchRec ?? analytics.avg_match_score;
+  const funnel: FunnelCounts = analytics.funnel ?? {
+    discovered: analytics.total_jobs,
+    shortlisted:
+      (analytics.by_status.shortlisted ?? 0) +
+      (analytics.by_status.tailored ?? 0) +
+      appliedCount,
+    applied: appliedCount,
+    callback: callbackCount,
+    interview: analytics.interview_count,
+    offer: analytics.offer_count,
+  };
+  const funnelBase = Math.max(1, funnel.discovered);
+  const funnelSteps: Array<{ key: keyof FunnelCounts; label: string; value: number }> = [
+    { key: 'discovered', label: 'Discovered', value: funnel.discovered },
+    { key: 'shortlisted', label: 'Shortlisted', value: funnel.shortlisted },
+    { key: 'applied', label: 'Applied', value: funnel.applied },
+    { key: 'callback', label: 'Callback', value: funnel.callback },
+    { key: 'interview', label: 'Interview', value: funnel.interview },
+    { key: 'offer', label: 'Offer', value: funnel.offer },
+  ];
 
   const dh = analytics.data_health;
   const dhTotal = Math.max(1, dh?.total ?? 0);
+  const hasTierBreakdown = typeof dh?.teaser_jd_count === 'number' || typeof dh?.short_jd_count === 'number';
   const sourceTotal = Object.values(analytics.by_source ?? {}).reduce((a, b) => a + b, 0);
-  const scorecardEntries = Object.entries(asScorecard(raw));
+  const scorecardEntries = Object.entries(analytics.source_scorecard ?? {});
 
   return (
     <div className="rd-insights">
-      <style>{`
-        .rd-insights-kpis-balanced {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(134px, 1fr));
-          gap: 12px;
-        }
-        .rd-insights-kpi-btn {
-          transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
-        }
-        .rd-insights-kpi-btn:hover {
-          border-color: var(--primary);
-          background: var(--surface-alt);
-        }
-        .rd-insights-kpi-btn:focus-visible {
-          outline: none;
-          border-color: var(--primary);
-          box-shadow: var(--focus-ring);
-        }
-        .rd-insights-col-stack {
-          display: flex;
-          flex-direction: column;
-          gap: 14px;
-          min-width: 0;
-        }
-        @media (max-width: 640px) {
-          .rd-insights-kpis-balanced {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-          }
-        }
-      `}</style>
-
-      {/* Balanced KPI Row */}
-      <div className="rd-insights-kpis-balanced" role="region" aria-label="Pipeline metrics">
+      {/* Outcome-first balanced 4-column KPI row */}
+      <div className="rd-insights-kpis-4" role="region" aria-label="Outcome metrics">
         <button
           type="button"
           className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
-          onClick={() => onNavigatePipeline('all')}
-        >
-          <span className="rd-muted">Total Tracked</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600 }}>
-            {analytics.total_jobs}
-          </span>
-          <span className="rd-muted" style={{ fontSize: 11.5 }}>View all roles</span>
-        </button>
-
-        <button
-          type="button"
-          className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
           onClick={onNavigateApplications}
         >
-          <span className="rd-muted">Applied</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600 }}>
-            {appliedCount}
+          <span className="rd-muted">Applied (7d)</span>
+          <span className="tabular" style={{ fontSize: 24, fontWeight: 600 }}>
+            {applied7d}
           </span>
           <span className="rd-muted tabular" style={{ fontSize: 11.5 }}>
-            {activeApplied} active · {closedApplied} closed
+            {appliedCount} total · {activeApplied} active
           </span>
         </button>
 
         <button
           type="button"
           className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
           onClick={onNavigateApplications}
         >
-          <span className="rd-muted">Callback Rate</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600, color: callbackRate > 0 ? 'var(--success)' : undefined }}>
+          <span className="rd-muted">Callback %</span>
+          <span
+            className="tabular"
+            style={{ fontSize: 24, fontWeight: 600, color: callbackRate > 0 ? 'var(--success)' : undefined }}
+          >
             {callbackRate}%
           </span>
           <span className="rd-muted tabular" style={{ fontSize: 11.5 }}>
-            {callbackCount} of {appliedCount} advanced
+            {callbackCount}/{appliedCount} · {rejectionRate}% rejected
           </span>
         </button>
 
         <button
           type="button"
           className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
           onClick={onNavigateApplications}
         >
-          <span className="rd-muted">Rejection Rate</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600, color: rejectionRate > 0 ? 'var(--danger)' : undefined }}>
-            {rejectionRate}%
+          <span className="rd-muted">Active Interviews</span>
+          <span className="tabular" style={{ fontSize: 24, fontWeight: 600 }}>
+            {activeInterviews}
           </span>
           <span className="rd-muted tabular" style={{ fontSize: 11.5 }}>
-            {rejectionCount} of {appliedCount} rejected
+            {analytics.offer_count} offer{analytics.offer_count === 1 ? '' : 's'}
           </span>
         </button>
 
         <button
           type="button"
           className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
           onClick={onNavigateApplications}
         >
-          <span className="rd-muted">Interviews</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600 }}>
-            {analytics.interview_count}
+          <span className="rd-muted">Follow-ups Due</span>
+          <span
+            className="tabular"
+            style={{ fontSize: 24, fontWeight: 600, color: overdueFollowUps > 0 ? 'var(--danger)' : undefined }}
+          >
+            {followUpsDue}
           </span>
-          <span className="rd-muted" style={{ fontSize: 11.5 }}>Active &amp; past rounds</span>
+          <span className="rd-muted tabular" style={{ fontSize: 11.5 }}>
+            {overdueFollowUps > 0 ? `${overdueFollowUps} overdue` : 'All caught up'}
+          </span>
         </button>
+      </div>
 
-        <button
-          type="button"
-          className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
-          onClick={onNavigateApplications}
-        >
-          <span className="rd-muted">Offers</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600 }}>
-            {analytics.offer_count}
-          </span>
-          <span className="rd-muted" style={{ fontSize: 11.5 }}>Final stage</span>
-        </button>
-
-        <button
-          type="button"
-          className="rd-card rd-insights-kpi-btn"
-          style={kpiButtonStyle}
-          onClick={() => onNavigatePipeline('recommended')}
-        >
-          <span className="rd-muted">Avg Match</span>
-          <span className="tabular" style={{ fontSize: 22, fontWeight: 600 }}>
-            {avgMatchDisplay}%
-          </span>
-          <span className="rd-muted" style={{ fontSize: 11.5 }}>
-            {avgMatchRec !== undefined ? 'Recommended roles' : 'Open recommended'}
-          </span>
-        </button>
+      {/* Compact Conversion Funnel */}
+      <div className="rd-card">
+        <div className="rd-card-header">
+          <h3 className="rd-section-title" style={{ margin: 0 }}>Conversion Funnel</h3>
+          <button
+            type="button"
+            className="btn-link tabular"
+            style={{ fontSize: 12, textDecoration: 'none' }}
+            onClick={() => onNavigatePipeline('recommended')}
+          >
+            {analytics.total_jobs} tracked · Avg Chance {avgMatchRec ?? analytics.avg_match_score}%
+          </button>
+        </div>
+        <div className="rd-funnel" role="list" aria-label="Application conversion funnel">
+          {funnelSteps.map((step, i) => {
+            const pct = Math.round((step.value / funnelBase) * 1000) / 10;
+            const fillPct = step.value === 0 ? 0 : Math.max(4, Math.round((step.value / funnelBase) * 100));
+            return (
+              <div key={step.key} className="rd-funnel-step" role="listitem">
+                <span className="rd-muted" style={{ fontSize: 11.5 }}>
+                  {i > 0 ? '→ ' : ''}{step.label}
+                </span>
+                <strong className="tabular" style={{ fontSize: 18 }}>{step.value}</strong>
+                <div className="rd-bar-track" style={{ height: 5 }}>
+                  <div className={`rd-bar-fill ${step.key === 'offer' || step.key === 'interview' || step.key === 'callback' ? 'accent' : ''}`} style={{ width: `${fillPct}%` }} />
+                </div>
+                <span className="rd-muted tabular" style={{ fontSize: 11 }}>
+                  {i === 0 ? '100%' : `${pct}%`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Balanced Breakdown Charts Grid */}
@@ -579,17 +476,42 @@ export function InsightsPage({
           ) : (
             <div className="rd-bar-list">
               <div className="rd-bar-row">
-                <span className="rd-bar-label">Full JDs</span>
+                <span className="rd-bar-label">Full (≥1000c)</span>
                 <div className="rd-bar-track">
                   <div
-                    className="rd-bar-fill"
+                    className="rd-bar-fill accent"
                     style={{ width: `${Math.round((dh.full_jd_count / dhTotal) * 100)}%` }}
                   />
                 </div>
-                <span className="rd-bar-count tabular">
+                <span className="rd-bar-count rd-bar-count-wide tabular">
                   {dh.full_jd_count}/{dh.total}
                 </span>
               </div>
+
+              {hasTierBreakdown && (
+                <>
+                  <div className="rd-bar-row">
+                    <span className="rd-bar-label">Teaser (300–999c)</span>
+                    <div className="rd-bar-track">
+                      <div
+                        className="rd-bar-fill"
+                        style={{ width: `${Math.round(((dh.teaser_jd_count ?? 0) / dhTotal) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="rd-bar-count tabular">{dh.teaser_jd_count ?? 0}</span>
+                  </div>
+                  <div className="rd-bar-row">
+                    <span className="rd-bar-label">Short (&lt;300c)</span>
+                    <div className="rd-bar-track">
+                      <div
+                        className="rd-bar-fill muted"
+                        style={{ width: `${Math.round(((dh.short_jd_count ?? 0) / dhTotal) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="rd-bar-count tabular">{dh.short_jd_count ?? 0}</span>
+                  </div>
+                </>
+              )}
 
               <div className="rd-bar-row">
                 <span className="rd-bar-label">Work Mode Known</span>
@@ -599,7 +521,7 @@ export function InsightsPage({
                     style={{ width: `${Math.round((dh.work_mode_known_count / dhTotal) * 100)}%` }}
                   />
                 </div>
-                <span className="rd-bar-count tabular">
+                <span className="rd-bar-count rd-bar-count-wide tabular">
                   {dh.work_mode_known_count}/{dh.total}
                 </span>
               </div>
@@ -670,15 +592,15 @@ export function InsightsPage({
             <table style={{ minWidth: 680 }}>
               <thead>
                 <tr>
-                  <th>Source</th>
-                  <th style={{ textAlign: 'right' }}>Runs</th>
-                  <th style={{ textAlign: 'right' }}>Fetched</th>
-                  <th style={{ textAlign: 'right' }}>Added</th>
-                  <th style={{ textAlign: 'right' }}>Yield / 1k</th>
-                  <th style={{ textAlign: 'right' }}>Errors</th>
-                  <th style={{ textAlign: 'right' }}>AI Match</th>
-                  <th style={{ textAlign: 'right' }}>Avg Age</th>
-                  <th style={{ textAlign: 'right' }}>Callbacks</th>
+                  <th scope="col">Source</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Runs</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Fetched</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Added</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Yield / 1k</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Errors</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>AI Match</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Avg Age</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>Callbacks</th>
                 </tr>
               </thead>
               <tbody>
@@ -687,7 +609,6 @@ export function InsightsPage({
                   const isHighError = entry.error_rate_pct >= 25;
                   const isLowRoi =
                     entry.low_roi === true ||
-                    entry.roi_status === 'low_roi' ||
                     (srcKey === 'jsearch' && entry.fetched >= 20 && entry.added_per_1k_fetched < 10);
                   const isJibeWarn = srcKey === 'jibe_official' && (entry.errors > 0 || hasExplicitWarning);
                   const warningText =
@@ -707,7 +628,7 @@ export function InsightsPage({
                               style={{
                                 background: 'var(--danger-soft)',
                                 color: 'var(--danger)',
-                                fontSize: 10.5,
+                                fontSize: 'var(--text-xs)',
                                 padding: '2px 7px',
                               }}
                             >
@@ -721,7 +642,7 @@ export function InsightsPage({
                               style={{
                                 background: 'var(--warning-soft)',
                                 color: 'var(--warning)',
-                                fontSize: 10.5,
+                                fontSize: 'var(--text-xs)',
                                 padding: '2px 7px',
                               }}
                             >

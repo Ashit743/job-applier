@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "RawPosting": {
+      "properties": {
+        "apply_url": {
+          "title": "Apply Url",
+          "type": "string"
+        },
+        "ats_type": {
+          "default": "",
+          "title": "Ats Type",
+          "type": "string"
+        },
+        "command_id": {
+          "default": "",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "company_name": {
+          "title": "Company Name",
+          "type": "string"
+        },
+        "date_posted": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Posted"
+        },
+        "external_id": {
+          "default": "",
+          "title": "External Id",
+          "type": "string"
+        },
+        "jd_raw": {
+          "default": "",
+          "title": "Jd Raw",
+          "type": "string"
+        },
+        "location": {
+          "default": "",
+          "title": "Location",
+          "type": "string"
+        },
+        "location_confidence": {
+          "default": "",
+          "title": "Location Confidence",
+          "type": "string"
+        },
+        "primary_apply_kind": {
+          "default": "direct_ats",
+          "title": "Primary Apply Kind",
+          "type": "string"
+        },
+        "salary_text": {
+          "default": "",
+          "title": "Salary Text",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source_name": {
+          "title": "Source Name",
+          "type": "string"
+        },
+        "source_url": {
+          "default": "",
+          "title": "Source Url",
+          "type": "string"
+        },
+        "sub_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sub Source"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "valid_through": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid Through"
+        },
+        "work_mode": {
+          "default": "unknown",
+          "title": "Work Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_name",
+        "company_name",
+        "title",
+        "apply_url"
+      ],
+      "title": "RawPosting",
+      "type": "object"
+    }
+  },
+  "$id": "https://rolesignal.local/contracts/v1/FetchBatchResult.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "command_id": {
+      "title": "Command Id",
+      "type": "string"
+    },
+    "company_name": {
+      "title": "Company Name",
+      "type": "string"
+    },
+    "cooldown_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cooldown Code"
+    },
+    "cooldown_hours": {
+      "default": 6,
+      "title": "Cooldown Hours",
+      "type": "integer"
+    },
+    "duration_ms": {
+      "default": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "error": {
+      "default": "",
+      "title": "Error",
+      "type": "string"
+    },
+    "error_type": {
+      "default": "",
+      "title": "Error Type",
+      "type": "string"
+    },
+    "host": {
+      "title": "Host",
+      "type": "string"
+    },
+    "new_etag": {
+      "default": "",
+      "title": "New Etag",
+      "type": "string"
+    },
+    "new_last_modified": {
+      "default": "",
+      "title": "New Last Modified",
+      "type": "string"
+    },
+    "postings": {
+      "items": {
+        "$ref": "#/$defs/RawPosting"
+      },
+      "title": "Postings",
+      "type": "array"
+    },
+    "raw_fetched": {
+      "default": 0,
+      "title": "Raw Fetched",
+      "type": "integer"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_name": {
+      "title": "Source Name",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "not_modified",
+        "cooldown",
+        "rate_limited",
+        "error"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "target_type": {
+      "enum": [
+        "ats_board",
+        "enterprise_portal",
+        "sitemap_jsonld",
+        "enrich_jd",
+        "liveness_check",
+        "probe_ats"
+      ],
+      "title": "Target Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command_id",
+    "run_id",
+    "target_type",
+    "source_name",
+    "company_name",
+    "host",
+    "status"
+  ],
+  "title": "FetchBatchResult",
+  "type": "object"
+}

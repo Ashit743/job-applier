@@ -8,9 +8,8 @@ from sqlmodel import Session, select
 from ..database import get_session
 from ..models import AnswerBankItem, Application, Job, Profile, ResumeVariant, SyncRun, VALID_ATS_TYPES, VALID_JOB_STATUSES
 from ..schemas import AnswerBankRead, AutofillPayload
+from ..serializers import job_to_read, profile_to_read, resume_to_read
 from ..services.tailoring import get_llm_status
-from .jobs import job_to_read
-from .profile import profile_to_read, resume_to_read
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -64,7 +63,9 @@ def _scorecard_source_key(j: Job) -> str:
 def _is_recommended_job(j: Job, md: dict[str, Any]) -> bool:
     if not j.is_active or j.listing_closed:
         return False
-    if j.status in APPLIED_OR_BEYOND or j.status == "skipped":
+    if j.status != "discovered":
+        return False
+    if len((j.jd_raw or "").strip()) < 300:
         return False
     if (j.company_type or "") not in {"gcc", "established_product"}:
         return False
@@ -142,11 +143,27 @@ def get_analytics(session: Session = Depends(get_session)) -> dict[str, Any]:
     work_mode_counts = Counter(j.work_mode for j in jobs)
 
     applied_count = sum(1 for j in jobs if j.status in APPLIED_OR_BEYOND)
+    applied_7d = sum(
+        1
+        for j in jobs
+        if j.status in APPLIED_OR_BEYOND
+        and j.applied_at is not None
+        and _to_utc(j.applied_at) >= now - timedelta(days=7)
+    )
+    active_interviews = status_counts.get("interview", 0)
     callback_count = sum(1 for j in jobs if j.status in CALLBACK_STAGES)
     rejected_count = status_counts.get("rejected", 0)
     responded_count = callback_count
     interview_count = sum(1 for j in jobs if j.status in {"interview", "offer"})
     offer_count = status_counts.get("offer", 0)
+    funnel = {
+        "discovered": status_counts.get("discovered", 0),
+        "shortlisted": status_counts.get("shortlisted", 0) + status_counts.get("tailored", 0),
+        "applied": applied_count,
+        "callback": callback_count,
+        "interview": interview_count,
+        "offer": offer_count,
+    }
 
     avg_score = round(sum(j.match_score for j in jobs) / len(jobs), 1) if jobs else 0.0
     callback_rate = round((callback_count / applied_count) * 100, 1) if applied_count else 0.0
@@ -354,6 +371,9 @@ def get_analytics(session: Session = Depends(get_session)) -> dict[str, Any]:
         "total_jobs": len(jobs),
         "inactive_jobs": inactive_jobs,
         "applied_count": applied_count,
+        "applied_7d": applied_7d,
+        "active_interviews": active_interviews,
+        "funnel": funnel,
         "responded_count": responded_count,
         "callback_count": callback_count,
         "rejected_count": rejected_count,

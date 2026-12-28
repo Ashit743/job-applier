@@ -5,7 +5,7 @@ import httpx
 from sqlmodel import Session
 
 from ..models import Company
-from .http_utils import safe_http_get
+from .http_utils import NEVER_FETCH_HOSTS, safe_http_get
 from .ingestion import ensure_public_http_url, is_domain_in_cooldown, trip_domain_cooldown
 
 ATS_LINK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -39,7 +39,14 @@ def probe_secondary_ats_slug(slug: str, client: httpx.Client) -> list[tuple[str,
     found: list[tuple[str, int, str]] = []
     for ats, url in probes:
         try:
-            r = client.get(url, timeout=5.0, follow_redirects=False)
+            r = safe_http_get(
+                client,
+                url,
+                max_redirects=0,
+                blocked_hosts=NEVER_FETCH_HOSTS,
+                url_validator=ensure_public_http_url,
+                timeout=5.0,
+            )
             if r.status_code != 200:
                 continue
             cnt = 0

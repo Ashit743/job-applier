@@ -148,7 +148,7 @@ export function KanbanBoard({
               }}
               onDrop={(e) => handleDrop(e, status)}
             >
-              <div className="kanban-col-head" style={{ borderTopColor: meta.colorVar }}>
+              <div className="kanban-col-head">
                 <span className="kanban-head-left">
                   {meta.label}
                 </span>
@@ -160,13 +160,11 @@ export function KanbanBoard({
                   const isGo = isGoTrackJob(job);
                   const chance = job.match_details?.acceptance_score ?? job.match_score;
                   const due = getDueBadge(job.follow_up_at);
-                  const prioClass = isGo
-                    ? 'prio-go'
-                    : chance >= 75
-                      ? 'prio-high'
-                      : chance >= 55
-                        ? 'prio-mid'
-                        : '';
+                  const prioClass = due?.overdue
+                    ? 'prio-overdue'
+                    : isGo
+                      ? 'prio-go'
+                      : '';
                   return (
                     <div
                       key={job.id}
@@ -206,25 +204,25 @@ export function KanbanBoard({
                             style={{
                               background: due.overdue ? 'var(--danger-soft)' : 'var(--warning-soft)',
                               color: due.overdue ? 'var(--danger)' : 'var(--warning)',
-                              fontSize: 10.5,
+                              fontSize: 'var(--text-xs)',
                               padding: '2px 7px',
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: 4,
                             }}
                           >
-                            <Clock size={10} />
+                            <Clock size={11} aria-hidden="true" />
                             {due.label}
                           </span>
                         </div>
                       )}
                       <div className="kanban-card-foot">
                         <div className="kanban-card-tags">
-                          <AtsBadge ats={job.ats_type} />
+                          <AtsBadge ats={job.ats_type} mono />
                           {job.enrichment?.healthcare_edge && (
                             <span
                               className="badge"
-                              style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 10, padding: '2px 7px' }}
+                              style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 'var(--text-xs)', padding: '2px 7px' }}
                             >
                               Health
                             </span>
@@ -232,18 +230,48 @@ export function KanbanBoard({
                           {isGo && (
                             <span
                               className="badge"
-                              style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 10, padding: '2px 7px' }}
+                              style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 'var(--text-xs)', padding: '2px 7px' }}
                             >
                               Go
                             </span>
                           )}
                         </div>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }} title={`Acceptability Chance: ${chance}% · Rule Fit: ${job.match_score}%`}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }} title={`Chance: ${chance}% · Fit: ${job.match_score}%`}>
                           <ScorePill score={chance} blocked={job.match_details?.blocked} />
                           <span className="kanban-avatar" title={job.company_name}>
                             {companyInitials(job.company_name)}
                           </span>
                         </div>
+                      </div>
+                      <div
+                        style={{ marginTop: 8, paddingTop: 7, borderTop: '1px solid var(--rd-hairline)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <label htmlFor={`kb-move-${job.id}`} className="rd-sr-only">
+                          Move {job.title} to stage
+                        </label>
+                        <select
+                          id={`kb-move-${job.id}`}
+                          aria-label={`Move ${job.title} at ${job.company_name} to stage`}
+                          value={job.status}
+                          onChange={(e) => {
+                            const next = e.target.value as JobStatus;
+                            if (next === job.status) return;
+                            if (next === 'applied' && onRequestMarkApplied) {
+                              onRequestMarkApplied(job);
+                              return;
+                            }
+                            onMoveStatus(job.id, next);
+                          }}
+                          style={{ height: 26, fontSize: 11.5, padding: '0 24px 0 8px', width: '100%' }}
+                        >
+                          {columns.map((s) => (
+                            <option key={s} value={s}>
+                              {getStatusMeta(s).label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
                   );

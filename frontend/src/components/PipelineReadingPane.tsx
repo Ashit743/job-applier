@@ -15,7 +15,7 @@ import { api } from '../api';
 import type { Contact, Job, JobDetail, JobStatus, ResumeVariant } from '../types';
 import { safeHttpUrl, safeMailtoHref, buildReferralSearchUrl } from '../utils/urls';
 import { formatShortDate, formatAge } from '../utils/dates';
-import { getScoreTone, getStatusMeta, normalizeJdToParagraphs } from '../utils/jobMeta';
+import { getScoreBadgeStyle, getStatusMeta, normalizeJdToParagraphs } from '../utils/jobMeta';
 import { AtsBadge } from './StatusBadge';
 import { JobDecisionStrip, getJobJdLength } from './job/JobDecisionStrip';
 import { ThinJdCallout } from './job/ThinJdCallout';
@@ -67,13 +67,6 @@ function renderHighlightedText(text: string, regex: RegExp | null, keyPrefix: st
       part
     ),
   );
-}
-
-function getScoreBadgeColors(score: number): { color: string; bg: string } {
-  const tone = getScoreTone(score);
-  if (tone === 'high') return { color: 'var(--success)', bg: 'var(--success-soft)' };
-  if (tone === 'mid') return { color: 'var(--warning)', bg: 'var(--warning-soft)' };
-  return { color: 'var(--danger)', bg: 'var(--danger-soft)' };
 }
 
 function formatFreshness(job: Job): string {
@@ -204,7 +197,7 @@ export function PipelineReadingPane({
   }
 
   const chance = headerJob ? (headerJob.match_details?.acceptance_score ?? headerJob.match_score) : 0;
-  const chanceTone = getScoreBadgeColors(chance);
+  const chanceStyle = getScoreBadgeStyle(chance, headerJob?.match_details?.blocked);
   const applyUrl = headerJob ? safeHttpUrl(headerJob.apply_url || headerJob.canonical_url) : null;
   const referralUrl = headerJob
     ? safeHttpUrl(buildReferralSearchUrl(headerJob.company_name, headerJob.enrichment?.referral_search_url))
@@ -215,8 +208,8 @@ export function PipelineReadingPane({
 
   const scoreTooltip = headerJob
     ? [
-        `Best Chance: ${chance}%`,
-        `Rule: ${headerJob.match_details?.rule_score ?? headerJob.match_score}%`,
+        `Chance: ${chance}%`,
+        `Fit: ${headerJob.match_score}%`,
         headerJob.match_details?.ai_verdict
           ? `AI: ${headerJob.match_details.ai_verdict.is_true_match ? 'Match' : 'Mismatch'} (${headerJob.match_details.ai_verdict.fit_score}%)`
           : null,
@@ -329,7 +322,7 @@ export function PipelineReadingPane({
                 {headerJob.listing_closed && (
                   <span
                     className="badge"
-                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10.5 }}
+                    style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 'var(--text-xs)' }}
                   >
                     Listing Closed
                   </span>
@@ -356,17 +349,17 @@ export function PipelineReadingPane({
                 textAlign: 'right',
                 padding: '6px 10px',
                 borderRadius: 10,
-                background: chanceTone.bg,
-                color: chanceTone.color,
-                minWidth: 74,
+                background: chanceStyle.background,
+                color: chanceStyle.color,
+                minWidth: 78,
               }}
               title={scoreTooltip}
             >
               <div className="tabular" style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.1 }}>
-                {chance}%
+                {headerJob.match_details?.blocked ? 'Blocked' : `${chance}%`}
               </div>
-              <div className="tabular" style={{ fontSize: 10.5, fontWeight: 500, opacity: 0.88, marginTop: 1 }}>
-                Match {headerJob.match_score}%
+              <div className="tabular" style={{ fontSize: 'var(--text-xs)', fontWeight: 500, opacity: 0.9, marginTop: 1 }}>
+                Chance · Fit {headerJob.match_score}%
               </div>
             </div>
           </div>

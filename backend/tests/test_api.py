@@ -221,7 +221,7 @@ def test_full_api_lifecycle() -> None:
         tailor = client.post(f"/api/jobs/{job_id}/tailor")
         assert tailor.status_code == 200
         tp = tailor.json()
-        assert tp["mode"] == "grounded_local"
+        assert tp["mode"] == "template"
         assert "Backend Engineer" in tp["cover_letter"]
         html_res = client.get(f"/api/jobs/{job_id}/tailored-resume")
         assert html_res.status_code == 200

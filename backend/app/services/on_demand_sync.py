@@ -7,12 +7,13 @@ import queue
 import threading
 import time
 from typing import Any, Callable, Iterator
+import uuid
 import httpx
 from sqlmodel import Session, select
 
-from ..database import backup_sqlite_db
+from ..database import DB_WRITE_LOCK, backup_sqlite_db
 from ..models import Company, DomainCooldown, Job, Profile, SavedQuery, SyncRun, utcnow
-from .app_config import get_personal_config
+from .app_config import get_personal_config, get_setting
 from .aggregators import (
     apply_jsearch_auto_paced_batch,
     apply_saved_query_batch,
@@ -28,6 +29,13 @@ from .ats_sync import (
     apply_company_board_batch,
     async_fetch_company_board,
     sync_company_jobs,
+)
+from .ai_verify_service import (
+    ai_priority_key as _ai_priority_key,
+    apply_ai_verdict,
+    eligible_ai_queue,
+    is_gemini_in_cooldown,
+    trip_gemini_cooldown,
 )
 from .alert_resolver import resolve_alert_jobs
 from .auto_discovery import auto_audit_registries, auto_promote_from_jobs
@@ -51,6 +59,14 @@ from .http_utils import HostRateLimiter, create_async_http_client
 from .ingestion import prune_noop_sync_runs, prune_raw_ingestion_events, record_sync_run
 from .jd_enricher import enrich_thin_jobs
 from .scoring import ENG_TITLE_KEYWORDS, is_bad_apply_domain, is_go_role, is_hard_mismatch_jd, score_job
+from .sync_dispatcher import (
+    ats_snaps_to_request,
+    build_sync_dispatcher,
+    enterprise_portals_to_request,
+    get_fetch_backend,
+    result_to_ats_batch,
+    result_to_enterprise_batch,
+)
 
 DEFAULT_ENG_TITLE_KEYWORDS = list(ENG_TITLE_KEYWORDS)
 
@@ -72,10 +88,24 @@ def _is_provider_configured(provider: str) -> bool:
     return False
 
 
+def _shutdown_pool_bounded(pool: ThreadPoolExecutor | None, *, cancelled: bool, timeout_secs: float = 10.0) -> None:
+    if pool is None:
+        return
+    if cancelled:
+        pool.shutdown(wait=False, cancel_futures=True)
+        return
+    t = threading.Thread(target=lambda: pool.shutdown(wait=True), daemon=True, name="pool-shutdown-join")
+    t.start()
+    t.join(timeout=timeout_secs)
+    if t.is_alive():
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def prune_stale_jobs(session: Session, *, max_age_days: int = 21) -> dict[str, Any]:
     """Delete inactive, expired, or genuinely stale untouched jobs (with rolling WAL-safe backup first)."""
     now = utcnow()
     cutoff_agg = now - timedelta(days=max(1, max_age_days))
+    cutoff_agg_undated = now - timedelta(days=max(45, max_age_days))
     cutoff_agg_hard = now - timedelta(days=max(1, max_age_days * 2))
     cutoff_direct = now - timedelta(days=max(90, max_age_days))
     jobs = session.exec(select(Job)).all()
@@ -86,44 +116,48 @@ def prune_stale_jobs(session: Session, *, max_age_days: int = 21) -> dict[str, A
     deleted_old = 0
     deleted_titles: list[str] = []
 
-    for job in jobs:
-        if job.status not in PRUNABLE_STATUSES:
-            continue
+    with DB_WRITE_LOCK:
+        for job in jobs:
+            if job.status not in PRUNABLE_STATUSES:
+                continue
 
-        reason = ""
-        if job.is_active is False:
-            reason = "inactive"
-        else:
-            valid_through = _ensure_tz(job.valid_through)
-            if valid_through and valid_through < now:
-                reason = "expired"
+            reason = ""
+            if job.is_active is False:
+                reason = "inactive"
             else:
-                posted = _ensure_tz(job.date_posted)
-                discovered = _ensure_tz(job.discovered_at)
-                if job.primary_apply_kind == "direct_ats":
-                    # Live official ATS postings stay open until closed or truly untouched >90d
-                    if posted and posted < cutoff_direct and (not discovered or discovered < cutoff_direct):
-                        reason = "old"
+                valid_through = _ensure_tz(job.valid_through)
+                if valid_through and valid_through < now:
+                    reason = "expired"
                 else:
-                    # Aggregator/board: avoid deleting a 22-41d role the same day it was discovered
-                    if posted and posted < cutoff_agg_hard:
-                        reason = "old"
-                    elif discovered and discovered < cutoff_agg and (posted is None or posted < cutoff_agg):
-                        reason = "old"
+                    posted = _ensure_tz(job.date_posted)
+                    discovered = _ensure_tz(job.discovered_at)
+                    if job.primary_apply_kind == "direct_ats":
+                        # Live official ATS postings stay open until closed or truly untouched >90d
+                        if posted and posted < cutoff_direct and (not discovered or discovered < cutoff_direct):
+                            reason = "old"
+                    else:
+                        # Aggregator/board: undated postings get a 45d grace window; dated rows keep 21d/42d windows
+                        if posted is None:
+                            if discovered and discovered < cutoff_agg_undated:
+                                reason = "old"
+                        elif posted < cutoff_agg_hard:
+                            reason = "old"
+                        elif discovered and discovered < cutoff_agg and posted < cutoff_agg:
+                            reason = "old"
 
-        if reason:
-            if reason == "inactive":
-                deleted_inactive += 1
-            elif reason == "expired":
-                deleted_expired += 1
-            else:
-                deleted_old += 1
-            deleted_titles.append(f"{job.company_name} — {job.title} ({reason})")
-            session.delete(job)
+            if reason:
+                if reason == "inactive":
+                    deleted_inactive += 1
+                elif reason == "expired":
+                    deleted_expired += 1
+                else:
+                    deleted_old += 1
+                deleted_titles.append(f"{job.company_name} — {job.title} ({reason})")
+                session.delete(job)
 
-    session.commit()
-    pruned_events = prune_raw_ingestion_events(session, ttl_days=get_personal_config(session).raw_event_ttl_days)
-    pruned_runs = prune_noop_sync_runs(session, ttl_days=get_personal_config(session).raw_event_ttl_days)
+        session.commit()
+        pruned_events = prune_raw_ingestion_events(session, ttl_days=get_personal_config(session).raw_event_ttl_days)
+        pruned_runs = prune_noop_sync_runs(session, ttl_days=get_personal_config(session).raw_event_ttl_days)
     total = deleted_inactive + deleted_expired + deleted_old
     return {
         "max_age_days": max_age_days,
@@ -157,124 +191,117 @@ def refresh_company_telemetry(session: Session) -> None:
         if j.company_id is not None:
             jobs_by_co.setdefault(j.company_id, []).append(j)
 
-    for co in companies:
-        if co.id is None:
-            continue
-        co_jobs = jobs_by_co.get(co.id, [])
-        if co_jobs:
-            seen_times = [_ensure_tz(j.last_seen_at or j.discovered_at) for j in co_jobs if (j.last_seen_at or j.discovered_at)]
-            if seen_times:
-                co.last_job_seen_at = max(seen_times)
-            matched = sum(
-                1 for j in co_jobs
-                if j.match_score >= 70 and (json.loads(j.match_details_json or "{}").get("ai_verdict") or {}).get("is_true_match") is not False
-            )
-            co.roles_matched_ever = max(int(co.roles_matched_ever or 0), matched)
+    with DB_WRITE_LOCK:
+        for co in companies:
+            if co.id is None:
+                continue
+            co_jobs = jobs_by_co.get(co.id, [])
+            if co_jobs:
+                seen_times = [_ensure_tz(j.last_seen_at or j.discovered_at) for j in co_jobs if (j.last_seen_at or j.discovered_at)]
+                if seen_times:
+                    co.last_job_seen_at = max(seen_times)
+                matched = sum(
+                    1 for j in co_jobs
+                    if j.match_score >= 70 and (json.loads(j.match_details_json or "{}").get("ai_verdict") or {}).get("is_true_match") is not False
+                )
+                co.roles_matched_ever = max(int(co.roles_matched_ever or 0), matched)
 
-        lr = latest_run_by_co.get(co.id)
-        specific_healths = {"ok_zero_blr", "slug_404", "rate_limited_429", "blocked_403", "timeout_error", "dns_error", "parse_error"}
-        if lr and lr.status == "cooldown":
-            co.board_health = "cooldown"
-        elif lr and lr.status in {"error", "rate_limited"}:
-            if co.board_health not in specific_healths:
-                co.board_health = "rate_limited_429" if lr.status == "rate_limited" else "error"
-        elif co_jobs:
-            co.board_health = "healthy"
-        elif co.last_synced_at is not None or (lr and lr.status == "ok"):
-            if co.board_health not in {"ok_zero_blr", "empty"}:
-                co.board_health = "ok_zero_blr"
-        else:
-            co.board_health = "new"
-        if co.ats_type == "greenhouse" and "boards-api.greenhouse.io" in cooldowns:
-            co.board_health = "cooldown"
-        if not co.domain_tag:
-            co.domain_tag = infer_company_domain(co.name, co.notes)
-        session.add(co)
-    session.commit()
+            lr = latest_run_by_co.get(co.id)
+            specific_healths = {"ok_zero_blr", "slug_404", "rate_limited_429", "blocked_403", "timeout_error", "dns_error", "parse_error"}
+            if lr and lr.status == "cooldown":
+                co.board_health = "cooldown"
+            elif lr and lr.status in {"error", "rate_limited"}:
+                if co.board_health not in specific_healths:
+                    co.board_health = "rate_limited_429" if lr.status == "rate_limited" else "error"
+            elif co_jobs:
+                co.board_health = "healthy"
+            elif co.last_synced_at is not None or (lr and lr.status == "ok"):
+                if co.board_health not in {"ok_zero_blr", "empty"}:
+                    co.board_health = "ok_zero_blr"
+            else:
+                co.board_health = "new"
+            if co.ats_type == "greenhouse" and "boards-api.greenhouse.io" in cooldowns:
+                co.board_health = "cooldown"
+            if not co.domain_tag:
+                co.domain_tag = infer_company_domain(co.name, co.notes)
+            session.add(co)
+        session.commit()
 
 
 def _run_code_filter_stage(session: Session, profile: Profile | None) -> dict[str, Any]:
-    """Stage 2: Normalize location/work_mode, persist enrichment_json, re-score with Scoring v5, refresh Company telemetry."""
-    companies_by_id = {c.id: c for c in session.exec(select(Company)).all() if c.id is not None}
-    jobs = session.exec(select(Job)).all()
-    rescored = 0
-    removed = 0
-    removed_samples: list[str] = []
-    for j in jobs:
-        co = companies_by_id.get(j.company_id) if j.company_id else None
-        raw_loc = j.location or ""
-        j.location = normalize_bengaluru_location(raw_loc)
-        j.title = strip_title_job_id(j.title) or j.title
-        canon_co = canonicalize_company_name(j.company_name) or j.company_name
-        j.dedup_hash = compute_dedup_hash(canon_co, j.title, j.location)
-        j.jd_fingerprint = compute_jd_fingerprint(canon_co, j.jd_raw)
-        if (j.work_mode or "unknown") == "unknown":
-            j.work_mode = infer_work_mode(raw_loc, j.jd_raw)
-        if j.first_seen_at is None:
-            j.first_seen_at = j.discovered_at
+    """Stage 4: Normalize location/work_mode, persist enrichment_json, re-score with Rule Scoring & Filters, refresh Company telemetry."""
+    with DB_WRITE_LOCK:
+        companies_by_id = {c.id: c for c in session.exec(select(Company)).all() if c.id is not None}
+        jobs = session.exec(select(Job)).all()
+        rescored = 0
+        removed = 0
+        removed_samples: list[str] = []
+        for j in jobs:
+            co = companies_by_id.get(j.company_id) if j.company_id else None
+            raw_loc = j.location or ""
+            j.location = normalize_bengaluru_location(raw_loc)
+            j.title = strip_title_job_id(j.title) or j.title
+            canon_co = canonicalize_company_name(j.company_name) or j.company_name
+            j.dedup_hash = compute_dedup_hash(canon_co, j.title, j.location)
+            j.jd_fingerprint = compute_jd_fingerprint(canon_co, j.jd_raw)
+            if (j.work_mode or "unknown") == "unknown":
+                j.work_mode = infer_work_mode(raw_loc, j.jd_raw)
+            if j.first_seen_at is None:
+                j.first_seen_at = j.discovered_at
 
-        ct, cr = classify_company(profile, company_name=j.company_name, jd_raw=j.jd_raw, watchlisted_company=co)
-        j.company_type = ct
-        j.company_type_reason = cr
+            ct, cr = classify_company(profile, company_name=j.company_name, jd_raw=j.jd_raw, watchlisted_company=co)
+            j.company_type = ct
+            j.company_type_reason = cr
 
-        existing_meta = {}
-        try:
-            existing_meta = json.loads(j.match_details_json or "{}")
-        except json.JSONDecodeError:
             existing_meta = {}
+            try:
+                existing_meta = json.loads(j.match_details_json or "{}")
+            except json.JSONDecodeError:
+                existing_meta = {}
 
-        if j.status == "discovered":
-            bad_jd, bad_reason = is_hard_mismatch_jd(j.title, j.jd_raw)
-            keep_for_go_track = is_go_role(j.title, j.jd_raw, existing_meta.get("ai_verdict"))
-            if ct == "service" or is_bad_apply_domain(j.apply_url) or (bad_jd and not keep_for_go_track):
-                removed += 1
-                why = cr if ct == "service" else ("Shady/wrapper apply URL" if is_bad_apply_domain(j.apply_url) else bad_reason)
-                removed_samples.append(f"{j.company_name} — {j.title} ({why})")
-                session.delete(j)
-                continue
-        score, details = score_job(
-            profile,
-            company_name=j.company_name,
-            title=j.title,
-            location=j.location,
-            work_mode=j.work_mode,
-            jd_raw=j.jd_raw,
-            salary_text=j.salary_text,
-            date_posted=j.date_posted,
-            primary_apply_kind=j.primary_apply_kind or "board",
-            company_type=ct,
-            existing_ai_verdict=existing_meta.get("ai_verdict"),
-        )
-        j.match_score = score
-        j.match_details_json = json.dumps(details)
-        try:
-            prev_enr = json.loads(j.enrichment_json or "{}")
-        except json.JSONDecodeError:
-            prev_enr = {}
-        j.enrichment_json = json.dumps(build_job_enrichment(
-            company_name=j.company_name,
-            title=j.title,
-            jd_raw=j.jd_raw,
-            salary_text=j.salary_text,
-            date_posted=j.date_posted,
-            discovered_at=j.discovered_at,
-            existing=prev_enr if isinstance(prev_enr, dict) else {},
-            ai_verdict=existing_meta.get("ai_verdict"),
-        ))
-        session.add(j)
-        rescored += 1
-    session.commit()
-    refresh_company_telemetry(session)
-    return {"rescored": rescored, "removed": removed, "removed_samples": removed_samples[:10]}
-
-
-def _ai_priority_key(job: Job) -> tuple[int, int, int]:
-    tier_rank = {"gcc": 2, "established_product": 2}.get((job.company_type or "").lower(), 0)
-    try:
-        acc = int(json.loads(job.match_details_json or "{}").get("acceptance_score") or 0)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        acc = 0
-    return (tier_rank, acc, int(job.match_score or 0))
+            if j.status == "discovered":
+                bad_jd, bad_reason = is_hard_mismatch_jd(j.title, j.jd_raw)
+                keep_for_go_track = is_go_role(j.title, j.jd_raw, existing_meta.get("ai_verdict"))
+                if ct == "service" or is_bad_apply_domain(j.apply_url) or (bad_jd and not keep_for_go_track):
+                    removed += 1
+                    why = cr if ct == "service" else ("Shady/wrapper apply URL" if is_bad_apply_domain(j.apply_url) else bad_reason)
+                    removed_samples.append(f"{j.company_name} — {j.title} ({why})")
+                    session.delete(j)
+                    continue
+            score, details = score_job(
+                profile,
+                company_name=j.company_name,
+                title=j.title,
+                location=j.location,
+                work_mode=j.work_mode,
+                jd_raw=j.jd_raw,
+                salary_text=j.salary_text,
+                date_posted=j.date_posted,
+                primary_apply_kind=j.primary_apply_kind or "board",
+                company_type=ct,
+                existing_ai_verdict=existing_meta.get("ai_verdict"),
+            )
+            j.match_score = score
+            j.match_details_json = json.dumps(details)
+            try:
+                prev_enr = json.loads(j.enrichment_json or "{}")
+            except json.JSONDecodeError:
+                prev_enr = {}
+            j.enrichment_json = json.dumps(build_job_enrichment(
+                company_name=j.company_name,
+                title=j.title,
+                jd_raw=j.jd_raw,
+                salary_text=j.salary_text,
+                date_posted=j.date_posted,
+                discovered_at=j.discovered_at,
+                existing=prev_enr if isinstance(prev_enr, dict) else {},
+                ai_verdict=existing_meta.get("ai_verdict"),
+            ))
+            session.add(j)
+            rescored += 1
+        session.commit()
+        refresh_company_telemetry(session)
+        return {"rescored": rescored, "removed": removed, "removed_samples": removed_samples[:10]}
 
 
 def iter_on_demand_sync_events(
@@ -361,8 +388,11 @@ def iter_on_demand_sync_events(
     gmail_ready = bool(include_gmail and get_gmail_status(session).get("connected"))
     resolve_alerts_enabled = bool(include_gmail)
     ai_enabled = bool(include_ai_verify and gemini_status()["configured"] and profile)
+    backend_mode = get_fetch_backend()
+    kafka_enq_steps = ((1 if ats_targets else 0) + (1 if enterprise_targets else 0)) if backend_mode == "go_kafka" else 0
     base_total = (
-        len(ats_targets)
+        kafka_enq_steps
+        + len(ats_targets)
         + len(enterprise_targets)
         + len(query_targets)
         + (1 if jsearch_auto_enabled else 0)
@@ -407,6 +437,12 @@ def iter_on_demand_sync_events(
         until = _ensure_tz(cd.cooldown_until)
         if until and until > now_cd:
             cooldown_map[cd.domain.lower().strip()] = f"{cd.domain} is in cooldown until {until.isoformat()} ({cd.reason})."
+    has_sitemaps = any(p.get("key") == "sitemap_jsonld" for p in enterprise_targets)
+    sitemap_cache_raw = get_setting(session, "enterprise_sitemap_cache", {}) if has_sitemaps else {}
+    sitemap_cache: dict[str, dict[str, str]] = sitemap_cache_raw if isinstance(sitemap_cache_raw, dict) else {}
+    known_sitemap_urls: set[str] = (
+        {u for u in session.exec(select(Job.canonical_url)).all() if u} if has_sitemaps else set()
+    )
 
     companies_by_id = {c.id: c for c in ats_targets if c.id is not None}
     ats_snaps = [
@@ -440,7 +476,7 @@ def iter_on_demand_sync_events(
             "type": "phase",
             "stage": "fetch_parallel",
             "label": (
-                f"Stage 1/3 · Parallel fetch: {len(ats_snaps)} ATS + {len(enterprise_targets)} portals"
+                f"Stage 1/6 · Fetch sources: {len(ats_snaps)} ATS + {len(enterprise_targets)} portals"
                 f" + {len(query_snaps) + (1 if jsearch_auto_enabled else 0)} queries"
                 f"{' + Gmail' if gmail_ready else ''}{skip_note}"
             ),
@@ -450,8 +486,194 @@ def iter_on_demand_sync_events(
     cancel_evt = threading.Event()
     bg_threads: list[threading.Thread] = []
 
+    run_id_now = f"sync-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+    kafka_expected = (len(ats_snaps) + len(enterprise_targets)) if backend_mode == "go_kafka" else 0
+    kafka_wait_active = False
+    kafka_relay_obj = None
+    if kafka_expected > 0:
+        from .task_manager import task_manager as _tm
+
+        _tm.begin_kafka_run(run_id_now, kafka_expected)
+        kafka_wait_active = True
+
+    if ats_snaps and backend_mode == "go_kafka":
+        idx += 1
+        try:
+            from .kafka_events import ConfluentKafkaProducer, OutboxRelay, TOPIC_SYNC_REQUESTED, enqueue_outbox_event
+
+            batch_req = ats_snaps_to_request(run_id_now, ats_snaps, cooldown_map)
+            # Fan out 1 message per target keyed by host so all 3 Kafka partitions run in parallel
+            # and one oversized/failing board never blocks or replays the other 268!
+            ats_outbox_rows = []
+            for target in batch_req.targets:
+                single_payload = {
+                    "schema_version": batch_req.schema_version,
+                    "command_id": target.command_id,
+                    "run_id": run_id_now,
+                    "targets": [target.model_dump(mode="json")],
+                }
+                ats_outbox_rows.append(
+                    enqueue_outbox_event(
+                        session,
+                        topic=TOPIC_SYNC_REQUESTED,
+                        partition_key=target.host or run_id_now,
+                        payload=single_payload,
+                        event_id=target.command_id,
+                        commit=False,
+                    )
+                )
+            session.flush()
+            ats_event_ids = [r.id for r in ats_outbox_rows if r.id is not None]
+            session.commit()
+            if kafka_relay_obj is None:
+                kafka_relay_obj = OutboxRelay(ConfluentKafkaProducer())
+            relay_stats = kafka_relay_obj.flush_pending(
+                session,
+                limit=max(500, len(ats_event_ids) + 50),
+                event_ids=ats_event_ids,
+            )
+            ats_published = int(relay_stats.get("published") or 0)
+            if ats_published < len(batch_req.targets):
+                kafka_expected = max(0, kafka_expected - (len(batch_req.targets) - ats_published))
+                _tm.update_kafka_expected(run_id_now, kafka_expected)
+            st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
+            note = f"published={ats_published}/{len(batch_req.targets)} failed={relay_stats.get('failed', 0)} (1 msg/board across 3 partitions; results arrive on jobs.raw)"
+            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for one or more ATS boards"
+            if err_msg:
+                errors.append(err_msg)
+        except Exception as exc:
+            session.rollback()
+            kafka_expected = max(0, kafka_expected - len(ats_snaps))
+            _tm.update_kafka_expected(run_id_now, kafka_expected)
+            st_lbl = "error"
+            note = None
+            err_msg = f"go_kafka ATS enqueue failed: {exc}"
+            errors.append(err_msg)
+        yield {
+            "type": "step_done",
+            "stage": "fetch_parallel",
+            "index": idx,
+            "total": planned_total,
+            "label": f"Kafka outbox -> sync.requested ({len(ats_snaps)} ATS boards)",
+            "status": st_lbl,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "duration_ms": 0,
+            "error": err_msg,
+            "note": note,
+        }
+        ats_snaps = []
+
+    if enterprise_targets and backend_mode == "go_kafka":
+        idx += 1
+        try:
+            from .kafka_events import ConfluentKafkaProducer, OutboxRelay, TOPIC_SYNC_REQUESTED, enqueue_outbox_event
+
+            ent_req = enterprise_portals_to_request(
+                run_id_now,
+                enterprise_targets,
+                cooldown_map,
+                sitemap_cache=sitemap_cache,
+                known_urls=known_sitemap_urls,
+            )
+            ent_outbox_rows = []
+            for target in ent_req.targets:
+                single_payload = {
+                    "schema_version": ent_req.schema_version,
+                    "command_id": target.command_id,
+                    "run_id": run_id_now,
+                    "targets": [target.model_dump(mode="json")],
+                }
+                ent_outbox_rows.append(
+                    enqueue_outbox_event(
+                        session,
+                        topic=TOPIC_SYNC_REQUESTED,
+                        partition_key=target.host or run_id_now,
+                        payload=single_payload,
+                        event_id=target.command_id,
+                        commit=False,
+                    )
+                )
+            session.flush()
+            ent_event_ids = [r.id for r in ent_outbox_rows if r.id is not None]
+            session.commit()
+            if kafka_relay_obj is None:
+                kafka_relay_obj = OutboxRelay(ConfluentKafkaProducer())
+            relay_stats = kafka_relay_obj.flush_pending(
+                session,
+                limit=max(500, len(ent_event_ids) + 50),
+                event_ids=ent_event_ids,
+            )
+            ent_published = int(relay_stats.get("published") or 0)
+            if ent_published < len(ent_req.targets):
+                kafka_expected = max(0, kafka_expected - (len(ent_req.targets) - ent_published))
+                _tm.update_kafka_expected(run_id_now, kafka_expected)
+            st_lbl = "ok" if relay_stats.get("failed", 0) == 0 else "error"
+            note = f"published={ent_published}/{len(ent_req.targets)} failed={relay_stats.get('failed', 0)} (1 msg/portal across 3 partitions; results arrive on jobs.raw)"
+            err_msg = None if st_lbl == "ok" else "Kafka outbox relay failed for one or more enterprise portals"
+            if err_msg:
+                errors.append(err_msg)
+        except Exception as exc:
+            session.rollback()
+            kafka_expected = max(0, kafka_expected - len(enterprise_targets))
+            _tm.update_kafka_expected(run_id_now, kafka_expected)
+            st_lbl = "error"
+            note = None
+            err_msg = f"go_kafka enterprise enqueue failed: {exc}"
+            errors.append(err_msg)
+        yield {
+            "type": "step_done",
+            "stage": "fetch_parallel",
+            "index": idx,
+            "total": planned_total,
+            "label": f"Kafka outbox -> sync.requested ({len(enterprise_targets)} enterprise portals)",
+            "status": st_lbl,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "duration_ms": 0,
+            "error": err_msg,
+            "note": note,
+        }
+        enterprise_targets = []
+
     if ats_snaps:
         def _run_ats_lane() -> None:
+            if backend_mode == "go_http":
+                try:
+                    req = ats_snaps_to_request(run_id_now, ats_snaps, cooldown_map)
+                    go_disp = build_sync_dispatcher("go_http")
+                    results = go_disp.fetch_batch(req)
+                    if len(results) != len(ats_snaps):
+                        raise RuntimeError(f"Expected {len(ats_snaps)} ATS results, got {len(results)}")
+                    snap_by_cmd = {t.command_id: s for t, s in zip(req.targets, ats_snaps)}
+                    seen_cmds: set[str] = set()
+                    paired: list[tuple[dict[str, Any], Any]] = []
+                    for res in results:
+                        if res.command_id not in snap_by_cmd or res.command_id in seen_cmds:
+                            raise RuntimeError(f"Mismatched or duplicate ATS command_id in go_http response: {res.command_id!r}")
+                        seen_cmds.add(res.command_id)
+                        paired.append((snap_by_cmd[res.command_id], res))
+                    for snap, res in paired:
+                        result_q.put(("ats", (snap, result_to_ats_batch(snap, res))))
+                    return
+                except Exception as exc:
+                    # Fail loudly (no silent fallback to Python).
+                    for snap in ats_snaps:
+                        result_q.put(("ats", (snap, {
+                            "company_id": snap["id"],
+                            "company_name": snap["name"],
+                            "ats_type": snap["ats_type"],
+                            "status": "error",
+                            "error": f"go_http failed: {exc}",
+                        })))
+                    return
+
             async def _go() -> None:
                 limiter = HostRateLimiter(global_limit=14, default_per_host=2)
                 async with create_async_http_client(timeout=25.0) as client:
@@ -503,7 +725,47 @@ def iter_on_demand_sync_events(
         t_ats.start()
 
     ent_pool: ThreadPoolExecutor | None = None
-    if enterprise_targets:
+    if enterprise_targets and backend_mode == "go_http":
+        def _run_enterprise_go_http() -> None:
+            try:
+                ent_req = enterprise_portals_to_request(
+                    run_id_now,
+                    enterprise_targets,
+                    cooldown_map,
+                    sitemap_cache=sitemap_cache,
+                    known_urls=known_sitemap_urls,
+                )
+                go_disp = build_sync_dispatcher("go_http")
+                results = go_disp.fetch_batch(ent_req)
+                if len(results) != len(enterprise_targets):
+                    raise RuntimeError(f"Expected {len(enterprise_targets)} enterprise results, got {len(results)}")
+                portal_by_cmd = {t.command_id: p for t, p in zip(ent_req.targets, enterprise_targets)}
+                seen_cmds: set[str] = set()
+                paired: list[tuple[dict[str, Any], Any]] = []
+                for res in results:
+                    if res.command_id not in portal_by_cmd or res.command_id in seen_cmds:
+                        raise RuntimeError(f"Mismatched or duplicate enterprise command_id in go_http response: {res.command_id!r}")
+                    seen_cmds.add(res.command_id)
+                    paired.append((portal_by_cmd[res.command_id], res))
+                for portal, res in paired:
+                    result_q.put(("enterprise", (portal, result_to_enterprise_batch(portal, res))))
+            except Exception as exc:
+                # Fail loudly (no silent fallback to Python).
+                for portal in enterprise_targets:
+                    result_q.put(("enterprise", (portal, {
+                        "portal": portal["key"],
+                        "company_name": portal["company_name"],
+                        "host": portal["host"],
+                        "label": portal.get("label") or portal["company_name"],
+                        "status": "error",
+                        "error": f"go_http failed: {exc}",
+                        "duration_ms": 0,
+                    })))
+
+        t_ent = threading.Thread(target=_run_enterprise_go_http, name="sync-ent-go-http", daemon=True)
+        bg_threads.append(t_ent)
+        t_ent.start()
+    elif enterprise_targets:
         ent_host_locks: dict[str, threading.Lock] = {}
         ent_locks_guard = threading.Lock()
 
@@ -525,7 +787,13 @@ def iter_on_demand_sync_events(
                     if cancel_evt.is_set():
                         result_q.put(("enterprise", (portal, {"status": "cancelled"})))
                         return
-                    b = fetch_enterprise_portal_batch(portal, cooldown_map=cooldown_map, cfg=pcfg)
+                    b = fetch_enterprise_portal_batch(
+                        portal,
+                        cooldown_map=cooldown_map,
+                        cfg=pcfg,
+                        sitemap_cache=sitemap_cache,
+                        known_urls=known_sitemap_urls,
+                    )
                 result_q.put(("enterprise", (portal, b)))
             except Exception as exc:
                 result_q.put(("enterprise", (portal, {
@@ -598,7 +866,13 @@ def iter_on_demand_sync_events(
             result_q.put(("gmail", {"status": "error", "label": pcfg.gmail_alert_label, "error": gmail_plan_error or "Gmail auth unavailable", "postings": [], "emails_checked": 0, "emails_skipped_dup": 0, "processed_list": [], "collector": None, "duration_ms": 0}))
 
     # Serialized single-writer drain loop (strictly monotonic `idx`, ZERO concurrent SQLite writes!)
-    remaining = expected_stage1
+    remaining = (
+        len(ats_snaps)
+        + len(enterprise_targets)
+        + len(query_snaps)
+        + (1 if jsearch_auto_enabled else 0)
+        + (1 if gmail_ready else 0)
+    )
     while remaining > 0:
         if should_cancel and should_cancel():
             cancel_evt.set()
@@ -820,16 +1094,43 @@ def iter_on_demand_sync_events(
                     "error": str(exc),
                 }
 
-    if ent_pool is not None:
-        ent_pool.shutdown(wait=True)
-    if qry_pool is not None:
-        qry_pool.shutdown(wait=True)
+    _shutdown_pool_bounded(ent_pool, cancelled=cancel_evt.is_set())
+    _shutdown_pool_bounded(qry_pool, cancelled=cancel_evt.is_set())
     for t in bg_threads:
         t.join(timeout=5.0)
 
-    # --- Stage 1F: Resolve Gmail Alert Stubs -> Official ATS Boards & Full JDs ---
+    # --- Scatter-Gather Barrier (go_kafka): wait for ALL expected jobs.raw replies BEFORE Stage 2 ---
+    # Ensures zero GIL/SQLite contention with Code Filter, accurate done/total, and no stray logs after Completed.
+    kafka_completed_boards = 0
+    if kafka_wait_active:
+        from .task_manager import task_manager as _tm
+
+        wait_timeout = max(0.0, float(os.getenv("KAFKA_WAIT_TIMEOUT_SECS", "600")))
+        deadline = time.monotonic() + wait_timeout
+        kp = _tm.get_kafka_progress(run_id_now)
+        if kp["done"] < kp["expected"]:
+            yield {
+                "type": "phase",
+                "stage": "fetch_parallel",
+                "label": f"Stage 1/6 · Go + Kafka fetching ({kp['done']}/{kp['expected']} boards ingested)",
+            }
+        while kp["done"] < kp["expected"]:
+            if should_cancel and should_cancel():
+                errors.append(f"Kafka wait cancelled at {kp['done']}/{kp['expected']} boards.")
+                break
+            if time.monotonic() >= deadline:
+                errors.append(f"Kafka wait timed out after {int(wait_timeout)}s at {kp['done']}/{kp['expected']} boards.")
+                break
+            time.sleep(0.5)
+            kp = _tm.get_kafka_progress(run_id_now)
+        kafka_completed_boards = kp["done"]
+        idx += kafka_completed_boards
+        errors.extend(kp["errors"])
+
+    # --- Stage 2/6: Resolve Gmail Alert Stubs -> Official ATS Boards & Full JDs ---
     if resolve_alerts_enabled:
         idx += 1
+        yield {"type": "phase", "stage": "resolve_alerts", "label": "Stage 2/6 · Alerts"}
         yield {
             "type": "step_start",
             "stage": "resolve_alerts",
@@ -885,11 +1186,11 @@ def iter_on_demand_sync_events(
                 "error": str(exc),
             }
 
-    # --- Stage 1D: Full-JD Enrichment (Amazon JSON / Phenom jobDetail / Eightfold / JSON-LD) ---
+    # --- Stage 3/6: Full-JD Enrichment (Amazon JSON / Phenom jobDetail / Eightfold / JSON-LD) ---
     enriched_count = 0
     if include_enrich:
         idx += 1
-        yield {"type": "phase", "stage": "enrich", "label": "Stage 1/3 · Enriching short & teaser official JDs"}
+        yield {"type": "phase", "stage": "enrich", "label": "Stage 3/6 · Enrich JDs"}
         yield {
             "type": "step_start",
             "stage": "enrich",
@@ -939,15 +1240,15 @@ def iter_on_demand_sync_events(
                 "error": str(exc),
             }
 
-    # --- Stage 2A: Code-Level Filter & Rescore ---
+    # --- Stage 4/6: Rule Scoring & Filters ---
     idx += 1
-    yield {"type": "phase", "stage": "code_filter", "label": "Stage 2/3 · Code-level Scoring v4 & hard-gate filtering"}
+    yield {"type": "phase", "stage": "code_filter", "label": "Stage 4/6 · Score & filter"}
     yield {
         "type": "step_start",
         "stage": "code_filter",
         "index": idx,
         "total": planned_total,
-        "label": "Code filter · Scoring v4 + YOE>=6 + tier check",
+        "label": "Rule Scoring & Filters",
         "detail": "re-evaluating discovered jobs",
     }
     st0 = time.monotonic()
@@ -957,7 +1258,7 @@ def iter_on_demand_sync_events(
         "stage": "code_filter",
         "index": idx,
         "total": planned_total,
-        "label": "Code filter · Scoring v4 + YOE>=6 + tier check",
+        "label": "Rule Scoring & Filters",
         "status": "ok",
         "fetched": cf["rescored"] + cf["removed"],
         "added": 0,
@@ -969,9 +1270,10 @@ def iter_on_demand_sync_events(
         "note": f"kept {cf['rescored']}, removed {cf['removed']} mismatch/service",
     }
 
-    # --- Stage 2B: Prune Closed / Expired / Stale ---
+    # --- Stage 5/6: Cleanup (Prune Closed / Expired / Stale) ---
     if prune_stale:
         idx += 1
+        yield {"type": "phase", "stage": "prune", "label": "Stage 5/6 · Cleanup"}
         yield {
             "type": "step_start",
             "stage": "prune",
@@ -1008,14 +1310,14 @@ def iter_on_demand_sync_events(
             "sample_deleted": [],
         }
 
-    # --- Stage 2C: Auto-Flywheel (Aggregator -> Watchlist, ZERO buttons) ---
+    # --- Board Discovery (Aggregator -> Watchlist, ZERO buttons) ---
     idx += 1
     yield {
         "type": "step_start",
         "stage": "auto_flywheel",
         "index": idx,
         "total": planned_total,
-        "label": "Auto-Flywheel · promote new product/GCC ATS boards",
+        "label": "Board Discovery · promote new product/GCC ATS boards",
         "detail": "from matched aggregator hits",
     }
     st0 = time.monotonic()
@@ -1027,7 +1329,7 @@ def iter_on_demand_sync_events(
             "stage": "auto_flywheel",
             "index": idx,
             "total": planned_total,
-            "label": "Auto-Flywheel · promote new product/GCC ATS boards",
+            "label": "Board Discovery · promote new product/GCC ATS boards",
             "status": "ok",
             "fetched": fw.get("probed", 0),
             "added": len(fw_added),
@@ -1046,7 +1348,7 @@ def iter_on_demand_sync_events(
             "stage": "auto_flywheel",
             "index": idx,
             "total": planned_total,
-            "label": "Auto-Flywheel · promote new product/GCC ATS boards",
+            "label": "Board Discovery · promote new product/GCC ATS boards",
             "status": "error",
             "fetched": 0,
             "added": 0,
@@ -1057,14 +1359,14 @@ def iter_on_demand_sync_events(
             "error": str(exc),
         }
 
-    # --- Stage 2D: Weekly Auto Registry Audit (Tivrin -> Watchlist, ZERO buttons) ---
+    # --- Weekly Registry Check (Public ATS updates -> Watchlist, ZERO buttons) ---
     idx += 1
     yield {
         "type": "step_start",
         "stage": "registry_audit",
         "index": idx,
         "total": planned_total,
-        "label": "Weekly Registry Audit · Tivrin public ATS diff",
+        "label": "Registry Check · public ATS updates",
         "detail": "runs automatically every 7 days",
     }
     st0 = time.monotonic()
@@ -1076,7 +1378,7 @@ def iter_on_demand_sync_events(
             "stage": "registry_audit",
             "index": idx,
             "total": planned_total,
-            "label": "Weekly Registry Audit · Tivrin public ATS diff",
+            "label": "Registry Check · public ATS updates",
             "status": "skipped" if reg.get("skipped") else "ok",
             "fetched": reg.get("probed", 0),
             "added": len(reg_added),
@@ -1097,7 +1399,7 @@ def iter_on_demand_sync_events(
             "stage": "registry_audit",
             "index": idx,
             "total": planned_total,
-            "label": "Weekly Registry Audit · Tivrin public ATS diff",
+            "label": "Registry Check · public ATS updates",
             "status": "error",
             "fetched": 0,
             "added": 0,
@@ -1127,17 +1429,25 @@ def iter_on_demand_sync_events(
             "expired": 0,
             "duration_ms": 0,
         }
+    elif ai_enabled and profile and is_gemini_in_cooldown(session):
+        yield {
+            "type": "step_done",
+            "stage": "ai_verify",
+            "index": idx,
+            "total": planned_total,
+            "label": "Gemini JD Verifier",
+            "status": "skipped",
+            "error": "Gemini is in cooldown after HTTP 429.",
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "duration_ms": 0,
+        }
     elif ai_enabled and profile:
-        # Quota guard: align with _eligible_ai_queue() (skip <300c snippets, service, and hard mismatches!)
-        unverified_jobs = [
-            j
-            for j in session.exec(select(Job).where(Job.status == "discovered", Job.is_active == True)).all()  # noqa: E712
-            if not json.loads(j.match_details_json or "{}").get("ai_verdict")
-            and len((j.jd_raw or "").strip()) >= 300
-            and (j.company_type or "").lower() != "service"
-            and (is_go_role(j.title, j.jd_raw) or not is_hard_mismatch_jd(j.title, j.jd_raw)[0])
-        ]
-        unverified_jobs.sort(key=_ai_priority_key, reverse=True)
+        # Shared queue guard with sourcing.py (re-enters upgraded stub_metadata, skips <300c/service/hard mismatches while keeping Go Track).
+        unverified_jobs, _already_ver, _skipped_ai = eligible_ai_queue(session, exclude_hard_mismatches=True)
         ai_queue = unverified_jobs[:ai_verify_limit]
         left_after = max(0, len(unverified_jobs) - len(ai_queue))
         actual_total = base_total + len(ai_queue)
@@ -1146,7 +1456,7 @@ def iter_on_demand_sync_events(
             "type": "phase",
             "stage": "ai_verify",
             "label": (
-                f"Stage 3/3 · Gemini ({gemini_status()['model']}) verifying {len(ai_queue)}/{len(unverified_jobs)} eligible unverified JDs"
+                f"Stage 6/6 · AI Verify ({gemini_status()['model']}) — {len(ai_queue)}/{len(unverified_jobs)} eligible unverified JDs"
                 + (f" ({left_after} will remain for Verify All)" if left_after else "")
             ),
             "total_steps": actual_total,
@@ -1168,42 +1478,7 @@ def iter_on_demand_sync_events(
             st0 = time.monotonic()
             try:
                 verdict = verify_job_with_gemini(job, profile)
-                if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
-                    job.work_mode = str(verdict["work_mode"])
-                score, details = score_job(
-                    profile,
-                    company_name=job.company_name,
-                    title=job.title,
-                    location=job.location,
-                    work_mode=job.work_mode,
-                    jd_raw=job.jd_raw,
-                    salary_text=job.salary_text,
-                    date_posted=job.date_posted,
-                    primary_apply_kind=job.primary_apply_kind or "board",
-                    company_type=job.company_type or "unknown",
-                    existing_ai_verdict=verdict,
-                )
-                job.match_score = score
-                job.match_details_json = json.dumps(details)
-                prev_enr = {}
-                try:
-                    prev_enr = json.loads(job.enrichment_json or "{}")
-                except json.JSONDecodeError:
-                    pass
-                job.enrichment_json = json.dumps(build_job_enrichment(
-                    company_name=job.company_name,
-                    title=job.title,
-                    jd_raw=job.jd_raw,
-                    salary_text=job.salary_text,
-                    date_posted=job.date_posted,
-                    discovered_at=job.discovered_at,
-                    repost_count=int(job.repost_count or 0),
-                    seen_count=int(job.seen_count or 1),
-                    existing=prev_enr if isinstance(prev_enr, dict) else {},
-                    ai_verdict=verdict,
-                ))
-                session.add(job)
-                session.commit()
+                score = apply_ai_verdict(session, job, verdict, profile)
                 ai_verified += 1
                 is_match = bool(verdict.get("is_true_match"))
                 if not is_match:
@@ -1248,6 +1523,7 @@ def iter_on_demand_sync_events(
                     "error": msg,
                 }
                 if code == 429:
+                    trip_gemini_cooldown(session, status_code=429, hours=1, reason="Gemini 429 rate limit")
                     break
             except Exception as exc:
                 msg = str(exc)
@@ -1268,32 +1544,48 @@ def iter_on_demand_sync_events(
                     "error": msg,
                 }
 
+    kafka_final_stats = {"boards": 0, "fetched": 0, "added": 0, "merged": 0, "filtered_out": 0, "errors": 0}
+    if kafka_wait_active:
+        from .task_manager import task_manager as _tm
+
+        kafka_final_stats = _tm.get_kafka_progress(run_id_now)["stats"]
+        kafka_completed_boards = max(kafka_completed_boards, int(kafka_final_stats.get("boards") or 0))
+
     total_fetched = (
         sum(r.get("fetched", 0) for r in ats_results)
         + sum(r.get("fetched", 0) for r in enterprise_results)
         + sum(r.get("fetched", 0) for r in query_results)
+        + int(kafka_final_stats.get("fetched") or 0)
     )
     total_added = (
         sum(r.get("added", 0) for r in ats_results)
         + sum(r.get("added", 0) for r in enterprise_results)
         + sum(r.get("added", 0) for r in query_results)
+        + int(kafka_final_stats.get("added") or 0)
     )
     total_merged = (
         sum(r.get("merged", 0) for r in ats_results)
         + sum(r.get("merged", 0) for r in enterprise_results)
         + sum(r.get("merged", 0) for r in query_results)
+        + int(kafka_final_stats.get("merged") or 0)
     )
     total_filtered = (
         sum(r.get("filtered_out", 0) for r in ats_results)
         + sum(r.get("filtered_out", 0) for r in enterprise_results)
         + sum(r.get("filtered_out", 0) for r in query_results)
+        + int(kafka_final_stats.get("filtered_out") or 0)
         + cf["removed"]
     )
 
+    ats_count_summary = len(ats_results) + kafka_completed_boards if kafka_wait_active else len(ats_results)
     record_sync_run(
         session,
         source_name="on_demand_sync",
-        company_name=f"{len(ats_results)} ATS + {len(enterprise_results)} GCC portals + {len(query_results)} queries + {ai_verified} AI",
+        company_name=(
+            f"{kafka_completed_boards} Kafka boards/portals + {len(query_results)} queries + {ai_verified} AI"
+            if kafka_wait_active
+            else f"{len(ats_results)} ATS + {len(enterprise_results)} GCC portals + {len(query_results)} queries + {ai_verified} AI"
+        ),
         status="partial" if errors else "ok",
         fetched=total_fetched,
         added=total_added,
@@ -1305,7 +1597,7 @@ def iter_on_demand_sync_events(
     )
 
     summary = {
-        "ats_boards_synced": len(ats_results),
+        "ats_boards_synced": ats_count_summary,
         "skipped_weekly_boards": skipped_weekly_boards,
         "enterprise_portals_synced": len(enterprise_results),
         "queries_run": len(query_results),

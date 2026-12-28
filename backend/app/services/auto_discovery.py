@@ -12,7 +12,16 @@ from .ats_sync import PUBLIC_SYNC_ATS
 from .classifier import classify_company
 from .company_catalog import record_detected_company, refresh_company_catalog_cache
 from .company_intel import infer_company_domain
+from .http_utils import NEVER_FETCH_HOSTS, safe_http_get
+from .ingestion import ensure_public_http_url, is_domain_in_cooldown, trip_domain_cooldown
 from .scoring import ENG_TITLE_KEYWORDS, is_bengaluru_location, is_hard_mismatch_title, matches_eng_title
+
+_BOARD_API_HOSTS: dict[str, str] = {
+    "greenhouse": "boards-api.greenhouse.io",
+    "lever": "api.lever.co",
+    "ashby": "api.ashbyhq.com",
+    "smartrecruiters": "api.smartrecruiters.com",
+}
 
 TIVRIN_REGISTRY_URL = "https://raw.githubusercontent.com/Tivrin/awesome-direct-career-portals/main/README.md"
 BAD_ATS_SLUGS: set[tuple[str, str]] = {
@@ -27,14 +36,43 @@ def _ensure_tz(dt: datetime | None) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _has_blr_backend_role(ats_type: str, slug: str, client: httpx.Client) -> tuple[bool, int, str]:
+def _probe_get(
+    client: httpx.Client,
+    url: str,
+    host: str,
+    session: Session | None = None,
+) -> httpx.Response | None:
+    if session is not None and host and is_domain_in_cooldown(session, host):
+        return None
+    r = safe_http_get(
+        client,
+        url,
+        max_redirects=3,
+        blocked_hosts=NEVER_FETCH_HOSTS,
+        url_validator=ensure_public_http_url,
+    )
+    if r.status_code in (429, 403):
+        if session is not None and host:
+            trip_domain_cooldown(session, host, status_code=r.status_code, hours=6, reason=f"HTTP {r.status_code}")
+        return None
+    return r
+
+
+def _has_blr_backend_role(
+    ats_type: str,
+    slug: str,
+    client: httpx.Client,
+    *,
+    session: Session | None = None,
+) -> tuple[bool, int, str]:
     """Verify a public ATS board is live AND holds >=1 matching Bengaluru engineering/backend role."""
     if (ats_type.lower(), slug.lower()) in BAD_ATS_SLUGS:
         return False, 0, ""
+    host = _BOARD_API_HOSTS.get(ats_type.lower(), "")
     try:
         if ats_type == "greenhouse":
-            r = client.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
-            if r.status_code != 200:
+            r = _probe_get(client, f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs", host, session)
+            if r is None or r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("jobs") or []
             matches = [
@@ -46,8 +84,8 @@ def _has_blr_backend_role(ats_type: str, slug: str, client: httpx.Client) -> tup
             ]
             return bool(matches), len(matches), (matches[0] if matches else "")
         if ats_type == "lever":
-            r = client.get(f"https://api.lever.co/v0/postings/{slug}?mode=json")
-            if r.status_code != 200 or not isinstance(r.json(), list):
+            r = _probe_get(client, f"https://api.lever.co/v0/postings/{slug}?mode=json", host, session)
+            if r is None or r.status_code != 200 or not isinstance(r.json(), list):
                 return False, 0, ""
             jobs = r.json()
             # Guard against test/spoof boards containing dummy job titles
@@ -67,8 +105,8 @@ def _has_blr_backend_role(ats_type: str, slug: str, client: httpx.Client) -> tup
                     matches.append(title)
             return bool(matches), len(matches), (matches[0] if matches else "")
         if ats_type == "ashby":
-            r = client.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}")
-            if r.status_code != 200:
+            r = _probe_get(client, f"https://api.ashbyhq.com/posting-api/job-board/{slug}", host, session)
+            if r is None or r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("jobs") or []
             matches = []
@@ -83,8 +121,8 @@ def _has_blr_backend_role(ats_type: str, slug: str, client: httpx.Client) -> tup
                     matches.append(title)
             return bool(matches), len(matches), (matches[0] if matches else "")
         if ats_type == "smartrecruiters":
-            r = client.get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100")
-            if r.status_code != 200:
+            r = _probe_get(client, f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100", host, session)
+            if r is None or r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("content") or []
             matches = []
@@ -99,7 +137,7 @@ def _has_blr_backend_role(ats_type: str, slug: str, client: httpx.Client) -> tup
                 ):
                     matches.append(title)
             return bool(matches), len(matches), (matches[0] if matches else "")
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError):
         return False, 0, ""
     return False, 0, ""
 
@@ -140,7 +178,7 @@ def auto_promote_from_jobs(
     added: list[str] = []
     probed = 0
     seen_co: set[str] = set()
-    with httpx.Client(timeout=6.0, follow_redirects=True, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
+    with httpx.Client(timeout=6.0, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
         for job in candidates:
             if probed >= max_probes:
                 break
@@ -161,7 +199,7 @@ def auto_promote_from_jobs(
                 continue
 
             probed += 1
-            ok, blr_cnt, sample = _has_blr_backend_role(ats_type, slug, client)
+            ok, blr_cnt, sample = _has_blr_backend_role(ats_type, slug, client, session=session)
             if not ok:
                 continue
 
@@ -211,12 +249,26 @@ def auto_audit_registries(
         except ValueError:
             pass
 
+    reg_host = (urlsplit(TIVRIN_REGISTRY_URL).hostname or "").lower()
+    if reg_host and is_domain_in_cooldown(session, reg_host):
+        return {"skipped": True, "reason": f"{reg_host} in cooldown", "added": [], "probed": 0}
     try:
-        resp = httpx.get(TIVRIN_REGISTRY_URL, timeout=12.0, headers={"User-Agent": "JobApplierLocal/1.0"})
+        with httpx.Client(timeout=12.0, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as reg_client:
+            resp = safe_http_get(
+                reg_client,
+                TIVRIN_REGISTRY_URL,
+                max_redirects=3,
+                blocked_hosts=NEVER_FETCH_HOSTS,
+                url_validator=ensure_public_http_url,
+            )
+        if resp.status_code in (429, 403):
+            if reg_host:
+                trip_domain_cooldown(session, reg_host, status_code=resp.status_code, hours=6, reason=f"HTTP {resp.status_code}")
+            return {"skipped": True, "reason": f"registry HTTP {resp.status_code}", "added": [], "probed": 0}
         if resp.status_code != 200:
             return {"skipped": True, "reason": f"registry HTTP {resp.status_code}", "added": [], "probed": 0}
         txt = resp.text
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         return {"skipped": True, "reason": f"registry fetch error: {exc}", "added": [], "probed": 0}
 
     existing_cos = session.exec(select(Company)).all()
@@ -250,13 +302,13 @@ def auto_audit_registries(
 
     added: list[str] = []
     probed = 0
-    with httpx.Client(timeout=5.5, follow_redirects=True, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
+    with httpx.Client(timeout=5.5, follow_redirects=False, headers={"User-Agent": "JobApplierLocal/1.0"}) as client:
         for ats, slug in to_check[:max_probes]:
             display_name = slug.replace("-", " ").replace("_", " ").title()
             if display_name.lower() in existing_names:
                 continue
             probed += 1
-            ok, blr_cnt, sample = _has_blr_backend_role(ats, slug, client)
+            ok, blr_cnt, sample = _has_blr_backend_role(ats, slug, client, session=session)
             if not ok:
                 continue
             ctype, _ = classify_company(profile, company_name=display_name, jd_raw="")

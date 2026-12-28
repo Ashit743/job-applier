@@ -1,0 +1,123 @@
+{
+  "$id": "https://rolesignal.local/contracts/v1/RawPosting.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "apply_url": {
+      "title": "Apply Url",
+      "type": "string"
+    },
+    "ats_type": {
+      "default": "",
+      "title": "Ats Type",
+      "type": "string"
+    },
+    "command_id": {
+      "default": "",
+      "title": "Command Id",
+      "type": "string"
+    },
+    "company_name": {
+      "title": "Company Name",
+      "type": "string"
+    },
+    "date_posted": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Date Posted"
+    },
+    "external_id": {
+      "default": "",
+      "title": "External Id",
+      "type": "string"
+    },
+    "jd_raw": {
+      "default": "",
+      "title": "Jd Raw",
+      "type": "string"
+    },
+    "location": {
+      "default": "",
+      "title": "Location",
+      "type": "string"
+    },
+    "location_confidence": {
+      "default": "",
+      "title": "Location Confidence",
+      "type": "string"
+    },
+    "primary_apply_kind": {
+      "default": "direct_ats",
+      "title": "Primary Apply Kind",
+      "type": "string"
+    },
+    "salary_text": {
+      "default": "",
+      "title": "Salary Text",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_name": {
+      "title": "Source Name",
+      "type": "string"
+    },
+    "source_url": {
+      "default": "",
+      "title": "Source Url",
+      "type": "string"
+    },
+    "sub_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sub Source"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "valid_through": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Through"
+    },
+    "work_mode": {
+      "default": "unknown",
+      "title": "Work Mode",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_name",
+    "company_name",
+    "title",
+    "apply_url"
+  ],
+  "title": "RawPosting",
+  "type": "object"
+}

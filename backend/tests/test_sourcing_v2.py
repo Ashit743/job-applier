@@ -1789,10 +1789,20 @@ def test_sprint_a_safety_and_data_integrity(monkeypatch) -> None:
     from app.services.ingestion import prune_noop_sync_runs
     import app.services.jd_enricher as enr_mod
 
-    # 1. AUD-04: Chrome extension regex restricts to real [a-p]{32} IDs
-    assert re.match(CHROME_EXTENSION_ORIGIN_REGEX, "chrome-extension://" + "a" * 32)
-    assert not re.match(CHROME_EXTENSION_ORIGIN_REGEX, "chrome-extension://" + "z" * 32)
-    assert not re.match(CHROME_EXTENSION_ORIGIN_REGEX, "chrome-extension://short")
+    # 1. AUD-04 / U-02: Chrome extension CORS regex is disabled unless pinned to a valid [a-p]{32} ID
+    import importlib
+    import app.config as _cfg_mod
+    assert CHROME_EXTENSION_ORIGIN_REGEX is None
+    monkeypatch.setenv("ALLOWED_EXTENSION_ID", "a" * 32)
+    importlib.reload(_cfg_mod)
+    try:
+        assert _cfg_mod.CHROME_EXTENSION_ORIGIN_REGEX is not None
+        assert re.match(_cfg_mod.CHROME_EXTENSION_ORIGIN_REGEX, "chrome-extension://" + "a" * 32)
+        assert not re.match(_cfg_mod.CHROME_EXTENSION_ORIGIN_REGEX, "chrome-extension://" + "z" * 32)
+        assert not re.match(_cfg_mod.CHROME_EXTENSION_ORIGIN_REGEX, "chrome-extension://short")
+    finally:
+        monkeypatch.delenv("ALLOWED_EXTENSION_ID", raising=False)
+        importlib.reload(_cfg_mod)
 
     # 2. AUD-03: Non-global IPs blocked (incl. RFC 6598 100.100.100.200 & 0.0.0.0)
     for bad_ip_url in ("http://100.100.100.200/latest", "http://0.0.0.0/", "http://127.0.0.1:8000/api/config"):

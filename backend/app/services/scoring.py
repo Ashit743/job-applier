@@ -567,11 +567,37 @@ def extract_requirements_section(jd_raw: str) -> str:
     return text[:2500]
 
 
+_PREFERRED_YOE_CLAUSE_TERMS = (
+    "preferred",
+    "bonus",
+    "nice to have",
+    "nice-to-have",
+    "a plus",
+    "plus if",
+    "ideally",
+)
+_OVERALL_YOE_CLAUSE_TERMS = (
+    "software",
+    "engineering",
+    "development",
+    "industry",
+    "professional",
+    "relevant",
+    "overall",
+    "total",
+    "backend",
+    "full stack",
+    "fullstack",
+    "distributed",
+)
+
+
 def extract_min_yoe(jd_raw: str, title: str = "") -> int | None:
-    """Parse minimum required years of experience across the full JD (ignores '50 years of innovation' history)."""
+    """Parse minimum required years of experience across the full JD (ignores history and preferred/bonus clauses)."""
     blob = f"{title}\n{jd_raw or ''}"[:12000]
     low = blob.lower()
-    candidates: list[int] = []
+    overall_candidates: list[int] = []
+    other_candidates: list[int] = []
     # Match "minimum 6 years", "at least 14 years", "7+ years", "6-8 years", "5-10 yrs"
     pattern = re.compile(
         r"(?:minimum(?: experience)?(?: of)?(?: at least)?|at least|have|\b)"
@@ -584,19 +610,25 @@ def extract_min_yoe(jd_raw: str, title: str = "") -> int | None:
         if not (1 <= n <= 20):
             continue
         # Inspect only the enclosing sentence/clause so adjacent "50 years of innovation." doesn't mask "5+ years exp"
-        left_raw = low[max(0, m.start() - 40) : m.start()]
-        right_raw = low[m.end() : min(len(low), m.end() + 40)]
+        left_raw = low[max(0, m.start() - 60) : m.start()]
+        right_raw = low[m.end() : min(len(low), m.end() + 60)]
         left_clause = re.split(r"\.\s+|[;\n]", left_raw)[-1]
         right_clause = re.split(r"\.\s+|[;\n]", right_raw)[0]
         span = f"{left_clause} {m.group(0)} {right_clause}"
         if any(bad in span for bad in ("founded", "history", "celebrat", "innovation", "ago", "in business")):
             continue
+        if any(pref in span for pref in _PREFERRED_YOE_CLAUSE_TERMS):
+            continue
         if any(ok in span for ok in ("experience", "exp", "software", "development", "engineering", "industry", "relevant", "programming", "yrs", "requirements", "qualifications", "minimum", "at least", "must have", "node", "python", "java", "golang", "backend", "full stack", "fullstack", "distributed")):
-            candidates.append(n)
-    if not candidates:
-        return None
-    # Pick the largest plausible overall YOE requirement (e.g. if JD says "5+ yrs software, 2+ yrs React", overall is 5!)
-    return max(candidates)
+            if any(ov in span for ov in _OVERALL_YOE_CLAUSE_TERMS):
+                overall_candidates.append(n)
+            else:
+                other_candidates.append(n)
+    if overall_candidates:
+        return max(overall_candidates)
+    if other_candidates:
+        return max(other_candidates)
+    return None
 
 
 def is_hard_mismatch_title(title: str, *, cfg: "PersonalConfig | None" = None) -> tuple[bool, str]:
@@ -876,8 +908,8 @@ def _compute_acceptability(
     if (not (salary_text or "").strip() or parsed_max is None) and (
         est_25l_plus or comp_tier in {"tier1_35_plus", "strong_tier2_25_42", "tier2_25_45"}
     ):
-        pts += 4.0
-        reasons.append("Est. ≥₹25L comp tier.")
+        # Keep est_25l_plus metadata honest for UI display ("Seed Est.") without silently inflating score.
+        reasons.append("Seed Est. ≥₹25L comp tier (unverified).")
 
     min_jd_chars = int(eff.min_jd_chars_for_ai) if eff is not None else 300
     if len((jd_raw or "").strip()) < min_jd_chars:
@@ -922,6 +954,7 @@ def score_job(
             "score_version": "v6",
             "yoe_gap": None,
             "comp_tier": comp_tier,
+            "est_25l_plus": bool(est_25l_plus),
             "embedding_sim": emb_out,
         }
 
@@ -948,6 +981,7 @@ def score_job(
                     "score_version": "v6",
                     "yoe_gap": None,
                     "comp_tier": comp_tier,
+                    "est_25l_plus": bool(est_25l_plus),
                     "embedding_sim": emb_out,
                 }
 
@@ -970,6 +1004,7 @@ def score_job(
             "score_version": "v6",
             "yoe_gap": None,
             "comp_tier": comp_tier,
+            "est_25l_plus": bool(est_25l_plus),
             "embedding_sim": emb_out,
         }
 
@@ -1198,5 +1233,6 @@ def score_job(
         "score_version": "v6",
         "yoe_gap": round(min_yoe - cand_yoe, 1) if min_yoe is not None else None,
         "comp_tier": comp_tier,
+        "est_25l_plus": bool(est_25l_plus),
         "embedding_sim": emb_out,
     }

@@ -1,3 +1,4 @@
+import asyncio
 from collections import deque
 import csv
 import io
@@ -6,7 +7,7 @@ import threading
 import time
 from typing import Any, Optional
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
 
@@ -26,6 +27,13 @@ from ..schemas import (
     SyncRunRead,
 )
 from ..services.aggregators import get_aggregator_status, run_saved_query
+from ..services.ai_verify_service import (
+    MIN_JD_CHARS_FOR_AI,
+    apply_ai_verdict,
+    eligible_ai_queue,
+    is_gemini_in_cooldown,
+    trip_gemini_cooldown,
+)
 from ..services.ats import compute_dedup_hash, detect_ats_type, infer_work_mode, normalize_bengaluru_location, strip_title_job_id
 from ..services.ats_discovery import detect_ats_from_html, discover_company_ats
 from ..services.ats_sync import PUBLIC_SYNC_ATS, sync_company_jobs
@@ -56,40 +64,8 @@ from ..services.task_manager import TaskBusyError, TaskContext, gemini_task_mana
 
 
 def _eligible_ai_queue(session: Session) -> tuple[list[Job], int, int]:
-    """Return (eligible_sorted, already_verified_count, skipped_count).
-
-    Strictly skips blocked 'service' companies AND thin/stub rows without a real JD (<300 chars),
-    so Gemini never guesses verdicts from titles or alert snippets alone.
-    Jobs previously verified from 'stub_metadata' automatically re-enter the queue if upgraded to >=300c.
-    """
-    rows = session.exec(select(Job).where(Job.status == "discovered", Job.is_active == True)).all()  # noqa: E712
-    candidates: list[Job] = []
-    verified = 0
-    skipped = 0
-    for j in rows:
-        if (j.company_type or "").lower() == "service":
-            skipped += 1
-            continue
-        jd_len = len((j.jd_raw or "").strip())
-        try:
-            av = json.loads(j.match_details_json or "{}").get("ai_verdict")
-        except json.JSONDecodeError:
-            av = None
-        if isinstance(av, dict) and "is_true_match" in av:
-            if av.get("verification_basis") == "stub_metadata":
-                if jd_len >= 300:
-                    candidates.append(j)
-                else:
-                    skipped += 1
-                continue
-            verified += 1
-            continue
-        if jd_len < 300:
-            skipped += 1
-            continue
-        candidates.append(j)
-    candidates.sort(key=_ai_priority_key, reverse=True)
-    return candidates, verified, skipped
+    """Thin alias kept for existing callers/tests; delegates to shared ai_verify_service."""
+    return eligible_ai_queue(session)
 
 
 def trigger_background_gemini_verify(limit: int = 0) -> dict[str, Any] | None:
@@ -97,8 +73,7 @@ def trigger_background_gemini_verify(limit: int = 0) -> dict[str, Any] | None:
     if not gemini_status()["configured"] or gemini_task_manager.is_running():
         return None
     with Session(engine) as s:
-        from ..services.ingestion import is_domain_in_cooldown
-        if is_domain_in_cooldown(s, "generativelanguage.googleapis.com"):
+        if is_gemini_in_cooldown(s):
             return None
         queue, _ver, _skip = _eligible_ai_queue(s)
         if not queue:
@@ -439,29 +414,43 @@ def on_demand_sync_endpoint(
 
 @router.post("/sourcing/on-demand-sync/stream")
 def on_demand_sync_stream_endpoint(payload: OnDemandSyncRequest) -> StreamingResponse:
-    if task_manager.is_running():
-        raise HTTPException(
-            status_code=409,
-            detail=f"Another job is already running: {task_manager.get_snapshot().get('title')}",
+    try:
+        slot_id = task_manager.acquire_stream_slot(
+            kind="on_demand_sync_stream",
+            title="On-Demand Sync (Stream)",
+            initial_phase="Starting Stage 1/6 · Fetch sources",
         )
+    except TaskBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     def event_gen():
-        with Session(engine) as stream_session:
-            for evt in iter_on_demand_sync_events(
-                stream_session,
-                include_ats=payload.include_ats,
-                include_weekly_boards=payload.include_weekly_boards,
-                include_enterprise=payload.include_enterprise,
-                include_enrich=payload.include_enrich,
-                include_queries=payload.include_queries,
-                include_gmail=payload.include_gmail,
-                include_ai_verify=payload.include_ai_verify,
-                ai_verify_limit=payload.ai_verify_limit,
-                filter_by_profile=payload.filter_by_profile,
-                prune_stale=payload.prune_stale,
-                max_age_days=payload.max_age_days,
-            ):
-                yield f"data: {json.dumps(evt)}\n\n"
+        final_status = "completed"
+        final_phase = "Completed"
+        final_err = ""
+        try:
+            with Session(engine) as stream_session:
+                for evt in iter_on_demand_sync_events(
+                    stream_session,
+                    include_ats=payload.include_ats,
+                    include_weekly_boards=payload.include_weekly_boards,
+                    include_enterprise=payload.include_enterprise,
+                    include_enrich=payload.include_enrich,
+                    include_queries=payload.include_queries,
+                    include_gmail=payload.include_gmail,
+                    include_ai_verify=payload.include_ai_verify,
+                    ai_verify_limit=payload.ai_verify_limit,
+                    filter_by_profile=payload.filter_by_profile,
+                    prune_stale=payload.prune_stale,
+                    max_age_days=payload.max_age_days,
+                ):
+                    yield f"data: {json.dumps(evt)}\n\n"
+        except Exception as exc:
+            final_status = "failed"
+            final_phase = "Failed"
+            final_err = str(exc)
+            raise
+        finally:
+            task_manager.release_stream_slot(slot_id, status=final_status, phase=final_phase, error=final_err)
 
     return StreamingResponse(
         event_gen(),
@@ -629,42 +618,7 @@ def verify_single_job_ai(job_id: int, session: Session = Depends(get_session)) -
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini verification failed: {exc}") from exc
 
-    if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
-        job.work_mode = str(verdict["work_mode"])
-    apply_gemini_company_category(session, job, verdict, profile)
-    score, details = score_job(
-        profile,
-        company_name=job.company_name,
-        title=job.title,
-        location=job.location,
-        work_mode=job.work_mode,
-        jd_raw=job.jd_raw,
-        salary_text=job.salary_text,
-        date_posted=job.date_posted,
-        primary_apply_kind=job.primary_apply_kind or "board",
-        company_type=job.company_type or "unknown",
-        existing_ai_verdict=verdict,
-    )
-    job.match_score = score
-    job.match_details_json = json.dumps(details)
-    try:
-        prev_enr = json.loads(job.enrichment_json or "{}")
-    except json.JSONDecodeError:
-        prev_enr = {}
-    job.enrichment_json = json.dumps(build_job_enrichment(
-        company_name=job.company_name,
-        title=job.title,
-        jd_raw=job.jd_raw,
-        salary_text=job.salary_text,
-        date_posted=job.date_posted,
-        discovered_at=job.discovered_at,
-        repost_count=int(job.repost_count or 0),
-        seen_count=int(job.seen_count or 1),
-        existing=prev_enr if isinstance(prev_enr, dict) else {},
-        ai_verdict=verdict,
-    ))
-    session.add(job)
-    session.commit()
+    score = apply_ai_verdict(session, job, verdict, profile)
     return {"job_id": job.id, "match_score": score, "verdict": verdict}
 
 
@@ -731,7 +685,7 @@ def _run_verify_ai_batch(
         label = f"Gemini · {job.company_name} — {job.title[:44]}"
         st0 = time.monotonic()
         try:
-            if len((job.jd_raw or "").strip()) < 300:
+            if len((job.jd_raw or "").strip()) < MIN_JD_CHARS_FOR_AI:
                 if ctx:
                     ctx.record_step({
                         "stage": "ai_verify",
@@ -755,40 +709,7 @@ def _run_verify_ai_batch(
             session.refresh(job)
             if not job.is_active or job.status != "discovered":
                 continue
-            if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
-                job.work_mode = str(verdict["work_mode"])
-            apply_gemini_company_category(session, job, verdict, profile)
-            score, details = score_job(
-                profile,
-                company_name=job.company_name,
-                title=job.title,
-                location=job.location,
-                work_mode=job.work_mode,
-                jd_raw=job.jd_raw,
-                salary_text=job.salary_text,
-                date_posted=job.date_posted,
-                primary_apply_kind=job.primary_apply_kind or "board",
-                company_type=job.company_type or "unknown",
-                existing_ai_verdict=verdict,
-            )
-            job.match_score = score
-            job.match_details_json = json.dumps(details)
-            try:
-                prev_enr = json.loads(job.enrichment_json or "{}")
-            except json.JSONDecodeError:
-                prev_enr = {}
-            job.enrichment_json = json.dumps(build_job_enrichment(
-                company_name=job.company_name,
-                title=job.title,
-                jd_raw=job.jd_raw,
-                salary_text=job.salary_text,
-                date_posted=job.date_posted,
-                discovered_at=job.discovered_at,
-                existing=prev_enr if isinstance(prev_enr, dict) else {},
-                ai_verdict=verdict,
-            ))
-            session.add(job)
-            session.commit()
+            score = apply_ai_verdict(session, job, verdict, profile)
             verified += 1
             is_match = bool(verdict.get("is_true_match"))
             if not is_match:
@@ -832,8 +753,7 @@ def _run_verify_ai_batch(
                     "error": msg,
                 })
             if exc.response.status_code == 429:
-                from ..services.ingestion import trip_domain_cooldown
-                trip_domain_cooldown(session, "generativelanguage.googleapis.com", status_code=429, hours=1, reason="Gemini 429 rate limit")
+                trip_gemini_cooldown(session, status_code=429, hours=1, reason="Gemini 429 rate limit")
                 break
         except Exception as exc:
             if cancel_fn and cancel_fn():
@@ -1031,7 +951,7 @@ def start_on_demand_sync_task(payload: OnDemandSyncRequest) -> dict[str, Any]:
             ):
                 etype = evt.get("type")
                 if etype == "plan":
-                    ctx.set_plan(total=int(evt.get("total_steps") or 0), phase="Starting Stage 1/3 · Wide Fetch")
+                    ctx.set_plan(total=int(evt.get("total_steps") or 0), phase="Starting Stage 1/6 · Fetch sources")
                 elif etype == "phase":
                     ctx.set_phase(str(evt.get("label") or ""), total=evt.get("total_steps"))
                 elif etype == "step_start":
@@ -1464,4 +1384,66 @@ def start_resolve_alerts_task(
         title="Resolve Alert JDs -> Official ATS",
         worker=_worker,
         initial_phase="Scanning thin Gmail alert stubs...",
+    )
+
+
+@router.get("/events")
+async def stream_task_events(
+    request: Request,
+    interval_secs: float = Query(default=1.0, ge=0.05, le=10.0),
+    max_events: int = Query(default=0, ge=0, le=100),
+) -> StreamingResponse:
+    """Browser EventSource-compatible async SSE feed emitting scoped task/sync/gemini deltas."""
+
+    def _digest(snap: dict[str, Any]) -> tuple[Any, ...]:
+        ks = snap.get("kafka_stats") or {}
+        return (
+            snap.get("task_id"),
+            snap.get("status"),
+            snap.get("done"),
+            snap.get("total"),
+            snap.get("phase"),
+            snap.get("current_label"),
+            len(snap.get("logs") or []),
+            ks.get("boards", 0),
+            ks.get("fetched", 0),
+            ks.get("added", 0),
+            ks.get("errors", 0),
+            snap.get("error"),
+        )
+
+    async def _event_gen():
+        yield "retry: 3000\n\n"
+        sent = 0
+        last_sync_sig: tuple[Any, ...] | None = None
+        last_gem_sig: tuple[Any, ...] | None = None
+        while max_events == 0 or sent < max_events:
+            if await request.is_disconnected():
+                break
+            sync_snap = task_manager.get_snapshot()
+            gem_snap = gemini_task_manager.get_snapshot()
+            sync_sig = _digest(sync_snap)
+            gem_sig = _digest(gem_snap)
+            sync_changed = sync_sig != last_sync_sig
+            gem_changed = gem_sig != last_gem_sig
+            last_sync_sig = sync_sig
+            last_gem_sig = gem_sig
+
+            if sync_changed and gem_changed:
+                payload = {"sync": sync_snap, "gemini": gem_snap}
+                yield f"event: task_snapshot\ndata: {json.dumps(payload)}\n\n"
+            elif sync_changed:
+                yield f"event: sync_snapshot\ndata: {json.dumps(sync_snap)}\n\n"
+            elif gem_changed:
+                yield f"event: gemini_snapshot\ndata: {json.dumps(gem_snap)}\n\n"
+            else:
+                yield ": keepalive\n\n"
+            sent += 1
+            if max_events == 0 or sent < max_events:
+                await asyncio.sleep(interval_secs)
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

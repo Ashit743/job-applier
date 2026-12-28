@@ -15,6 +15,7 @@ import { api } from '../api';
 import type { Contact, Job, JobStatus } from '../types';
 import { KanbanBoard } from '../components/KanbanBoard';
 import { AtsBadge, ScorePill } from '../components/StatusBadge';
+import { TabBar, getTabId, getTabPanelId } from '../components/Tabs';
 import { ContactsPage } from './ContactsPage';
 import { formatShortDate } from '../utils/dates';
 import { PIPELINE_STATUSES, REJECTED_CLOSED_STATUSES } from '../utils/jobFilters';
@@ -296,6 +297,20 @@ export function ApplicationsPage({
     }
   };
 
+  const handleSnoozeFollowUp = async (job: Job, days = 5) => {
+    setBusyJobId(job.id);
+    try {
+      const nextFollowUp = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      await api.updateJob(job.id, { follow_up_at: nextFollowUp });
+      notify(`Snoozed follow-up for ${job.company_name} by +${days}d.`);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to snooze follow-up', true);
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
   const handleMoveStatus = (jobId: number, status: JobStatus) => {
     const target = jobs.find((j) => j.id === jobId);
     if (!target || target.status === status) return;
@@ -431,12 +446,12 @@ export function ApplicationsPage({
                         <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <span>{job.title}</span>
                           {job.listing_closed && (
-                            <span className="badge" style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 10 }}>
+                            <span className="badge" style={{ background: 'var(--danger-soft)', color: 'var(--danger)', fontSize: 'var(--text-xs)' }}>
                               Listing Closed
                             </span>
                           )}
                           {job.skip_reason && job.status === 'skipped' && (
-                            <span className="badge" style={{ background: 'var(--surface-alt)', color: 'var(--text-muted)', fontSize: 10 }}>
+                            <span className="badge" style={{ background: 'var(--surface-alt)', color: 'var(--text-muted)', fontSize: 'var(--text-xs)' }}>
                               Reason: {job.skip_reason.replace('_', ' ')}
                             </span>
                           )}
@@ -513,70 +528,6 @@ export function ApplicationsPage({
 
   return (
     <div className="rd-apps">
-      <style>{`
-        .rd-apps-row-grid {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) 92px 142px 102px 262px;
-          align-items: center;
-          column-gap: 10px;
-          row-gap: 8px;
-          width: 100%;
-          min-width: 0;
-        }
-        .rd-apps-row-actions {
-          display: inline-flex;
-          align-items: center;
-          justify-content: flex-end;
-          gap: 6px;
-          flex-wrap: nowrap;
-          white-space: nowrap;
-        }
-        .rd-apps-accordion-btn {
-          width: 100%;
-          min-height: 38px;
-          padding: 8px 16px;
-          border: none;
-          background: transparent;
-          color: var(--text-muted);
-          font-size: 13px;
-          font-weight: 600;
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          text-align: left;
-          cursor: pointer;
-          transition: background 0.12s ease, color 0.12s ease;
-        }
-        .rd-apps-accordion-btn:hover {
-          background: var(--row-hover);
-          color: var(--text);
-        }
-        .rd-apps-accordion-btn:focus-visible {
-          outline: none;
-          box-shadow: inset var(--focus-ring);
-        }
-        .rd-apps-stage-action {
-          height: 30px;
-          min-height: 30px;
-          padding: 0 10px;
-          font-size: 12px;
-          white-space: nowrap;
-        }
-        @media (max-width: 1120px) {
-          .rd-apps-row-grid {
-            grid-template-columns: minmax(0, 1fr) auto;
-          }
-          .rd-apps-row-main {
-            grid-column: 1 / -1;
-          }
-          .rd-apps-row-actions {
-            grid-column: 1 / -1;
-            justify-content: flex-start;
-            flex-wrap: wrap;
-          }
-        }
-      `}</style>
-
       <header className="rd-apps-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
@@ -608,51 +559,60 @@ export function ApplicationsPage({
           </div>
         </div>
 
-        <div className="rd-apps-tabs" role="tablist" aria-label="Applications view">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'list'}
-            className={`tab-btn ${tab === 'list' ? 'active' : ''}`}
-            onClick={() => onTabChange('list')}
-          >
-            <List size={14} style={{ marginRight: 5, verticalAlign: -2 }} />
-            List
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'board'}
-            className={`tab-btn ${tab === 'board' ? 'active' : ''}`}
-            onClick={() => onTabChange('board')}
-          >
-            <Kanban size={14} style={{ marginRight: 5, verticalAlign: -2 }} />
-            Board
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'contacts'}
-            className={`tab-btn ${tab === 'contacts' ? 'active' : ''}`}
-            onClick={() => onTabChange('contacts')}
-          >
-            <Users size={14} style={{ marginRight: 5, verticalAlign: -2 }} />
-            Contacts{' '}
-            <span
-              className="tabular"
-              style={{
-                fontWeight: contacts.length === 0 ? 400 : 600,
-                opacity: contacts.length === 0 ? 0.6 : 1,
-              }}
-            >
-              ({contacts.length})
-            </span>
-          </button>
-        </div>
+        <TabBar
+          idPrefix={`${idPrefix}-apps`}
+          className="rd-apps-tabs"
+          ariaLabel="Applications view"
+          activeId={tab}
+          onChange={onTabChange}
+          items={[
+            {
+              id: 'list',
+              label: (
+                <>
+                  <List size={14} style={{ marginRight: 5, verticalAlign: -2 }} />
+                  List
+                </>
+              ),
+            },
+            {
+              id: 'board',
+              label: (
+                <>
+                  <Kanban size={14} style={{ marginRight: 5, verticalAlign: -2 }} />
+                  Board
+                </>
+              ),
+            },
+            {
+              id: 'contacts',
+              label: (
+                <>
+                  <Users size={14} style={{ marginRight: 5, verticalAlign: -2 }} />
+                  Contacts{' '}
+                  <span
+                    className="tabular"
+                    style={{
+                      fontWeight: contacts.length === 0 ? 400 : 600,
+                      opacity: contacts.length === 0 ? 0.6 : 1,
+                    }}
+                  >
+                    ({contacts.length})
+                  </span>
+                </>
+              ),
+            },
+          ]}
+        />
       </header>
 
       {tab === 'list' && (
-        <div style={{ minWidth: 0 }}>
+        <div
+          id={getTabPanelId(`${idPrefix}-apps`, 'list')}
+          role="tabpanel"
+          aria-labelledby={getTabId(`${idPrefix}-apps`, 'list')}
+          style={{ minWidth: 0 }}
+        >
           {activeJobs.length === 0 ? (
             <div className="rd-empty">
               Shortlist or apply to roles in Pipeline to track them here.
@@ -727,32 +687,53 @@ export function ApplicationsPage({
                         </span>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                         {followUp ? (
-                          <span
-                            className="badge tabular"
-                            title={followUp.title}
-                            style={{
-                              background: followUp.overdue ? 'var(--danger-soft)' : 'var(--warning-soft)',
-                              color: followUp.overdue ? 'var(--danger)' : 'var(--warning)',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
-                              fontSize: 11,
-                              padding: '3px 8px',
-                              maxWidth: '100%',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            <Clock size={11} style={{ flexShrink: 0 }} />
-                            <span>{followUp.label}</span>
-                          </span>
+                          <>
+                            <span
+                              className="badge tabular"
+                              title={followUp.title}
+                              style={{
+                                background: followUp.overdue ? 'var(--danger-soft)' : 'var(--warning-soft)',
+                                color: followUp.overdue ? 'var(--danger)' : 'var(--warning)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: 'var(--text-xs)',
+                                padding: '3px 8px',
+                                maxWidth: '100%',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              <Clock size={11} style={{ flexShrink: 0 }} />
+                              <span>{followUp.label}</span>
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm tabular"
+                              disabled={isBusy}
+                              title="Snooze follow-up by 5 days"
+                              aria-label={`Snooze follow-up for ${job.company_name} by 5 days`}
+                              onClick={() => void handleSnoozeFollowUp(job, 5)}
+                              style={{ minHeight: 24, height: 24, padding: '0 6px', fontSize: 'var(--text-xs)', flexShrink: 0 }}
+                            >
+                              +5d
+                            </button>
+                          </>
                         ) : (
-                          <span className="muted" style={{ fontSize: 12, paddingLeft: 4 }} aria-label="No follow-up date">
-                            —
-                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm muted"
+                            disabled={isBusy}
+                            title="Set follow-up reminder for 5 days from now"
+                            aria-label={`Schedule follow-up for ${job.company_name} in 5 days`}
+                            onClick={() => void handleSnoozeFollowUp(job, 5)}
+                            style={{ minHeight: 26, height: 26, padding: '0 7px', fontSize: 'var(--text-xs)', marginLeft: 'auto' }}
+                          >
+                            +5d
+                          </button>
                         )}
                       </div>
 
@@ -1049,6 +1030,9 @@ export function ApplicationsPage({
 
       {tab === 'board' && (
         <div
+          id={getTabPanelId(`${idPrefix}-apps`, 'board')}
+          role="tabpanel"
+          aria-labelledby={getTabId(`${idPrefix}-apps`, 'board')}
           style={{
             flex: '1 1 0%',
             minHeight: 0,
@@ -1087,12 +1071,18 @@ export function ApplicationsPage({
       )}
 
       {tab === 'contacts' && (
-        <ContactsPage
-          contacts={contacts}
-          embedded
-          onRefresh={onRefresh}
-          notify={notify}
-        />
+        <div
+          id={getTabPanelId(`${idPrefix}-apps`, 'contacts')}
+          role="tabpanel"
+          aria-labelledby={getTabId(`${idPrefix}-apps`, 'contacts')}
+        >
+          <ContactsPage
+            contacts={contacts}
+            embedded
+            onRefresh={onRefresh}
+            notify={notify}
+          />
+        </div>
       )}
     </div>
   );

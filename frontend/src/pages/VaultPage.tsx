@@ -3,6 +3,7 @@ import { Download, Eye, EyeOff, Plus, Star, Trash2, Upload } from 'lucide-react'
 import { api } from '../api';
 import type { AnswerBankItem, Profile, ResumeVariant } from '../types';
 import { InlineConfirm } from '../components/InlineConfirm';
+import { TabBar, getTabId, getTabPanelId } from '../components/Tabs';
 import { safeHttpUrl } from '../utils/urls';
 
 export type VaultSubTab = 'profile' | 'resumes' | 'answers';
@@ -114,6 +115,16 @@ export function VaultPage({
       setLocsText(joinCsv(profile.preferred_locations));
     }
   }, [profile]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -243,52 +254,24 @@ export function VaultPage({
 
   return (
     <div className={embedded ? 'rd-embedded' : undefined} style={embedded ? { display: 'flex', flexDirection: 'column', gap: 14 } : undefined}>
-      <div
-        className="tabs"
-        role="tablist"
-        aria-label="Profile and vault sections"
+      <TabBar
+        idPrefix={idPrefix}
+        ariaLabel="Profile and vault sections"
+        activeId={subTab}
+        onChange={setSubTab}
         style={embedded ? { marginBottom: 0 } : undefined}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'profile'}
-          aria-controls={`${idPrefix}-panel-profile`}
-          id={`${idPrefix}-tab-profile`}
-          className={`tab-btn ${subTab === 'profile' ? 'active' : ''}`}
-          onClick={() => setSubTab('profile')}
-        >
-          Candidate Profile &amp; Preferences
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'resumes'}
-          aria-controls={`${idPrefix}-panel-resumes`}
-          id={`${idPrefix}-tab-resumes`}
-          className={`tab-btn ${subTab === 'resumes' ? 'active' : ''}`}
-          onClick={() => setSubTab('resumes')}
-        >
-          Resume Vault ({resumes.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'answers'}
-          aria-controls={`${idPrefix}-panel-answers`}
-          id={`${idPrefix}-tab-answers`}
-          className={`tab-btn ${subTab === 'answers' ? 'active' : ''}`}
-          onClick={() => setSubTab('answers')}
-        >
-          Answer Bank ({answers.length})
-        </button>
-      </div>
+        items={[
+          { id: 'profile', label: 'Candidate Profile & Preferences' },
+          { id: 'resumes', label: `Resume Vault (${resumes.length})` },
+          { id: 'answers', label: `Answer Bank (${answers.length})` },
+        ]}
+      />
 
       {subTab === 'profile' && form && (
         <form
-          id={`${idPrefix}-panel-profile`}
+          id={getTabPanelId(idPrefix, 'profile')}
           role="tabpanel"
-          aria-labelledby={`${idPrefix}-tab-profile`}
+          aria-labelledby={getTabId(idPrefix, 'profile')}
           onSubmit={handleSaveProfile}
           style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
         >
@@ -515,11 +498,13 @@ export function VaultPage({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button type="submit" className="btn btn-primary" disabled={savingProfile}>
-              {savingProfile ? 'Saving & Re-scoring...' : 'Save Profile & Re-score Jobs'}
+          <div className="rd-sticky-save card" style={{ padding: '11px 18px' }}>
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {isDirty ? 'You have unsaved profile changes.' : 'Profile saved.'}
+            </span>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingProfile}>
+              {savingProfile ? 'Saving & Re-scoring…' : 'Save Profile & Re-score Jobs'}
             </button>
-            {isDirty && <span className="muted" style={{ fontSize: 12.5 }}>Unsaved changes</span>}
           </div>
         </form>
       )}
@@ -562,10 +547,10 @@ export function VaultPage({
             <table>
               <thead>
                 <tr>
-                  <th style={{ maxWidth: 460 }}>Name</th>
-                  <th>Role Focus</th>
-                  <th>File</th>
-                  <th style={{ width: 240 }}>Actions</th>
+                  <th scope="col" style={{ maxWidth: 460 }}>Name</th>
+                  <th scope="col">Role Focus</th>
+                  <th scope="col">File</th>
+                  <th scope="col" style={{ width: 240 }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
