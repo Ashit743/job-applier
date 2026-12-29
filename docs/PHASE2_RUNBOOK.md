@@ -36,18 +36,11 @@ docker run --rm -v "${PWD}:/app" -w /app golang:1.27 go test -race ./...
 
 ## 4. Run Both Services Hands-Free (`start.ps1` / `stop.ps1`)
 ```powershell
-# Default Python mode (zero Go / Docker required)
+# Default go_kafka stack (launchers refuse python / go_http)
+docker compose --profile events up -d
 .\start.ps1
 
-# Phase 1 Go HTTP mode (auto-starts bin\fetcher.exe on :8090, NO silent fallback to Python)
-$env:FETCH_BACKEND = "go_http"
-.\start.ps1
-
-# Phase 2 Go + Redpanda Kafka mode (checks Redpanda :19092, auto-starts fetcher.exe + Python background consumer)
-$env:FETCH_BACKEND = "go_kafka"
-$env:KAFKA_BROKERS = "127.0.0.1:19092"
-$env:KAFKA_PY_GROUP_ID = "python-core-ingestor"
-.\start.ps1
+# Manual rollback only: start FastAPI yourself with FETCH_BACKEND=python or go_http.
 
 # Stop everything cleanly (ports 8090, 8000, 5173)
 .\stop.ps1

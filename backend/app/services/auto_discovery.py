@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 from ..models import Company, Job, Profile, utcnow
 from .app_config import get_setting, set_setting
 from .ats_discovery import detect_ats_from_html
-from .ats_sync import PUBLIC_SYNC_ATS
+from .ats_sync import PUBLIC_SYNC_ATS, validate_board_slug
 from .classifier import classify_company
 from .company_catalog import record_detected_company, refresh_company_catalog_cache
 from .company_intel import infer_company_domain
@@ -21,12 +21,14 @@ _BOARD_API_HOSTS: dict[str, str] = {
     "lever": "api.lever.co",
     "ashby": "api.ashbyhq.com",
     "smartrecruiters": "api.smartrecruiters.com",
+    "workable": "apply.workable.com",
 }
 
 TIVRIN_REGISTRY_URL = "https://raw.githubusercontent.com/Tivrin/awesome-direct-career-portals/main/README.md"
 BAD_ATS_SLUGS: set[tuple[str, str]] = {
     ("lever", "linkedin"),  # Known spoof/test board with non-production postings
 }
+_REGISTRY_SKIP_SLUGS = {"api", "embed", "jobs", "careers", "www", "job", "apply", "v1", "widget", "accounts"}
 ENG_TITLE_CHECK = ENG_TITLE_KEYWORDS
 
 
@@ -49,6 +51,7 @@ def _probe_get(
         url,
         max_redirects=3,
         blocked_hosts=NEVER_FETCH_HOSTS,
+        allowed_host=host or None,
         url_validator=ensure_public_http_url,
     )
     if r.status_code in (429, 403):
@@ -137,6 +140,45 @@ def _has_blr_backend_role(
                 ):
                     matches.append(title)
             return bool(matches), len(matches), (matches[0] if matches else "")
+        if ats_type == "workable":
+            slug = validate_board_slug(slug)
+            if slug.lower() in _REGISTRY_SKIP_SLUGS:
+                return False, 0, ""
+            r = _probe_get(client, f"https://apply.workable.com/api/v1/widget/accounts/{slug}", host, session)
+            if r is None or r.status_code != 200:
+                return False, 0, ""
+            jobs = r.json().get("jobs") or []
+            matches = []
+            for j in jobs:
+                loc = ", ".join(p for p in (j.get("city"), j.get("state"), j.get("country")) if p)
+                title = str(j.get("title") or "")
+                if (
+                    is_bengaluru_location(loc)
+                    and matches_eng_title(title, ENG_TITLE_CHECK)
+                    and not is_hard_mismatch_title(title)[0]
+                ):
+                    matches.append(title)
+            return bool(matches), len(matches), (matches[0] if matches else "")
+        if ats_type == "recruitee":
+            slug = validate_board_slug(slug)
+            if slug.lower() in _REGISTRY_SKIP_SLUGS:
+                return False, 0, ""
+            rec_host = f"{slug}.recruitee.com"
+            r = _probe_get(client, f"https://{rec_host}/api/offers/", rec_host, session)
+            if r is None or r.status_code != 200:
+                return False, 0, ""
+            jobs = r.json().get("offers") or []
+            matches = []
+            for j in jobs:
+                loc = j.get("location") or ", ".join(p for p in (j.get("city"), j.get("country")) if p)
+                title = str(j.get("title") or "")
+                if (
+                    is_bengaluru_location(str(loc or ""))
+                    and matches_eng_title(title, ENG_TITLE_CHECK)
+                    and not is_hard_mismatch_title(title)[0]
+                ):
+                    matches.append(title)
+            return bool(matches), len(matches), (matches[0] if matches else "")
     except (httpx.HTTPError, ValueError):
         return False, 0, ""
     return False, 0, ""
@@ -151,6 +193,10 @@ def _board_url(ats_type: str, slug: str) -> str:
         return f"https://jobs.ashbyhq.com/{slug}"
     if ats_type == "smartrecruiters":
         return f"https://careers.smartrecruiters.com/{slug}"
+    if ats_type == "workable":
+        return f"https://apply.workable.com/{slug}"
+    if ats_type == "recruitee":
+        return f"https://{slug}.recruitee.com"
     return ""
 
 
@@ -188,7 +234,16 @@ def auto_promote_from_jobs(
                 continue
             seen_co.add(co_low)
 
-            ats_type, slug = detect_ats_from_html("", job.apply_url or job.canonical_url or "")
+            apply_url = job.apply_url or job.canonical_url or ""
+            ats_type, slug = detect_ats_from_html("", apply_url)
+            apply_host = (urlsplit(apply_url).hostname or "").rstrip(".").lower()
+            if (ats_type not in PUBLIC_SYNC_ATS or not slug) and apply_host == "jobs.workable.com":
+                try:
+                    page = _probe_get(client, apply_url, "jobs.workable.com", session)
+                except (httpx.HTTPError, ValueError):
+                    page = None
+                if page is not None and page.status_code == 200:
+                    ats_type, slug = detect_ats_from_html(page.text[:250_000], str(page.url))
             if ats_type not in PUBLIC_SYNC_ATS or not slug:
                 continue
             if (ats_type.lower(), slug.lower()) in existing_slugs:
@@ -236,7 +291,7 @@ def auto_audit_registries(
     *,
     force: bool = False,
     min_interval_days: int = 7,
-    max_probes: int = 25,
+    max_probes: int = 40,
 ) -> dict[str, Any]:
     """Phase 3: Periodically diff public ATS registry (Tivrin) & auto-add verified product/GCC boards."""
     now = utcnow()
@@ -285,6 +340,14 @@ def auto_audit_registries(
         found.append(("ashby", s.lower()))
     for s in re.findall(r"careers\.smartrecruiters\.com/([a-zA-Z0-9._-]+)", txt):
         found.append(("smartrecruiters", s))
+    for s in re.findall(r"apply\.workable\.com/([a-zA-Z0-9._-]+)", txt):
+        slug = s.lower()
+        if slug not in _REGISTRY_SKIP_SLUGS:
+            found.append(("workable", slug))
+    for s in re.findall(r"([a-zA-Z0-9-]+)\.recruitee\.com", txt):
+        slug = s.lower()
+        if slug not in _REGISTRY_SKIP_SLUGS:
+            found.append(("recruitee", slug))
 
     seen_pair: set[tuple[str, str]] = set()
     to_check: list[tuple[str, str]] = []

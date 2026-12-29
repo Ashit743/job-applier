@@ -197,6 +197,13 @@ def _run_portal_wrapper(
             pre_filtered += 1
             collector.add("title_miss", url=p.apply_url, title_raw=p.title, location_raw=p.location)
             continue
+        loc_ok, _loc_conf = evaluate_location_match(
+            p.location or "", p.jd_raw or "", pcfg.target_cities, cfg=pcfg
+        )
+        if not loc_ok:
+            pre_filtered += 1
+            collector.add("not_blr", url=p.apply_url, title_raw=p.title, location_raw=p.location)
+            continue
         if not is_go_role(p.title, p.jd_raw, cfg=pcfg):
             bad_jd, _msg, bad_code = hard_mismatch_code(p.title, p.jd_raw, cfg=pcfg)
             if bad_jd:
@@ -678,9 +685,13 @@ def _fetch_eightfold_pcsx(
             # Politely pull full JD description for matching engineering titles (capped per portal)
             if pid and _is_eng_title(title, cfg=cfg) and not is_hard_mismatch_jd(title, "", cfg=cfg)[0] and details_fetched < max_details:
                 try:
-                    rd = c.get(
+                    rd = safe_http_get(
+                        c,
                         f"{base_url.rstrip('/')}/api/pcsx/position_details",
                         params={"position_id": pid, "domain": domain},
+                        allowed_host=(urlsplit(base_url).hostname or "").lower(),
+                        use_retry=False,
+                        source_name="eightfold_pcsx",
                     )
                     if rd.status_code == 429:
                         rd.raise_for_status()
@@ -1051,6 +1062,7 @@ def _fetch_sitemap_jsonld(
     known_urls: set[str] | None = None,
     cache_out: dict[str, str] | None = None,
     status_out: dict[str, str] | None = None,
+    cfg: "PersonalConfig | None" = None,
 ) -> tuple[list[RawJobPosting], int]:
     """Fetch Bengaluru engineering pages from an XML sitemap/sitemapindex via ETag + schema.org JobPosting JSON-LD."""
     out: list[RawJobPosting] = []
@@ -1128,7 +1140,17 @@ def _fetch_sitemap_jsonld(
                 for p in parsed:
                     p.source_name = "sitemap_jsonld"
                     p.company_name = company_name
-                    p.location = "Bengaluru, India"
+                    loc = (p.location or "").strip()
+                    if not loc:
+                        ul = url.lower()
+                        if "bengaluru" in ul or "bangalore" in ul or "-blr" in ul:
+                            loc = "Bengaluru, India"
+                        elif "india" in ul:
+                            loc = "India"
+                        p.location = loc
+                    loc_ok, _conf = evaluate_location_match(p.location, p.jd_raw, cfg=cfg)
+                    if not loc_ok:
+                        continue
                     p.primary_apply_kind = "direct_ats"
                     out.append(p)
                 time.sleep(0.2)
@@ -1170,7 +1192,7 @@ def _portal_entry(
 
 
 def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[str, Any]]:
-    """52 direct official Tier-1 GCC, Healthcare/Pharma GCC, Eightfold, Oracle Cloud & Rippling career APIs (zero SerpApi credits, zero scraping)."""
+    """56 direct official Tier-1 GCC, Healthcare/Pharma GCC, Eightfold, Oracle Cloud & Rippling career APIs (zero SerpApi credits, zero scraping)."""
     return [
         # Amazon, Atlassian & Rippling (direct official APIs!)
         _portal_entry("amazon_jobs", "Amazon", "www.amazon.jobs", "Amazon · amazon.jobs", lambda col=None, c=None: _fetch_amazon(collector=col, cfg=c), cfg=cfg, url="https://www.amazon.jobs", max_pages=25),
@@ -1217,11 +1239,15 @@ def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[
         _portal_entry("phenom_official", "eBay", "jobs.ebayinc.com", "eBay · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("eBay", "https://jobs.ebayinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=100, collector=col, cfg=c), cfg=cfg, url="https://jobs.ebayinc.com"),
         _portal_entry("phenom_official", "WEX", "careers.wexinc.com", "WEX · Phenom → Workday", lambda col=None, c=None: _fetch_phenom("WEX", "https://careers.wexinc.com", cities=["Bangalore", "Bengaluru"], max_jobs=40, collector=col, cfg=c), cfg=cfg, url="https://careers.wexinc.com"),
         _portal_entry("phenom_official", "IDFC FIRST Bank", "careers.idfcfirst.bank.in", "IDFC FIRST Bank · Phenom", lambda col=None, c=None: _fetch_phenom("IDFC FIRST Bank", "https://careers.idfcfirst.bank.in", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.idfcfirst.bank.in"),
-        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "sitemap_url": "https://careers.unitedhealthgroup.com/sitemap.xml", "max_pages": 16, "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s, **kw)},
-        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "sitemap_url": "https://jobs.intuit.com/sitemap.xml", "max_pages": 16, "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s, **kw)},
-        {"key": "sitemap_jsonld", "company_name": "Takeda", "host": "jobs.takeda.com", "sitemap_url": "https://jobs.takeda.com/sitemap.xml", "max_pages": 16, "label": "Takeda · Sitemap JSON-LD (weekly)", "sync_cadence": "weekly", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Takeda", "https://jobs.takeda.com/sitemap.xml", max_pages=16, session=s, **kw)},
-        {"key": "sitemap_jsonld", "company_name": "Palo Alto Networks", "host": "jobs.paloaltonetworks.com", "sitemap_url": "https://jobs.paloaltonetworks.com/sitemap.xml", "max_pages": 16, "label": "Palo Alto Networks · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Palo Alto Networks", "https://jobs.paloaltonetworks.com/sitemap.xml", max_pages=16, session=s, **kw)},
-        {"key": "sitemap_jsonld", "company_name": "Cargill", "host": "careers.cargill.com", "sitemap_url": "https://careers.cargill.com/sitemap.xml", "max_pages": 16, "label": "Cargill · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Cargill", "https://careers.cargill.com/sitemap.xml", max_pages=16, session=s, **kw)},
+        _portal_entry("phenom_official", "Ecolab", "jobs.ecolab.com", "Ecolab · Phenom", lambda col=None, c=None: _fetch_phenom("Ecolab", "https://jobs.ecolab.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://jobs.ecolab.com"),
+        _portal_entry("phenom_official", "Siemens Healthineers", "careers.siemens-healthineers.com", "Siemens Healthineers · Phenom", lambda col=None, c=None: _fetch_phenom("Siemens Healthineers", "https://careers.siemens-healthineers.com", cities=["Bangalore", "Bengaluru"], max_jobs=60, collector=col, cfg=c), cfg=cfg, url="https://careers.siemens-healthineers.com"),
+        {"key": "sitemap_jsonld", "company_name": "Optum", "host": "careers.unitedhealthgroup.com", "sitemap_url": "https://careers.unitedhealthgroup.com/sitemap.xml", "max_pages": 16, "label": "Optum (UHG) · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Optum", "https://careers.unitedhealthgroup.com/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
+        {"key": "sitemap_jsonld", "company_name": "Intuit", "host": "jobs.intuit.com", "sitemap_url": "https://jobs.intuit.com/sitemap.xml", "max_pages": 16, "label": "Intuit · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Intuit", "https://jobs.intuit.com/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
+        {"key": "sitemap_jsonld", "company_name": "Takeda", "host": "jobs.takeda.com", "sitemap_url": "https://jobs.takeda.com/sitemap.xml", "max_pages": 16, "label": "Takeda · Sitemap JSON-LD (weekly)", "sync_cadence": "weekly", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Takeda", "https://jobs.takeda.com/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
+        {"key": "sitemap_jsonld", "company_name": "Palo Alto Networks", "host": "jobs.paloaltonetworks.com", "sitemap_url": "https://jobs.paloaltonetworks.com/sitemap.xml", "max_pages": 16, "label": "Palo Alto Networks · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Palo Alto Networks", "https://jobs.paloaltonetworks.com/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
+        {"key": "sitemap_jsonld", "company_name": "Cargill", "host": "careers.cargill.com", "sitemap_url": "https://careers.cargill.com/sitemap.xml", "max_pages": 16, "label": "Cargill · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Cargill", "https://careers.cargill.com/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
+        {"key": "sitemap_jsonld", "company_name": "NetApp", "host": "careers.netapp.com", "sitemap_url": "https://careers.netapp.com/sitemap.xml", "max_pages": 16, "label": "NetApp · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("NetApp", "https://careers.netapp.com/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
+        {"key": "sitemap_jsonld", "company_name": "Moody's", "host": "careers.moodys.com", "sitemap_url": "https://careers.moodys.com/en/sitemap.xml", "max_pages": 16, "label": "Moody's · Sitemap JSON-LD", "fetcher": lambda col=None, s=None, **kw: _fetch_sitemap_jsonld("Moody's", "https://careers.moodys.com/en/sitemap.xml", max_pages=16, session=s, **{"cfg": cfg, **kw})},
         # Jibe (Booking.com retired: DNS/404; Schneider Electric retired 2026-12-24: careers.se.com timed out 6/6 runs ~49s
         # across /api/jobs, /global/en, and /sitemap.xml on both HTTP/1.1 & HTTP/2 — ATS is Workday, covered via catalog/alerts)
         # Oracle Recruiting Cloud (keyword=Software + location=India, full JD details!)
@@ -1495,6 +1521,13 @@ def _apply_enterprise_portal_batch_unlocked(
         if not _is_eng_title(p.title, cfg=pcfg):
             pre_filtered += 1
             collector.add("title_miss", url=p.apply_url, title_raw=p.title, location_raw=p.location)
+            continue
+        loc_ok, _loc_conf = evaluate_location_match(
+            p.location or "", p.jd_raw or "", pcfg.target_cities, cfg=pcfg
+        )
+        if not loc_ok:
+            pre_filtered += 1
+            collector.add("not_blr", url=p.apply_url, title_raw=p.title, location_raw=p.location)
             continue
         if not is_go_role(p.title, p.jd_raw, cfg=pcfg):
             bad_jd, _msg, bad_code = hard_mismatch_code(p.title, p.jd_raw, cfg=pcfg)

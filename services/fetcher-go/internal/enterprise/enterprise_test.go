@@ -262,3 +262,34 @@ func TestEnterprisePoliteSleepsAndCancel(t *testing.T) {
 		t.Fatalf("expected cancelled on sleep abort, got %+v", cancelled)
 	}
 }
+
+func TestLocationStrictnessNoBoilerplateLeak(t *testing.T) {
+	if looksBengaluru("India") || looksBengaluru("Karnataka, India") {
+		t.Fatal("looksBengaluru must not alias bare India/Karnataka into Bengaluru")
+	}
+	if !looksBengaluru("Bengaluru, India") || !looksBengaluru("Whitefield") {
+		t.Fatal("looksBengaluru must match Bengaluru and BLR neighborhoods")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/hcmRestApi/resources/latest/recruitingCEJobRequisitions", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"items":[{"TotalJobsCount":2,"requisitionList":[` +
+			`{"Id":"HYD1","Title":"SWE Hyd","PrimaryLocation":"Hyderabad, India","ShortDescriptionStr":"Teams across Bengaluru, Hyderabad, and Pune."},` +
+			`{"Id":"IND1","Title":"SWE Ind","PrimaryLocation":"India","ShortDescriptionStr":"Short"}` +
+			`]}]}`))
+	})
+	mux.HandleFunc("/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"items":[{"ExternalDescriptionStr":"<p>Role based in Bengaluru building services</p>"}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := newTestClient(srv.URL)
+	res := c.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "loc", TargetType: contracts.TargetEnterprisePortal,
+		SourceName: "oracle_cloud", CompanyName: "Nokia", Host: "fa.oraclecloud.com", Slug: "CX_1",
+	})
+	if res.Status != contracts.StatusOK || len(res.Postings) != 1 || res.Postings[0].ExternalID != "IND1" {
+		t.Fatalf("expected only IND1 (not HYD1 boilerplate leak), got status=%s postings=%+v", res.Status, res.Postings)
+	}
+}

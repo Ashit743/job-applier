@@ -3481,10 +3481,10 @@ def test_audit_20261224_classifier_canonicalizer_and_portals() -> None:
     assert canonicalize_company_name("ASM Technologies") == "asm technologies"
     assert canonicalize_company_name("o9 Solutions") == "o9 solutions"
 
-    # Enterprise portal registry (52 portals incl. Batch 3 Rippling/Eightfold/Oracle additions + Microsoft paced weekly)
+    # Enterprise portal registry (56 portals incl. NetApp/Moody's/Ecolab/Siemens Healthineers)
     portals = {p["company_name"]: p for p in get_enterprise_portals()}
-    assert len(portals) == 52
-    for name in ("American Express", "Dexcom", "Pearson", "Tejas Networks", "AstraZeneca", "Eaton", "Takeda", "eBay", "WEX", "IDFC FIRST Bank", "Palo Alto Networks", "Cargill", "RSA Security", "Esper", "Qualitrol", "Resideo"):
+    assert len(portals) == 56
+    for name in ("American Express", "Dexcom", "Pearson", "Tejas Networks", "AstraZeneca", "Eaton", "Takeda", "eBay", "WEX", "IDFC FIRST Bank", "Palo Alto Networks", "Cargill", "RSA Security", "Esper", "Qualitrol", "Resideo", "NetApp", "Moody's", "Ecolab", "Siemens Healthineers"):
         assert name in portals
     assert portals["Microsoft"].get("sync_cadence") == "weekly"
     assert portals["AstraZeneca"].get("sync_cadence") == "weekly"

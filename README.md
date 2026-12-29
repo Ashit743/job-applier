@@ -1,6 +1,6 @@
 # RoleSignal
 
-A local-first **Job Discovery, Data Enrichment & Application Tracker** powered by **FastAPI + SQLite WAL + React/TypeScript**, with an **optional Go Fetcher Worker + Redpanda (Kafka)** event-driven backend (**Architecture v2**).
+A local-first **Job Discovery, Data Enrichment & Application Tracker** powered by **FastAPI + SQLite WAL + React/TypeScript**, with a **Go Fetcher Worker + Redpanda (Kafka)** event-driven backend (**Architecture v2**).
 
 > **Default Runtime Stack (`go_kafka` — no silent Python fallback):**
 > Running `.\start.ps1` (Windows) or `./start.sh` (macOS/Linux) launches the **full stack automatically**: Redpanda (`:19092`) + Console (`:8080`) + Go Fetcher Worker (`:8090`, `/readyz`) + FastAPI Core (`:8000`, no `--reload`) + Vite Frontend (`:5173`). `.\stop.ps1` / `./stop.sh` tears everything back down (volumes kept; pass `-KeepDocker` / `--keep-docker` to leave Redpanda up).
@@ -12,7 +12,7 @@ A local-first **Job Discovery, Data Enrichment & Application Tracker** powered b
 ## Key Highlights
 
 - **No background CRON** — manual **On-Demand Sync** with real-time SSE progress streaming, 6-stage checklist strip, filterable 1,000-row sync log drawer, and persistent cross-tab state.
-- **320+ direct official free sources** — `270+` watched ATS boards (`Greenhouse`, `Lever`, `Ashby`, `SmartRecruiters`, `Workable`, `Recruitee`) + **`52` official enterprise portals** (`Amazon`, `Atlassian`, `Rippling`, `Microsoft`, `PayPal`, `Morgan Stanley`, `NVIDIA`, `Qualcomm`, `Cisco`, `Adobe`, `GE HealthCare`, `Mastercard`, `HPE`, `Philips`, `JPMorgan Chase`, `Oracle`, `Honeywell`, `Nokia`, Sitemap JSON-LD portals, and more).
+- **320+ direct official free sources** — `270+` watched ATS boards (`Greenhouse`, `Lever`, `Ashby`, `SmartRecruiters`, `Workable`, `Recruitee`) + **`56` official enterprise portals** (`Amazon`, `Atlassian`, `Rippling`, `Microsoft`, `PayPal`, `Morgan Stanley`, `NVIDIA`, `Qualcomm`, `Cisco`, `Adobe`, `GE HealthCare`, `Mastercard`, `HPE`, `Philips`, `JPMorgan Chase`, `Oracle`, `Honeywell`, `Nokia`, Sitemap JSON-LD portals, and more).
 - **Zero scraping** — never scrapes LinkedIn, Naukri, Indeed, Instahyre, Wellfound, or Cutshort, and never polls `*.myworkdayjobs.com` directly.
 - **Deep enrichment & Gemini verification** — full-JD enrichment (`404` detection, ETag/`304` sitemap caching), comp bands, notice-period flags, interview styles, **Go Track** segregation, Kanban + Table views, Application Snapshots, Tailoring Studio, and **Gemini Flash-Lite** JD verification paced at `<=11 RPM`.
 - **Full event-driven `go_kafka` stack by default** — **Redpanda/Kafka** scatter-gather pipeline with transactional outbox, idempotency, Dead Letter Queue (`jobs.dlq`), fail-loud errors, and **zero automatic fallback to Python**.
@@ -65,7 +65,7 @@ React / Vite (:5173)  <-- SSE /api/events -->  FastAPI Core (:8000)  --> SQLite 
                                                  |             ^
                    go_http: POST /v1/fetch-batch |             | go_kafka: jobs.raw / fetch.events
                    go_kafka: sync.requested      v             |
-                                       [Redpanda (:19092) / Console (:8080)]  (optional)
+                                       [Redpanda (:19092) / Console (:8080)]
                                                  |             ^
                                                  v             |
                                          Go Fetcher Worker (:8090)
@@ -97,7 +97,7 @@ Copy `backend/.env.example` → `backend/.env` and fill in only the keys you use
 
 > All secrets, tokens, `backend/data/job_applier.db`, and compiled Go binaries are gitignored. Never commit them.
 
-### 2. *(Optional)* Build the Go Fetcher Worker (for `go_http` or `go_kafka`)
+### 2. Build the Go Fetcher Worker (auto-built by launchers if missing)
 
 **Windows (PowerShell):**
 ```powershell
@@ -113,7 +113,7 @@ go build -o bin/fetcher ./cmd/fetcher
 cd ../..
 ```
 
-### 3. *(Optional)* Start Redpanda (Kafka) + Console (for `go_kafka` only)
+### 3. Start Redpanda (Kafka) + Console (auto-started by launchers if unreachable)
 ```bash
 docker compose --profile events up -d
 docker compose --profile events ps
@@ -123,21 +123,17 @@ docker compose --profile events ps
 
 ---
 
-## Running RoleSignal (3 Modes)
+## Running RoleSignal
 
 ### Windows (PowerShell)
+Opens a single Windows Terminal window with **4 titled tabs** (`Go Fetcher`, `FastAPI`, `Vite UI`, `Redpanda`); pass `-NoTabs` to launch without Windows Terminal tabs.
 ```powershell
-# Mode 1 — Default Python monolith (zero Go / Docker required)
-.\start.ps1
-
-# Mode 2 — Go Fetcher over HTTP (fastest local sync, no Docker)
-$env:FETCH_BACKEND = "go_http"
-.\start.ps1
-
-# Mode 3 — Go Fetcher + Redpanda/Kafka (full event-driven scatter-gather pipeline)
+# Default — Go Fetcher + Redpanda/Kafka (full event-driven scatter-gather pipeline)
 docker compose --profile events up -d
-$env:FETCH_BACKEND = "go_kafka"
 .\start.ps1
+
+# Python monolith and go_http remain available if you start FastAPI yourself.
+# start.ps1 / start.sh refuse those modes.
 
 # Stop local servers (ports 8090, 8000, 5173)
 .\stop.ps1
@@ -149,15 +145,12 @@ docker compose --profile events down
 ```bash
 chmod +x start.sh stop.sh
 
-# Mode 1 — Default Python monolith
+# Default — Go Fetcher + Redpanda/Kafka
+docker compose --profile events up -d
 ./start.sh
 
-# Mode 2 — Go Fetcher over HTTP
-FETCH_BACKEND=go_http ./start.sh
-
-# Mode 3 — Go Fetcher + Redpanda/Kafka
-docker compose --profile events up -d
-FETCH_BACKEND=go_kafka ./start.sh
+# Python monolith and go_http remain available if you start FastAPI yourself.
+# start.sh / start.ps1 refuse those modes.
 
 # Stop local servers (ports 8090, 8000, 5173)
 ./stop.sh
@@ -178,9 +171,8 @@ docker compose --profile events down
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `FETCH_BACKEND` | `python` | `python` \| `go_http` \| `go_kafka` |
+| `FETCH_BACKEND` | `go_kafka` | Launchers default to `go_kafka` and refuse `python` / `go_http`. Zero silent Python fallback (`sync_dispatcher.py` hardcodes `fallback=None`; no env override). FastAPI still accepts `python` / `go_http` if started by hand; pytest pins `python`. |
 | `GO_FETCHER_URL` | `http://127.0.0.1:8090` | Go Fetcher Worker HTTP endpoint |
-| `GO_FETCHER_FALLBACK` | `false` | Fail-loud by default when `go_http`/`go_kafka` is chosen; set `true` to opt into Python fallback |
 | `FETCHER_ADDR` | `127.0.0.1:8090` | Bind address for `fetcher` binary |
 | `KAFKA_BROKERS` | `127.0.0.1:19092` | Redpanda/Kafka bootstrap servers (`go_kafka`) |
 | `KAFKA_GROUP_ID` | `fetcher-go-workers` | Go consumer group on `sync.requested` |
@@ -231,6 +223,6 @@ docker compose --profile events config --quiet
 ## Troubleshooting
 
 - **Docker Desktop says `unable to start` on Windows:** Run `wsl --install --no-distribution` and `wsl --update` in an elevated PowerShell, reboot, then start Docker Desktop from the Start Menu.
-- **`FETCH_BACKEND=go_http` / `go_kafka` fails immediately:** Intentional — `GO_FETCHER_FALLBACK` defaults to `false` so errors are visible instead of silently falling back to Python. Build `fetcher[.exe]` and/or start Redpanda, or unset `FETCH_BACKEND` to return to `python` mode.
-- **Want to verify the default monolith rollback?** Unset `FETCH_BACKEND` (or set `FETCH_BACKEND=python`) and run `.\start.ps1` / `./start.sh`.
-- **Single-laptop latency note:** Use `go_http` for the fastest local syncs; use `go_kafka` when you want durability, replayability, DLQ isolation, and live Kafka learning.
+- **`FETCH_BACKEND=go_http` / `python` from the launcher:** Intentional — `start.ps1` / `start.sh` run `go_kafka` only. Start FastAPI by hand if you need those modes.
+- **Want to verify monolith rollback?** Set `FETCH_BACKEND=python` and start uvicorn yourself; do not use `.\start.ps1` / `./start.sh`.
+- **Single-laptop latency note:** Default `go_kafka` prioritizes durability, replayability, DLQ isolation, and live Kafka visibility; starting FastAPI manually with `FETCH_BACKEND=go_http` skips the broker hop if you only want minimum local latency.

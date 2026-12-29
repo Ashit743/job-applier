@@ -239,6 +239,8 @@ export const api = {
     max_age_days: number;
   }) => request<SavedQueryItem>('/api/sourcing/queries', { method: 'POST', body: JSON.stringify(payload) }),
   deleteSavedQuery: (id: number) => request<void>(`/api/sourcing/queries/${id}`, { method: 'DELETE' }),
+  updateSavedQuery: (id: number, payload: { enabled?: boolean }) =>
+    request<SavedQueryItem>(`/api/sourcing/queries/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   getGeminiStatus: () =>
     request<{
       configured: boolean;

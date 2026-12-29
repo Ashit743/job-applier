@@ -389,7 +389,9 @@ export default function App() {
       const parsed = parseHashLocation();
       setRoute(parsed.route);
       if (parsed.settingsSection) setSettingsSection(parsed.settingsSection);
-      if (parsed.appsTab) setAppsTab(parsed.appsTab);
+      if (parsed.route === 'applications') {
+        setAppsTab(parsed.appsTab ?? 'list');
+      }
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -886,7 +888,7 @@ export default function App() {
     [notify],
   );
 
-  const dueFollowUpsCount = analytics?.due_follow_ups?.length ?? 0;
+  const dueFollowUpsCount = analytics?.due_follow_ups_total ?? analytics?.due_follow_ups?.length ?? 0;
 
   const activeApplicationsCount = useMemo(() => {
     if (analytics?.by_status) {
@@ -938,7 +940,14 @@ export default function App() {
       jobsTickActive={route !== 'settings'}
       notify={notify}
     >
-      <a className="skip-link" href="#main-content">
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+      >
         Skip to content
       </a>
       <div className="app-shell">
@@ -1005,7 +1014,10 @@ export default function App() {
               aria-label="Applications"
               title="Applications"
               aria-current={route === 'applications' ? 'page' : undefined}
-              onClick={() => setRoute('applications')}
+              onClick={() => {
+                setAppsTab('list');
+                setRoute('applications');
+              }}
             >
               <CheckSquare size={17} aria-hidden="true" />
               <span>Applications</span>
@@ -1171,7 +1183,10 @@ export default function App() {
                       if (pill) setJobsQuickFilter(pill);
                       setRoute('pipeline');
                     }}
-                    onNavigateApplications={() => setRoute('applications')}
+                    onNavigateApplications={() => {
+                      setAppsTab('list');
+                      setRoute('applications');
+                    }}
                     onNavigateSettings={() => {
                       setSettingsSection('sources');
                       setRoute('settings');
@@ -1258,7 +1273,10 @@ export default function App() {
                       if (pill) setJobsQuickFilter(pill);
                       setRoute('pipeline');
                     }}
-                    onNavigateApplications={() => setRoute('applications')}
+                    onNavigateApplications={() => {
+                      setAppsTab('list');
+                      setRoute('applications');
+                    }}
                   />
                 )}
               </Suspense>

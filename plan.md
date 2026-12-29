@@ -1,4 +1,4 @@
-# Job Applier — Data Engineering Plan (Bronze → Silver → Gold)
+# RoleSignal — Data Engineering Plan (Bronze → Silver → Gold)
 
 **Owner:** Ashit Darurmath  
 **Target Profile:** SDE 2 / Software Development Engineer II / Backend Engineer (`4 YOE`, Bengaluru / Bangalore / BLR, Node.js / TypeScript / Fastify primary + Python backend allowed, `4.5+ yrs` Healthcare domain edge badge-only, `₹25 LPA+` Tier-1/Tier-2 Product & GCCs, `2–6y` with `6y` stretch, Go/Golang preserved on Go Track).  

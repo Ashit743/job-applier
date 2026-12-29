@@ -36,6 +36,7 @@ export function SavedQueriesTab({
   const [qText, setQText] = useState('');
   const [qLocation, setQLocation] = useState('Bengaluru, India');
   const [qAge, setQAge] = useState(14);
+  const [togglingIds, setTogglingIds] = useState<Set<number>>(() => new Set());
 
   const handleAddQuery = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -207,6 +208,7 @@ export function SavedQueriesTab({
         <table>
           <thead>
             <tr>
+              <th scope="col">Enabled</th>
               <th scope="col">Provider</th>
               <th scope="col">Query</th>
               <th scope="col">Location</th>
@@ -218,6 +220,35 @@ export function SavedQueriesTab({
           <tbody>
             {queries.map((q) => (
               <tr key={q.id}>
+                <td>
+                  <input
+                    type="checkbox"
+                    checked={q.enabled}
+                    disabled={odRunning || runningQueries || togglingIds.has(q.id)}
+                    aria-label={`${q.enabled ? 'Disable' : 'Enable'} saved query ${q.query}`}
+                    onChange={async () => {
+                      if (togglingIds.has(q.id)) return;
+                      setTogglingIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(q.id);
+                        return next;
+                      });
+                      try {
+                        await api.updateSavedQuery(q.id, { enabled: !q.enabled });
+                        notify(q.enabled ? 'Saved query disabled.' : 'Saved query enabled.');
+                        await onReloadSourcing();
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : 'Failed to update saved query', true);
+                      } finally {
+                        setTogglingIds((prev) => {
+                          const next = new Set(prev);
+                          next.delete(q.id);
+                          return next;
+                        });
+                      }
+                    }}
+                  />
+                </td>
                 <td><code>{q.provider}</code></td>
                 <td style={{ fontWeight: 600 }}>{q.query}</td>
                 <td className="muted">{q.location}</td>

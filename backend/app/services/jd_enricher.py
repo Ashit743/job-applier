@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 from sqlmodel import Session, select
 
-from ..models import Job, Profile, utcnow
+from ..models import Application, Job, Profile, TimelineEvent, utcnow
 from .ats_sync import strip_html
 from .company_intel import build_job_enrichment
 from .http_utils import (
@@ -25,6 +25,30 @@ from .http_utils import (
 )
 from .ingestion import ensure_public_http_url, is_domain_in_cooldown, trip_domain_cooldown
 from .scoring import score_job
+
+
+def _mark_closed_listing(session: Session, job: Job) -> None:
+    """Mark a 404/410 listing closed. Deactivate only discovered rows with no Application."""
+    now = utcnow()
+    was_closed = bool(job.listing_closed)
+    job.listing_closed = True
+    has_app = (
+        job.id is not None
+        and session.exec(select(Application.id).where(Application.job_id == job.id).limit(1)).first() is not None
+    )
+    if not was_closed and job.id is not None:
+        session.add(TimelineEvent(
+            job_id=job.id,
+            event_type="auto_expired",
+            summary="Official listing returned 404/410 during JD enrich.",
+            occurred_at=now,
+        ))
+    if job.status == "discovered" and not has_app:
+        job.is_active = False
+        job.closed_at = now
+    job.updated_at = now
+    session.add(job)
+
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
@@ -243,9 +267,7 @@ def try_enrich_single_job(
             return False, False, "error"
 
         if is_dead:
-            job.is_active = False
-            job.updated_at = utcnow()
-            session.add(job)
+            _mark_closed_listing(session, job)
             session.commit()
             return False, True, source_used
 
@@ -559,9 +581,7 @@ async def async_enrich_thin_jobs(
             continue
 
         if out.get("is_dead"):
-            job.is_active = False
-            job.updated_at = utcnow()
-            session.add(job)
+            _mark_closed_listing(session, job)
             marked_dead += 1
             if on_progress:
                 on_progress(b_idx, len(batch), f"{job.company_name} — {job.title[:42]} (404 closed)", "ok", out["ms"])
@@ -707,9 +727,7 @@ def enrich_thin_jobs(
                 continue
 
             if is_dead:
-                job.is_active = False
-                job.updated_at = utcnow()
-                session.add(job)
+                _mark_closed_listing(session, job)
                 marked_dead += 1
                 if on_progress:
                     on_progress(b_idx, len(batch), f"{job.company_name} — {job.title[:42]} (404 closed)", "ok", int((time.monotonic() - t_step) * 1000))

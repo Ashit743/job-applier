@@ -57,11 +57,13 @@ def apply_fetch_batch_result(
             ).first()
         if company is None:
             logger.warning(
-                "Skipping jobs.raw ATS result for unknown company %r (%s)",
+                "jobs.raw ATS result for unknown company %r (%s); withholding ProcessedEvent",
                 result.company_name,
                 result.source_name,
             )
-            return None
+            raise LookupError(
+                f"Unknown ATS company {result.company_name!r} ({result.source_name}); retry after watchlist repair"
+            )
         snap = {
             "id": company.id,
             "name": company.name,
@@ -138,6 +140,57 @@ class KafkaResultProcessor:
                     dlq_producer=self.dlq_producer,
                     topic=topic,
                 )
+            except LookupError as exc:
+                session.rollback()
+                raw_obj = None
+                try:
+                    raw_obj = json.loads(value.decode("utf-8", errors="replace"))
+                except Exception:
+                    raw_obj = None
+                dlq_ok = False
+                if self.dlq_producer is not None:
+                    try:
+                        publish_dlq_envelope(
+                            self.dlq_producer,
+                            original_topic=topic,
+                            original_key=key,
+                            raw_payload=value,
+                            reason=f"unknown_company: {exc}",
+                        )
+                        dlq_ok = True
+                    except Exception as dlq_exc:
+                        logger.error("Failed to publish unknown-company jobs.raw to DLQ: %s", dlq_exc)
+                if (dlq_ok or self.dlq_producer is None) and self.task_mgr is not None and isinstance(raw_obj, dict):
+                    dlq_run_id = str(raw_obj.get("run_id") or "").strip()
+                    dlq_cmd_id = str(raw_obj.get("command_id") or "").strip()
+                    if dlq_run_id and dlq_cmd_id:
+                        dlq_src = str(raw_obj.get("source_name") or "unknown").strip()
+                        dlq_co = str(raw_obj.get("company_name") or key or "unknown").strip()
+                        self.task_mgr.record_kafka_ingest(
+                            {
+                                "stage": "kafka_ingest",
+                                "index": 0,
+                                "total": 0,
+                                "label": f"{dlq_src} · {dlq_co}",
+                                "status": "error",
+                                "fetched": 0,
+                                "added": 0,
+                                "merged": 0,
+                                "filtered_out": 0,
+                                "expired": 0,
+                                "duration_ms": 0,
+                                "error": f"Routed to jobs.dlq ({exc})" if dlq_ok else str(exc),
+                            },
+                            run_id=dlq_run_id,
+                            command_id=dlq_cmd_id,
+                            is_error=True,
+                            increment_done=True,
+                        )
+                if dlq_ok:
+                    logger.warning("jobs.raw unknown company routed to jobs.dlq (no ProcessedEvent): %s", exc)
+                    return True
+                logger.error("jobs.raw unknown company failed; withholding offset commit (no ProcessedEvent): %s", exc)
+                return False
             except Exception as exc:
                 session.rollback()
                 logger.error("jobs.raw ingest failed; withholding offset commit: %s", exc)

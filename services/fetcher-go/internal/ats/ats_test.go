@@ -2,8 +2,11 @@ package ats
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -286,5 +289,79 @@ func TestTransient502_503_504SingleRetry(t *testing.T) {
 	})
 	if res.Status != contracts.StatusError || hits.Load() != 2 {
 		t.Fatalf("expected bounded 2 hits on persistent 503, got status=%s hits=%d", res.Status, hits.Load())
+	}
+}
+
+func TestDetailBudgetPrioritizationSleepAnd429(t *testing.T) {
+	// 1. SmartRecruiters: 25 bare-India rows before 1 BLR row -> BLR row must be fetched first,
+	//    total detail calls capped at 25 with 24 x 150ms sleeps.
+	var mu sync.Mutex
+	var detIDs []string
+	var listItems []string
+	for i := 0; i < 25; i++ {
+		listItems = append(listItems, fmt.Sprintf(`{"id":"ind-%d","name":"Eng %d","location":{"fullLocation":"India"}}`, i, i))
+	}
+	listItems = append(listItems, `{"id":"blr-1","name":"BLR Eng","location":{"fullLocation":"Bengaluru, India"}}`)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/companies/srpri/postings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(fmt.Sprintf(`{"totalFound":26,"content":[%s]}`, strings.Join(listItems, ","))))
+	})
+	mux.HandleFunc("/v1/companies/srpri/postings/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/v1/companies/srpri/postings/")
+		mu.Lock()
+		detIDs = append(detIDs, id)
+		mu.Unlock()
+		w.Write([]byte(`{"jobAd":{"sections":{"jobDescription":{"text":"<p>Backend JD</p>"}}}}`))
+	})
+	mux.HandleFunc("/v1/companies/sr429/postings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"totalFound":2,"content":[{"id":"b1","name":"Eng 1","location":{"fullLocation":"Bengaluru, India"}},{"id":"b2","name":"Eng 2","location":{"fullLocation":"Bengaluru, India"}}]}`))
+	})
+	mux.HandleFunc("/v1/companies/sr429/postings/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "7200")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	mux.HandleFunc("/platform/api/ats/v1/board/rp429/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`[{"uuid":"hyd-1","name":"Hyd Eng","workLocation":{"label":"Hyderabad, India"}},{"uuid":"blr-1","name":"BLR Eng","workLocation":{"label":"Bengaluru, India"}}]`))
+	})
+	var rpDetHits atomic.Int32
+	mux.HandleFunc("/platform/api/ats/v1/board/rp429/jobs/", func(w http.ResponseWriter, r *http.Request) {
+		rpDetHits.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/hyd-1") {
+			t.Errorf("Hyderabad Rippling job should have been filtered out")
+		}
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	var sleeps []time.Duration
+	c := newTestClient(srv.URL)
+	c.sleepFn = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		return nil
+	}
+
+	sr := c.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "sr-pri", TargetType: contracts.TargetATSBoard, SourceName: "smartrecruiters", CompanyName: "SRPri", Slug: "srpri", MaxPages: 1,
+	})
+	if sr.Status != contracts.StatusOK || len(detIDs) != 25 || detIDs[0] != "blr-1" || len(sleeps) != 24 || sleeps[0] != 150*time.Millisecond {
+		t.Fatalf("smartrecruiters budget/priority/sleep mismatch: status=%s count=%d first=%v sleeps=%d", sr.Status, len(detIDs), detIDs[:min(1, len(detIDs))], len(sleeps))
+	}
+
+	sr429 := c.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "sr-429", TargetType: contracts.TargetATSBoard, SourceName: "smartrecruiters", CompanyName: "SR429", Slug: "sr429", MaxPages: 1,
+	})
+	if sr429.Status != contracts.StatusRateLimited || sr429.CooldownCode == nil || *sr429.CooldownCode != 429 || sr429.CooldownHours != 2 {
+		t.Fatalf("expected SmartRecruiters detail 429 to surface cooldown, got %+v", sr429)
+	}
+
+	rp429 := c.Fetch(context.Background(), contracts.FetchTarget{
+		CommandID: "rp-429", TargetType: contracts.TargetEnterprisePortal, SourceName: "rippling_ats", CompanyName: "RP429", Slug: "rp429",
+	})
+	if rp429.Status != contracts.StatusRateLimited || rp429.CooldownCode == nil || *rp429.CooldownCode != 429 || rpDetHits.Load() != 1 {
+		t.Fatalf("expected Rippling detail 429 to surface cooldown with 1 hit, got %+v hits=%d", rp429, rpDetHits.Load())
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/ats"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/contracts"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/limiter"
+	"github.com/Ashit743/job-applier/services/fetcher-go/internal/location"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
@@ -450,10 +451,16 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 		}
 		if pr.StatusCode == http.StatusOK {
 			if pb, rerr := io.ReadAll(io.LimitReader(pr.Body, ats.MaxBodyBytes)); rerr == nil {
-				for _, p := range ParseJobPostingJSONLD(string(pb), pr.Request.URL.String(), target.CompanyName) {
+				pageURL := pr.Request.URL.String()
+				for _, p := range ParseJobPostingJSONLD(string(pb), pageURL, target.CompanyName) {
 					p.CommandID = target.CommandID
 					p.CompanyName = target.CompanyName
-					p.Location = "Bengaluru, India"
+					if strings.TrimSpace(p.Location) == "" {
+						p.Location = location.InferFromURL(pageURL)
+					}
+					if !location.AcceptedOrReview(p.Location, p.JDRaw) {
+						continue
+					}
 					res.Postings = append(res.Postings, p)
 				}
 			}

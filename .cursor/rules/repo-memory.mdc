@@ -16,9 +16,9 @@ Local-first job discovery and application tracker for one Bengaluru Backend / Fu
 - Go fetcher at `:8090` (`services/fetcher-go`) is stateless: no database, no LLM keys, no Gmail tokens. It fetches ATS boards and enterprise portals.
 - Redpanda `:19092` and Console `:8080`. Topics: `sync.requested` (3p, key `target.host`), `jobs.raw` (3p, key company), `fetch.events` (1p, key `run_id`), `jobs.dlq` (1p).
 
-Launchers (`start.ps1`, `start.sh`) default to `FETCH_BACKEND=go_kafka` and refuse `python` and `go_http`. `get_fetch_backend()` also defaults to `go_kafka`, but the Python process still accepts `python` and `go_http` (tests set `FETCH_BACKEND=python`). `GO_FETCHER_FALLBACK` defaults to false. In `go_kafka`, uvicorn runs without `--reload` so a restart cannot spawn a second Kafka consumer.
+Launchers (`start.ps1`, `start.sh`) default to `FETCH_BACKEND=go_kafka` and refuse `python` and `go_http`. On Windows, `start.ps1` opens a single Windows Terminal window with 4 titled tabs (`Go Fetcher`, `FastAPI`, `Vite UI`, `Redpanda`; pass `-NoTabs` to opt out). `get_fetch_backend()` also defaults to `go_kafka`, while the Python process still accepts `python` and `go_http` if started directly (tests pin `FETCH_BACKEND=python`). No automatic Python fallback exists (`sync_dispatcher.py` hardcodes `fallback=None`; there is no `GO_FETCHER_FALLBACK` env var). In `go_kafka`, uvicorn runs without `--reload` so a restart cannot spawn a second Kafka consumer.
 
-`docs/ARCHITECTURE_V2.md` and the README env table still call `python` the default. Trust `start.ps1` and `sync_dispatcher.py`. `HANDOFF.md` is a chronological log through 2026-12-27; early sections describe the pre-v2 monolith.
+`HANDOFF.md` is a chronological log through 2026-12-27; early sections describe the pre-v2 monolith. Launchers, README, and Architecture v2 docs all describe `go_kafka` as the runtime default. Tests pin `FETCH_BACKEND=python` in `backend/tests/conftest.py`.
 
 ## Where code lives
 

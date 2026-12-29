@@ -20,8 +20,10 @@ from .ats import canonicalize_url, infer_work_mode
 from .http_utils import (
     HostRateLimiter,
     async_http_request_with_retry,
+    async_safe_http_get,
     create_async_http_client,
     http_request_with_retry,
+    safe_http_get,
 )
 from .ingestion import (
     RawJobPosting,
@@ -119,6 +121,7 @@ def _evaluate_sync_filters(
         if not loc_ok:
             if (
                 allow_pending_review_loc
+                and (cfg is None or cfg.allow_remote_india)
                 and any(x in {k.lower() for k in location_keywords} for x in ("bengaluru", "bangalore", "blr"))
                 and not NON_BLR_INDIA_CITIES_RE.search(loc_low)
                 and REVIEW_LOCATION_RE.search(loc_low)
@@ -385,8 +388,10 @@ def _fetch_workable(client: httpx.Client, slug: str) -> list[dict[str, Any]]:
 
 
 def _fetch_recruitee(client: httpx.Client, slug: str) -> list[dict[str, Any]]:
-    url = f"https://{slug}.recruitee.com/api/offers/"
-    resp = http_request_with_retry(client, "GET", url, source_name="recruitee")
+    slug = validate_board_slug(slug)
+    host = f"{slug}.recruitee.com"
+    url = f"https://{host}/api/offers/"
+    resp = safe_http_get(client, url, allowed_host=host, use_retry=True, source_name="recruitee")
     resp.raise_for_status()
     items = []
     for raw in resp.json().get("offers", []):
@@ -576,7 +581,13 @@ def sync_company_jobs(
         loc_conf = ""
         if loc_kws or title_kws:
             ok, reason, loc_conf = _evaluate_sync_filters(
-                row, location_keywords=loc_kws, title_keywords=title_kws, cfg=eff_cfg
+                row,
+                location_keywords=loc_kws,
+                title_keywords=title_kws,
+                cfg=eff_cfg,
+                allow_pending_review_loc=(
+                    company.ats_type == "smartrecruiters" and not str(row.get("jd_raw") or "").strip()
+                ),
             )
             if not ok:
                 filtered_now += 1
@@ -602,7 +613,10 @@ def sync_company_jobs(
             ats_type=company.ats_type,
             date_posted=row.get("date_posted"),
             primary_apply_kind="direct_ats",
-            location_confidence=loc_conf if loc_conf in {"exact", "review"} else "",
+            location_confidence=(
+                loc_conf if loc_conf in {"exact", "review"}
+                else ("review" if loc_conf == "review_pending" else "")
+            ),
         ))
 
     stats = ingest_postings(
@@ -954,8 +968,10 @@ async def async_fetch_workable(client: httpx.AsyncClient, slug: str) -> list[dic
 
 
 async def async_fetch_recruitee(client: httpx.AsyncClient, slug: str) -> list[dict[str, Any]]:
-    url = f"https://{slug}.recruitee.com/api/offers/"
-    resp = await async_http_request_with_retry(client, "GET", url, source_name="recruitee")
+    slug = validate_board_slug(slug)
+    host = f"{slug}.recruitee.com"
+    url = f"https://{host}/api/offers/"
+    resp = await async_safe_http_get(client, url, allowed_host=host, use_retry=True, source_name="recruitee")
     resp.raise_for_status()
     items = []
     for raw in resp.json().get("offers", []):
@@ -1221,7 +1237,13 @@ def _apply_company_board_batch_unlocked(
         loc_conf = ""
         if loc_kws or title_kws:
             ok, reason, loc_conf = _evaluate_sync_filters(
-                row, location_keywords=loc_kws, title_keywords=title_kws, cfg=eff_cfg
+                row,
+                location_keywords=loc_kws,
+                title_keywords=title_kws,
+                cfg=eff_cfg,
+                allow_pending_review_loc=(
+                    company.ats_type == "smartrecruiters" and not str(row.get("jd_raw") or "").strip()
+                ),
             )
             if not ok:
                 filtered_now += 1
@@ -1247,7 +1269,10 @@ def _apply_company_board_batch_unlocked(
             ats_type=company.ats_type,
             date_posted=row.get("date_posted"),
             primary_apply_kind="direct_ats",
-            location_confidence=loc_conf if loc_conf in {"exact", "review"} else "",
+            location_confidence=(
+                loc_conf if loc_conf in {"exact", "review"}
+                else ("review" if loc_conf == "review_pending" else "")
+            ),
         ))
 
     stats = ingest_postings(
