@@ -1,36 +1,37 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Clock,
-  ExternalLink,
   Kanban,
   List,
-  Plus,
-  UserPlus,
   Users,
-  X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useEscapeStack } from '../hooks/useEscapeStack';
 import type { Contact, Job, JobStatus } from '../types';
+import type { AppliedCaptureDefaults } from '../components/AppliedCaptureModal';
+import { CompanyReferrersPanel } from '../components/CompanyReferrersPanel';
 import { KanbanBoard } from '../components/KanbanBoard';
 import { AtsBadge, ScorePill } from '../components/StatusBadge';
 import { TabBar, getTabId, getTabPanelId } from '../components/Tabs';
 import { ContactsPage } from './ContactsPage';
-import { formatShortDate } from '../utils/dates';
+import { formatCompactDate, formatShortDate, getIstFollowUpIsoPlusDays } from '../utils/dates';
 import { PIPELINE_STATUSES, REJECTED_CLOSED_STATUSES } from '../utils/jobFilters';
 import { getStatusMeta } from '../utils/jobMeta';
-import { buildReferralSearchUrl, safeHttpUrl, safeMailtoHref } from '../utils/urls';
+import { safeHttpUrl } from '../utils/urls';
 
 export type ApplicationsTab = 'list' | 'board' | 'contacts';
+type AppListFilter = 'all' | 'overdue' | 'referral_requested' | 'applied' | 'interview';
 
 interface Props {
   jobs: Job[];
   contacts: Contact[];
   tab: ApplicationsTab;
   onTabChange: (t: ApplicationsTab) => void;
+  onNavigatePipeline?: () => void;
   onOpenJob: (id: number, queueIds?: number[]) => void;
-  onRequestMarkApplied: (job: Job) => void;
+  onRequestMarkApplied: (job: Job, defaults?: AppliedCaptureDefaults) => void;
   onRefresh: () => void;
   notify: (msg: string, isError?: boolean) => void;
 }
@@ -38,6 +39,7 @@ interface Props {
 const ACTIVE_STATUSES: JobStatus[] = [
   'shortlisted',
   'tailored',
+  'referral_requested',
   'applied',
   'assessment',
   'screening',
@@ -45,7 +47,12 @@ const ACTIVE_STATUSES: JobStatus[] = [
   'offer',
 ];
 
-const PRE_APPLIED_SET: ReadonlySet<JobStatus> = new Set(['discovered', 'shortlisted', 'tailored']);
+const PRE_APPLIED_SET: ReadonlySet<JobStatus> = new Set([
+  'discovered',
+  'shortlisted',
+  'tailored',
+  'referral_requested',
+]);
 
 const STAGE_PRIORITY: Record<JobStatus, number> = {
   offer: 0,
@@ -54,7 +61,8 @@ const STAGE_PRIORITY: Record<JobStatus, number> = {
   assessment: 3,
   applied: 4,
   tailored: 5,
-  shortlisted: 6,
+  referral_requested: 6,
+  shortlisted: 7,
   discovered: 99,
   rejected: 99,
   withdrawn: 99,
@@ -102,8 +110,11 @@ function getQuickActionStatuses(status: JobStatus): ReadonlySet<JobStatus> {
   if (status === 'shortlisted' || status === 'tailored') {
     return new Set<JobStatus>(['applied', 'skipped']);
   }
+  if (status === 'referral_requested') {
+    return new Set<JobStatus>(['applied']);
+  }
   if (status === 'applied' || status === 'assessment' || status === 'screening') {
-    return new Set<JobStatus>(['interview', 'rejected']);
+    return new Set<JobStatus>(['screening', 'interview', 'rejected']);
   }
   if (status === 'interview') {
     return new Set<JobStatus>(['offer', 'rejected']);
@@ -119,7 +130,8 @@ function followUpInfo(iso: string | null | undefined): { overdue: boolean; label
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  const formatted = formatShortDate(iso);
+  const formatted = formatCompactDate(iso);
+  const fullFormatted = formatShortDate(iso);
   if (!formatted || formatted === '—') return null;
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -128,7 +140,7 @@ function followUpInfo(iso: string | null | undefined): { overdue: boolean; label
   return {
     overdue,
     label: overdue ? `Overdue · ${formatted}` : `Due ${formatted}`,
-    title: `Follow-up date: ${formatted}`,
+    title: `Follow-up date: ${fullFormatted || formatted}`,
   };
 }
 
@@ -143,6 +155,7 @@ export function ApplicationsPage({
   contacts,
   tab,
   onTabChange,
+  onNavigatePipeline,
   onOpenJob,
   onRequestMarkApplied,
   onRefresh,
@@ -150,15 +163,14 @@ export function ApplicationsPage({
 }: Props) {
   const idPrefix = useId();
   const [busyJobId, setBusyJobId] = useState<number | null>(null);
+  const [listFilter, setListFilter] = useState<AppListFilter>('all');
   const [openReferrerJobId, setOpenReferrerJobId] = useState<number | null>(null);
-  const [showAddReferrerForm, setShowAddReferrerForm] = useState(false);
-  const [refName, setRefName] = useState('');
-  const [refRole, setRefRole] = useState('');
-  const [refLinkedin, setRefLinkedin] = useState('');
-  const [refType, setRefType] = useState('referral');
-  const [refSaving, setRefSaving] = useState(false);
-  const [sections, setSections] = useState<AccordionState>(() => loadAccordionState());
+  const [sections, setSections] = useState<AccordionState>(() => ({
+    ...loadAccordionState(),
+    closed: false,
+  }));
   const activePopoverRef = useRef<HTMLDivElement | null>(null);
+  const referrerTriggerRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const setSectionOpen = (key: keyof AccordionState, open: boolean) => {
     setSections((prev) => {
@@ -168,34 +180,25 @@ export function ApplicationsPage({
     });
   };
 
-  useEffect(() => {
-    try {
-      sessionStorage.setItem('job_applier_apps_tab_v1', tab);
-    } catch {
-      // ignore storage errors
+  const closeReferrerPopover = () => {
+    const prevId = openReferrerJobId;
+    setOpenReferrerJobId(null);
+    if (prevId !== null) {
+      requestAnimationFrame(() => referrerTriggerRefs.current.get(prevId)?.focus());
     }
-  }, [tab]);
+  };
+
+  useEscapeStack(openReferrerJobId !== null, closeReferrerPopover);
 
   useEffect(() => {
     if (openReferrerJobId === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpenReferrerJobId(null);
-        setShowAddReferrerForm(false);
-      }
-    };
     const onMouseDown = (e: MouseEvent) => {
       if (activePopoverRef.current && !activePopoverRef.current.contains(e.target as Node)) {
         setOpenReferrerJobId(null);
-        setShowAddReferrerForm(false);
       }
     };
-    document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onMouseDown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onMouseDown);
-    };
+    return () => document.removeEventListener('mousedown', onMouseDown);
   }, [openReferrerJobId]);
 
   const activeJobs = useMemo(() => {
@@ -270,18 +273,34 @@ export function ApplicationsPage({
 
   const counts = useMemo(() => {
     let applied = 0;
+    let referralRequested = 0;
+    let overdue = 0;
     let interviewsOffers = 0;
     for (const j of activeJobs) {
+      if (j.status === 'referral_requested') referralRequested += 1;
       if (j.status === 'applied' || j.status === 'assessment' || j.status === 'screening') applied += 1;
       if (j.status === 'interview' || j.status === 'offer') interviewsOffers += 1;
+      if (followUpInfo(j.follow_up_at)?.overdue) overdue += 1;
     }
     return {
       active: activeJobs.length,
       applied,
+      referralRequested,
+      overdue,
       interviewsOffers,
       contacts: contacts.length,
     };
   }, [activeJobs, contacts.length]);
+
+  const filteredActiveJobs = useMemo(() => {
+    if (listFilter === 'overdue') return activeJobs.filter((j) => Boolean(followUpInfo(j.follow_up_at)?.overdue));
+    if (listFilter === 'referral_requested') return activeJobs.filter((j) => j.status === 'referral_requested');
+    if (listFilter === 'applied') {
+      return activeJobs.filter((j) => j.status === 'applied' || j.status === 'assessment' || j.status === 'screening');
+    }
+    if (listFilter === 'interview') return activeJobs.filter((j) => j.status === 'interview' || j.status === 'offer');
+    return activeJobs;
+  }, [activeJobs, listFilter]);
 
   const handleStatusUpdate = async (job: Job, nextStatus: JobStatus) => {
     if (job.status === nextStatus) return;
@@ -297,11 +316,18 @@ export function ApplicationsPage({
     }
   };
 
-  const handleSnoozeFollowUp = async (job: Job, days = 5) => {
+  const handleSnoozeFollowUp = async (job: Job, days = 5, timelineNote?: string) => {
     setBusyJobId(job.id);
     try {
-      const nextFollowUp = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      const nextFollowUp = getIstFollowUpIsoPlusDays(days);
       await api.updateJob(job.id, { follow_up_at: nextFollowUp });
+      if (timelineNote) {
+        try {
+          await api.addTimelineEvent(job.id, 'follow_up', timelineNote);
+        } catch {
+          // non-blocking
+        }
+      }
       notify(`Snoozed follow-up for ${job.company_name} by +${days}d.`);
       onRefresh();
     } catch (err) {
@@ -311,56 +337,41 @@ export function ApplicationsPage({
     }
   };
 
+  const handleHeardBack = async (job: Job) => {
+    setBusyJobId(job.id);
+    try {
+      await api.updateJob(job.id, { status: 'screening' });
+      try {
+        await api.addTimelineEvent(job.id, 'status_change', 'Candidate heard back — moved to screening');
+      } catch {
+        // non-blocking
+      }
+      notify(`${job.company_name} moved to Screening.`);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update status', true);
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
   const handleMoveStatus = (jobId: number, status: JobStatus) => {
     const target = jobs.find((j) => j.id === jobId);
     if (!target || target.status === status) return;
     if (status === 'applied' && PRE_APPLIED_SET.has(target.status)) {
-      onRequestMarkApplied(target);
+      onRequestMarkApplied(
+        target,
+        target.status === 'referral_requested'
+          ? { initialHadReferral: true, initialChannel: 'Referral' }
+          : undefined,
+      );
       return;
     }
     void handleStatusUpdate(target, status);
   };
 
   const toggleReferrerPopover = (jobId: number) => {
-    setOpenReferrerJobId((curr) => {
-      if (curr === jobId) {
-        setShowAddReferrerForm(false);
-        return null;
-      }
-      setShowAddReferrerForm(false);
-      setRefName('');
-      setRefRole('');
-      setRefLinkedin('');
-      setRefType('referral');
-      return jobId;
-    });
-  };
-
-  const handleQuickAddReferrer = async (e: React.FormEvent, job: Job) => {
-    e.preventDefault();
-    if (!refName.trim()) return;
-    setRefSaving(true);
-    try {
-      await api.createContact({
-        company_id: job.company_id ?? undefined,
-        company_name: job.company_name,
-        job_id: job.id,
-        name: refName.trim(),
-        role: refRole.trim(),
-        linkedin_url: refLinkedin.trim(),
-        relationship_type: refType,
-      });
-      setRefName('');
-      setRefRole('');
-      setRefLinkedin('');
-      setShowAddReferrerForm(false);
-      notify(`Saved referrer ${refName.trim()} for ${job.company_name}.`);
-      onRefresh();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to save referrer', true);
-    } finally {
-      setRefSaving(false);
-    }
+    setOpenReferrerJobId((curr) => (curr === jobId ? null : jobId));
   };
 
   const renderCollapsibleSection = (
@@ -613,19 +624,56 @@ export function ApplicationsPage({
           aria-labelledby={getTabId(`${idPrefix}-apps`, 'list')}
           style={{ minWidth: 0 }}
         >
+          {activeJobs.length > 0 && (
+            <div className="quick-pills" role="group" aria-label="Filter active applications" style={{ marginBottom: 10 }}>
+              {(
+                [
+                  { id: 'all', label: `All Active (${counts.active})` },
+                  { id: 'overdue', label: `Overdue (${counts.overdue})` },
+                  { id: 'referral_requested', label: `Asked for Referral (${counts.referralRequested})` },
+                  { id: 'applied', label: `Applied (${counts.applied})` },
+                  { id: 'interview', label: `Interviews (${counts.interviewsOffers})` },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`pill-btn ${listFilter === p.id ? 'active' : ''}`}
+                  aria-pressed={listFilter === p.id}
+                  onClick={() => setListFilter(p.id)}
+                  style={{ minHeight: 28, padding: '0 11px', fontSize: 12 }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {activeJobs.length === 0 ? (
-            <div className="rd-empty">
-              Shortlist or apply to roles in Pipeline to track them here.
+            <div className="rd-card rd-empty">
+              <div style={{ marginBottom: 6 }}>Shortlist, ask for a referral, or apply to roles in Pipeline to track them here.</div>
+              {onNavigatePipeline && (
+                <button type="button" className="btn btn-primary btn-sm" style={{ minHeight: 28 }} onClick={onNavigatePipeline}>
+                  Go to Pipeline
+                </button>
+              )}
+            </div>
+          ) : filteredActiveJobs.length === 0 ? (
+            <div className="rd-card rd-empty">
+              <div style={{ marginBottom: 6 }}>No active applications match this filter.</div>
+              <button type="button" className="btn btn-sm" style={{ minHeight: 28 }} onClick={() => setListFilter('all')}>
+                Show All Active
+              </button>
             </div>
           ) : (
             <div className="rd-apps-list">
-              {activeJobs.map((job) => {
+              {filteredActiveJobs.map((job) => {
                 const matchedContacts = getMatchedContacts(job);
                 const followUp = followUpInfo(job.follow_up_at);
                 const meta = getStatusMeta(job.status);
                 const chance = job.match_details?.acceptance_score ?? job.match_score;
                 const isPopoverOpen = openReferrerJobId === job.id;
-                const referralHref = safeHttpUrl(buildReferralSearchUrl(job.company_name, job.enrichment?.referral_search_url));
+                const applyUrl = safeHttpUrl(job.apply_url || job.canonical_url);
                 const isBusy = busyJobId === job.id;
                 const shownQuick = getQuickActionStatuses(job.status);
                 const moreOptions = MORE_STAGE_ORDER.filter((s) => s !== job.status && !shownQuick.has(s));
@@ -642,7 +690,7 @@ export function ApplicationsPage({
                       gap: 0,
                     }}
                   >
-                    <div className="rd-apps-row-grid">
+                    <div className={`rd-apps-row-grid${job.status === 'referral_requested' ? ' rd-apps-row-grid-referral' : ''}`}>
                       <button
                         type="button"
                         className="rd-apps-row-main"
@@ -740,6 +788,10 @@ export function ApplicationsPage({
                       <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
                         <button
                           type="button"
+                          ref={(el) => {
+                            if (el) referrerTriggerRefs.current.set(job.id, el);
+                            else referrerTriggerRefs.current.delete(job.id);
+                          }}
                           className="btn btn-sm rd-apps-stage-action"
                           aria-expanded={isPopoverOpen}
                           aria-label={`Referrers for ${job.company_name} (${matchedContacts.length})`}
@@ -781,8 +833,68 @@ export function ApplicationsPage({
                           </>
                         )}
 
+                        {job.status === 'referral_requested' && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm rd-apps-stage-action"
+                              disabled={isBusy}
+                              onClick={() =>
+                                onRequestMarkApplied(job, {
+                                  initialHadReferral: true,
+                                  initialChannel: 'Referral',
+                                })
+                              }
+                            >
+                              Got Referral → Applied
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm rd-apps-stage-action"
+                              disabled={isBusy}
+                              onClick={() => {
+                                if (applyUrl) window.open(applyUrl, '_blank', 'noopener,noreferrer');
+                                onRequestMarkApplied(job, {
+                                  initialHadReferral: false,
+                                  initialChannel: 'Direct ATS',
+                                  initialNotes: 'Applied direct after no referral reply',
+                                });
+                              }}
+                            >
+                              No Reply → Apply Anyway
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm rd-apps-stage-action"
+                              disabled={isBusy}
+                              onClick={() => void handleSnoozeFollowUp(job, 2, 'Nudged referral follow-up +2d')}
+                            >
+                              Nudge (+2d)
+                            </button>
+                          </>
+                        )}
+
                         {(job.status === 'applied' || job.status === 'assessment' || job.status === 'screening') && (
                           <>
+                            <button
+                              type="button"
+                              className="btn btn-sm rd-apps-stage-action"
+                              disabled={isBusy}
+                              onClick={() => void handleSnoozeFollowUp(job, 5, 'Marked followed up from Applications')}
+                            >
+                              Followed Up
+                            </button>
+                            {job.status !== 'screening' && (
+                              <button
+                                type="button"
+                                className="btn btn-sm rd-apps-stage-action"
+                                disabled={isBusy}
+                                onClick={() => void handleHeardBack(job)}
+                                style={{ color: 'var(--primary)' }}
+                              >
+                                Heard Back
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn btn-sm rd-apps-stage-action"
@@ -846,176 +958,18 @@ export function ApplicationsPage({
 
                     {isPopoverOpen && (
                       <div
-                        style={{
-                          marginTop: 10,
-                          padding: 12,
-                          border: '1px solid var(--border)',
-                          borderRadius: 'var(--radius-sm)',
-                          background: 'var(--surface-alt)',
-                          width: '100%',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 10,
-                        }}
+                        role="dialog"
+                        aria-label={`Referrers at ${job.company_name}`}
+                        style={{ marginTop: 10, width: '100%' }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                          <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                            Referrers &amp; Contacts at {job.company_name} ({matchedContacts.length})
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            {referralHref && (
-                              <a
-                                href={referralHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="btn btn-sm"
-                                style={{ fontSize: 12, minHeight: 28 }}
-                              >
-                                <ExternalLink size={12} /> Find on LinkedIn
-                              </a>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => setShowAddReferrerForm((v) => !v)}
-                              style={{ fontSize: 12, minHeight: 28 }}
-                            >
-                              {showAddReferrerForm ? <X size={12} /> : <UserPlus size={12} />}
-                              {showAddReferrerForm ? 'Cancel' : 'Add Referrer'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              aria-label="Close referrers panel"
-                              onClick={() => {
-                                setOpenReferrerJobId(null);
-                                setShowAddReferrerForm(false);
-                              }}
-                              style={{ minWidth: 28, minHeight: 28, padding: '0 6px' }}
-                            >
-                              <X size={13} />
-                            </button>
-                          </div>
-                        </div>
-
-                        {matchedContacts.length === 0 ? (
-                          <div className="muted" style={{ fontSize: 12.5 }}>
-                            No contacts saved for {job.company_name} yet. Use LinkedIn search or add a referrer below.
-                          </div>
-                        ) : (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            {matchedContacts.map((c) => {
-                              const cLinkedin = safeHttpUrl(c.linkedin_url);
-                              const cEmail = safeMailtoHref(c.email);
-                              return (
-                                <div
-                                  key={c.id}
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: 8,
-                                    padding: '6px 10px',
-                                    borderRadius: 'var(--radius-sm)',
-                                    border: '1px solid var(--border)',
-                                    background: 'var(--surface)',
-                                    fontSize: 12.5,
-                                  }}
-                                >
-                                  <div style={{ minWidth: 0 }}>
-                                    <strong>{c.name}</strong>
-                                    {c.role && <span className="muted"> · {c.role}</span>}
-                                    <span className="muted" style={{ textTransform: 'capitalize' }}>
-                                      {' '}· {c.relationship_type.replace('_', ' ')}
-                                    </span>
-                                    {c.email && (
-                                      <span className="muted">
-                                        {' '}· {cEmail ? <a href={cEmail}>{c.email}</a> : c.email}
-                                      </span>
-                                    )}
-                                  </div>
-                                  {cLinkedin && (
-                                    <a
-                                      href={cLinkedin}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="btn btn-ghost btn-sm"
-                                      style={{ minWidth: 28, minHeight: 28, padding: '0 6px' }}
-                                      title={`Open ${c.name} on LinkedIn`}
-                                      aria-label={`Open ${c.name} on LinkedIn`}
-                                    >
-                                      <ExternalLink size={12} />
-                                    </a>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {showAddReferrerForm && (
-                          <form
-                            onSubmit={(e) => void handleQuickAddReferrer(e, job)}
-                            style={{
-                              display: 'flex',
-                              gap: 8,
-                              flexWrap: 'wrap',
-                              alignItems: 'flex-end',
-                              paddingTop: 8,
-                              borderTop: '1px solid var(--border)',
-                            }}
-                          >
-                            <div className="field" style={{ flex: '1 1 150px' }}>
-                              <label htmlFor={`${idPrefix}-ref-name-${job.id}`}>Name *</label>
-                              <input
-                                id={`${idPrefix}-ref-name-${job.id}`}
-                                value={refName}
-                                onChange={(e) => setRefName(e.target.value)}
-                                placeholder="Full name"
-                                required
-                              />
-                            </div>
-                            <div className="field" style={{ flex: '1 1 150px' }}>
-                              <label htmlFor={`${idPrefix}-ref-role-${job.id}`}>Role</label>
-                              <input
-                                id={`${idPrefix}-ref-role-${job.id}`}
-                                value={refRole}
-                                onChange={(e) => setRefRole(e.target.value)}
-                                placeholder="Senior Engineer"
-                              />
-                            </div>
-                            <div className="field" style={{ flex: '0 1 140px' }}>
-                              <label htmlFor={`${idPrefix}-ref-type-${job.id}`}>Type</label>
-                              <select
-                                id={`${idPrefix}-ref-type-${job.id}`}
-                                value={refType}
-                                onChange={(e) => setRefType(e.target.value)}
-                              >
-                                <option value="referral">Referral</option>
-                                <option value="hiring_manager">Hiring Manager</option>
-                                <option value="recruiter">Recruiter</option>
-                                <option value="peer">Peer</option>
-                              </select>
-                            </div>
-                            <div className="field" style={{ flex: '1 1 200px' }}>
-                              <label htmlFor={`${idPrefix}-ref-linkedin-${job.id}`}>LinkedIn URL</label>
-                              <input
-                                id={`${idPrefix}-ref-linkedin-${job.id}`}
-                                value={refLinkedin}
-                                onChange={(e) => setRefLinkedin(e.target.value)}
-                                placeholder="https://linkedin.com/in/..."
-                              />
-                            </div>
-                            <button
-                              type="submit"
-                              className="btn btn-primary btn-sm"
-                              style={{ height: 'var(--control-h)' }}
-                              disabled={refSaving || !refName.trim()}
-                            >
-                              <Plus size={13} /> {refSaving ? 'Saving...' : 'Save'}
-                            </button>
-                          </form>
-                        )}
+                        <CompanyReferrersPanel
+                          job={job}
+                          contacts={matchedContacts}
+                          allowQuickStub
+                          onClose={closeReferrerPopover}
+                          onSaved={onRefresh}
+                          notify={notify}
+                        />
                       </div>
                     )}
                   </div>

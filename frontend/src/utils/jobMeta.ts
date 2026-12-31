@@ -24,6 +24,12 @@ const STATUS_META: Record<string, StatusMeta> = {
     colorVar: 'var(--status-tailored-fg)',
     softVar: 'var(--status-tailored-bg)',
   },
+  referral_requested: {
+    label: 'Asked for Referral',
+    badgeClass: 'badge badge-status status-referral-requested',
+    colorVar: 'var(--status-referral-requested-fg)',
+    softVar: 'var(--status-referral-requested-bg)',
+  },
   applied: {
     label: 'Applied',
     badgeClass: 'badge badge-status status-applied',
@@ -135,7 +141,7 @@ export function getAtsLabel(ats?: string | null): string {
 
 export function getScoreTone(score?: number | null): 'high' | 'mid' | 'low' {
   if (typeof score !== 'number' || !Number.isFinite(score)) return 'low';
-  if (score >= 75) return 'high';
+  if (score >= 70) return 'high';
   if (score >= 55) return 'mid';
   return 'low';
 }

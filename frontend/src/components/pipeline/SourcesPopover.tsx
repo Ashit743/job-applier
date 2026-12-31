@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { useEscapeStack } from '../../hooks/useEscapeStack';
 import type { SourceFacet } from '../../types';
 
 interface SourcesPopoverProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sourceFacets: SourceFacet[];
+  loading?: boolean;
   selectedSources: string[];
   onSelectedSourcesChange: (next: string[]) => void;
   containerRef: React.RefObject<HTMLDivElement>;
@@ -15,11 +17,17 @@ export function SourcesPopover({
   open,
   onOpenChange,
   sourceFacets,
+  loading = false,
   selectedSources,
   onSelectedSourcesChange,
   containerRef,
 }: SourcesPopoverProps) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEscapeStack(open, () => {
+    onOpenChange(false);
+    triggerRef.current?.focus();
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -28,18 +36,9 @@ export function SourcesPopover({
         onOpenChange(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onOpenChange(false);
-        triggerRef.current?.focus();
-      }
-    };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
     };
   }, [open, onOpenChange, containerRef]);
 
@@ -145,7 +144,9 @@ export function SourcesPopover({
             </div>
           </div>
           {groupedFacets.length === 0 ? (
-            <div className="muted" style={{ fontSize: 12 }}>No sources indexed yet.</div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              {loading ? 'Loading sources…' : 'No sources indexed yet.'}
+            </div>
           ) : (
             groupedFacets.map(([group, items]) => {
               const allIn = items.every((i) => selectedSources.includes(i.key));

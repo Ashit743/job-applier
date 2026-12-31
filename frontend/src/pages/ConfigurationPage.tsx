@@ -407,7 +407,12 @@ export function ConfigurationPage({
                             {badge.label}
                           </span>
                         </td>
-                        <td className="muted" style={{ fontSize: 12.5 }}>{row.detail}</td>
+                        <td className="muted" style={{ fontSize: 12.5 }}>
+                          {row.detail
+                            .replace(/Regex Rules tab/gi, 'Regex Rules (Adv) section below')
+                            .replace(/Not set\s*·\s*Notice:/gi, 'Notice: Not set')
+                            .replace(/\b1 roles\b/gi, '1 role')}
+                        </td>
                       </tr>
                     );
                   })}

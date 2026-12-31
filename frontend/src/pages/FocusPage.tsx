@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ArrowUpRight, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Clock, Plus, RefreshCw, Send, Sparkles, Undo2, X } from 'lucide-react';
 import { api } from '../api';
 import { useSync } from '../context/SyncContext';
-import type { AnalyticsData, DueFollowUpItem, Job } from '../types';
+import { useApplyReturnPrompt } from '../hooks/useApplyReturnPrompt';
+import type { AnalyticsData, DueFollowUpItem, Job, SkipReason } from '../types';
 import { safeHttpUrl } from '../utils/urls';
-import { formatAge, formatShortDate } from '../utils/dates';
+import { formatAge, formatShortDate, getIstFollowUpIsoPlusDays } from '../utils/dates';
 import { getScoreBadgeStyle, getStatusMeta } from '../utils/jobMeta';
+import { buildReferralDmTemplate, copyTextToClipboard, openReferralSearch } from '../utils/referral';
+import type { AppliedCaptureDefaults } from '../components/AppliedCaptureModal';
+import { SkipReasonStrip, type SkipReasonChip } from '../components/pipeline/SkipReasonStrip';
 import { canonicalCompanyGroupKey } from '../hooks/useJobFilters';
 import {
   type QuickFilter,
   MIN_FULL_JD_CHARS,
+  STRONG_SCORE_THRESHOLD,
+  getEffectiveChance,
   getJobJdLength,
   hasHardMismatch,
   isAiMatch,
@@ -32,7 +38,7 @@ interface Props {
   onNavigatePipeline: (pill?: FocusQuickFilter) => void;
   onNavigateApplications: () => void;
   onNavigateSettings: () => void;
-  onRequestMarkApplied: (job: Job) => void;
+  onRequestMarkApplied: (job: Job, defaults?: AppliedCaptureDefaults) => void;
   onLoadDemo: () => void;
   onAddJob: () => void;
   onRefresh: () => void;
@@ -42,7 +48,6 @@ interface Props {
 const MAX_PER_COMPANY = 1;
 const MAX_FOCUS_ROLES = 5;
 const MAX_DUE_PREVIEW = 4;
-const STRONG_SCORE_THRESHOLD = 70;
 const FOLLOW_UP_SNOOZE_DAYS = 5;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -53,10 +58,6 @@ const WORK_MODE_LABEL: Record<string, string> = {
 };
 
 type FollowUpUrgency = 'overdue' | 'applied_7d' | 'upcoming';
-
-function getEffectiveChance(job: Job): number {
-  return job.match_details?.acceptance_score ?? job.match_score ?? 0;
-}
 
 function getDateValue(job: Job): number {
   const ref = job.date_posted || job.discovered_at;
@@ -150,10 +151,13 @@ export function FocusPage({
   const sync = useSync();
   const dueSectionRef = useRef<HTMLElement | null>(null);
   const [busyJobId, setBusyJobId] = useState<number | null>(null);
-  const [pendingApplyJob, setPendingApplyJob] = useState<Job | null>(null);
-  const [returnPromptJob, setReturnPromptJob] = useState<Job | null>(null);
+  const [lastSkipped, setLastSkipped] = useState<{ id: number; title: string; company_name: string } | null>(null);
+  const [taggingSkip, setTaggingSkip] = useState(false);
+  const [lastSnoozed, setLastSnoozed] = useState<{ id: number; company_name: string; prevFollowUpAt: string | null } | null>(null);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [lastSyncRunAt, setLastSyncRunAt] = useState<string | null>(null);
+
+  const applyPrompt = useApplyReturnPrompt({ jobs });
 
   useEffect(() => {
     api
@@ -166,19 +170,17 @@ export function FocusPage({
       .catch(() => setLastSyncRunAt(null));
   }, []);
 
-  // Gently prompt AppliedCaptureModal when user returns after clicking external Apply
   useEffect(() => {
-    if (!pendingApplyJob) return;
-    const onFocus = () => {
-      const stillUnapplied = jobs.find((j) => j.id === pendingApplyJob.id);
-      if (stillUnapplied && stillUnapplied.status !== 'applied') {
-        setReturnPromptJob(stillUnapplied);
-      }
-      setPendingApplyJob(null);
-    };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [pendingApplyJob, jobs]);
+    if (!lastSkipped) return;
+    const t = window.setTimeout(() => setLastSkipped(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [lastSkipped]);
+
+  useEffect(() => {
+    if (!lastSnoozed) return;
+    const t = window.setTimeout(() => setLastSnoozed(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [lastSnoozed]);
 
   const { duePreview, dueTotal, overdueCount, upcomingCount } = useMemo(() => {
     const nowMs = Date.now();
@@ -262,22 +264,31 @@ export function FocusPage({
 
   const handleFollowUpAction = async (
     job: Job,
-    action: 'followed_up' | 'heard_back' | 'rejected',
+    action: 'followed_up' | 'nudge_2d' | 'heard_back' | 'rejected',
   ) => {
     if (busyJobId === job.id) return;
     setBusyJobId(job.id);
     try {
-      if (action === 'followed_up') {
-        const nextFollowUp = new Date(
-          Date.now() + FOLLOW_UP_SNOOZE_DAYS * 24 * 60 * 60 * 1000,
-        ).toISOString();
+      if (action === 'followed_up' || action === 'nudge_2d') {
+        const days = action === 'nudge_2d' ? 2 : FOLLOW_UP_SNOOZE_DAYS;
+        const prevFollowUpAt = job.follow_up_at ?? null;
+        const nextFollowUp = getIstFollowUpIsoPlusDays(days);
         await api.updateJob(job.id, { follow_up_at: nextFollowUp });
         try {
-          await api.addTimelineEvent(job.id, 'follow_up', 'Marked followed up from Focus');
+          await api.addTimelineEvent(
+            job.id,
+            'follow_up',
+            action === 'nudge_2d' ? 'Nudged referral follow-up +2d from Focus' : 'Marked followed up from Focus',
+          );
         } catch {
           // non-blocking timeline log
         }
-        notify(`Followed up with ${job.company_name} — snoozed ${FOLLOW_UP_SNOOZE_DAYS} days`);
+        setLastSnoozed({ id: job.id, company_name: job.company_name, prevFollowUpAt });
+        notify(
+          action === 'nudge_2d'
+            ? `Nudged ${job.company_name} referral follow-up +2d`
+            : `Followed up with ${job.company_name} — snoozed ${FOLLOW_UP_SNOOZE_DAYS} days`,
+        );
       } else if (action === 'heard_back') {
         await api.updateJob(job.id, { status: 'screening' });
         try {
@@ -303,17 +314,90 @@ export function FocusPage({
     }
   };
 
+  const handleUndoSnooze = async () => {
+    if (!lastSnoozed || busyJobId === lastSnoozed.id) return;
+    setBusyJobId(lastSnoozed.id);
+    try {
+      await api.updateJob(lastSnoozed.id, { follow_up_at: lastSnoozed.prevFollowUpAt });
+      notify(`Restored follow-up date for ${lastSnoozed.company_name}.`);
+      setLastSnoozed(null);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to undo snooze', true);
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handleAskReferral = async (job: Job) => {
+    if (busyJobId === job.id) return;
+    openReferralSearch(job);
+    const copied = await copyTextToClipboard(buildReferralDmTemplate(job));
+    setBusyJobId(job.id);
+    try {
+      await api.updateJob(job.id, { status: 'referral_requested' });
+      notify(
+        copied
+          ? `${job.company_name}: moved to Asked for Referral (+3d follow-up). DM copied.`
+          : `${job.company_name}: moved to Asked for Referral (+3d follow-up).`,
+      );
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to request referral', true);
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
   const handleSkipJob = async (job: Job) => {
     if (busyJobId === job.id) return;
     setBusyJobId(job.id);
     try {
       await api.updateJob(job.id, { status: 'skipped' });
-      notify(`Skipped ${job.title} at ${job.company_name}`);
+      setLastSkipped({ id: job.id, title: job.title, company_name: job.company_name });
+      notify(`Skipped ${job.title} at ${job.company_name}. Tag a reason or Undo.`);
       onRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to skip job', true);
     } finally {
       setBusyJobId(null);
+    }
+  };
+
+  const handleTagSkipReason = async (reason: SkipReason, chip?: SkipReasonChip) => {
+    if (!lastSkipped || taggingSkip) return;
+    setTaggingSkip(true);
+    try {
+      await api.updateJob(lastSkipped.id, { status: 'skipped', skip_reason: reason });
+      if (chip?.timelineNote) {
+        try {
+          await api.addTimelineEvent(lastSkipped.id, 'note', chip.timelineNote);
+        } catch {
+          // non-blocking
+        }
+      }
+      notify(`Skip reason saved: ${chip?.label || reason}.`);
+      setLastSkipped(null);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save skip reason', true);
+    } finally {
+      setTaggingSkip(false);
+    }
+  };
+
+  const handleUndoSkip = async () => {
+    if (!lastSkipped || taggingSkip) return;
+    setTaggingSkip(true);
+    try {
+      await api.updateJob(lastSkipped.id, { status: 'discovered', skip_reason: '' });
+      notify(`Restored ${lastSkipped.title}.`);
+      setLastSkipped(null);
+      onRefresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to undo skip', true);
+    } finally {
+      setTaggingSkip(false);
     }
   };
 
@@ -421,8 +505,52 @@ export function FocusPage({
         </div>
       </div>
 
+      {/* 1-tap skip reason + undo bar */}
+      {lastSkipped && (
+        <SkipReasonStrip
+          companyName={lastSkipped.company_name}
+          busy={taggingSkip}
+          onTag={(reason, chip) => void handleTagSkipReason(reason, chip)}
+          onUndo={() => void handleUndoSkip()}
+          onDismiss={() => setLastSkipped(null)}
+        />
+      )}
+
+      {/* Undo bar for follow-up snooze */}
+      {lastSnoozed && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rd-focus-sync-strip"
+        >
+          <span>
+            Snoozed follow-up for <strong>{lastSnoozed.company_name}</strong>.
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ minHeight: 28 }}
+              disabled={busyJobId === lastSnoozed.id}
+              onClick={() => void handleUndoSnooze()}
+            >
+              <Undo2 size={12} aria-hidden="true" /> Undo
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label="Dismiss snooze undo notice"
+              style={{ minHeight: 28, minWidth: 28, padding: 0 }}
+              onClick={() => setLastSnoozed(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Gentle post-Apply return prompt */}
-      {returnPromptJob && (
+      {applyPrompt.promptJob && (
         <div
           className="rd-focus-sync-strip"
           role="status"
@@ -430,7 +558,7 @@ export function FocusPage({
           style={{ background: 'var(--primary-soft)', borderColor: 'var(--primary)' }}
         >
           <span style={{ color: 'var(--primary-soft-text)' }}>
-            Did you submit your application to <strong>{returnPromptJob.company_name}</strong> — {returnPromptJob.title}?
+            Did you submit your application to <strong>{applyPrompt.promptJob.company_name}</strong> — {applyPrompt.promptJob.title}?
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
@@ -438,8 +566,8 @@ export function FocusPage({
               className="btn btn-primary btn-sm"
               style={{ minHeight: 28 }}
               onClick={() => {
-                const jobToLog = returnPromptJob;
-                setReturnPromptJob(null);
+                const jobToLog = applyPrompt.promptJob!;
+                applyPrompt.dismissPrompt();
                 onRequestMarkApplied(jobToLog);
               }}
             >
@@ -449,7 +577,7 @@ export function FocusPage({
               type="button"
               className="btn btn-ghost btn-sm"
               style={{ minHeight: 28, color: 'var(--primary-soft-text)' }}
-              onClick={() => setReturnPromptJob(null)}
+              onClick={applyPrompt.dismissPrompt}
             >
               Not yet
             </button>
@@ -518,7 +646,8 @@ export function FocusPage({
               const scoreStyle = getScoreBadgeStyle(chance, job.match_details?.blocked);
               const metaParts = buildRoleMeta(job);
               const showHealthcare = Boolean(job.enrichment?.healthcare_edge);
-              const showAiMatch = !showHealthcare && isAiMatch(job);
+              const showAiMatch = isAiMatch(job);
+              const showUnverifiedTier = !isVerifiedTier(job);
               const applyUrl = safeHttpUrl(job.apply_url || job.canonical_url);
               const isBusy = busyJobId === job.id;
               const isFirstRow = idx === 0;
@@ -577,6 +706,19 @@ export function FocusPage({
                           AI ✓
                         </span>
                       )}
+                      {showUnverifiedTier && (
+                        <span
+                          className="badge"
+                          style={{
+                            background: 'var(--surface-alt)',
+                            color: 'var(--text-muted)',
+                            border: '1px solid var(--border)',
+                            fontSize: 11,
+                          }}
+                        >
+                          Unverified
+                        </span>
+                      )}
                     </span>
                   </button>
                   <div className="rd-focus-row-actions">
@@ -587,9 +729,9 @@ export function FocusPage({
                         rel="noopener noreferrer"
                         className={`btn btn-sm ${isFirstRow ? 'btn-primary' : ''}`}
                         style={{ minHeight: 28 }}
-                        onClick={() => setPendingApplyJob(job)}
+                        onClick={() => applyPrompt.trackExternalApply(job)}
                       >
-                        Apply <ArrowUpRight size={13} />
+                        Apply <ArrowUpRight size={13} aria-hidden="true" />
                       </a>
                     ) : (
                       <button
@@ -599,20 +741,19 @@ export function FocusPage({
                         disabled={isBusy}
                         onClick={() => onOpenPipelineJob(job)}
                       >
-                        Review <ArrowRight size={13} />
+                        Review <ArrowRight size={13} aria-hidden="true" />
                       </button>
                     )}
-                    {applyUrl && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ minHeight: 28 }}
-                        disabled={isBusy}
-                        onClick={() => onOpenPipelineJob(job)}
-                      >
-                        Review
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ minHeight: 28 }}
+                      disabled={isBusy}
+                      title="Open LinkedIn search, copy DM template, and move to Asked for Referral (+3d)"
+                      onClick={() => void handleAskReferral(job)}
+                    >
+                      <Send size={12} aria-hidden="true" /> Ask Referral
+                    </button>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
@@ -737,33 +878,80 @@ export function FocusPage({
                     </span>
                   </button>
                   <div className="rd-focus-row-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ minHeight: 28 }}
-                      disabled={isBusy}
-                      onClick={() => void handleFollowUpAction(job, 'followed_up')}
-                    >
-                      Followed Up
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ minHeight: 28 }}
-                      disabled={isBusy}
-                      onClick={() => void handleFollowUpAction(job, 'heard_back')}
-                    >
-                      Heard Back
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      style={{ minHeight: 28 }}
-                      disabled={isBusy}
-                      onClick={() => void handleFollowUpAction(job, 'rejected')}
-                    >
-                      Rejected
-                    </button>
+                    {job.status === 'referral_requested' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          style={{ minHeight: 28 }}
+                          disabled={isBusy}
+                          onClick={() =>
+                            onRequestMarkApplied(job, {
+                              initialHadReferral: true,
+                              initialChannel: 'Referral',
+                            })
+                          }
+                        >
+                          Got Referral → Applied
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ minHeight: 28 }}
+                          disabled={isBusy}
+                          onClick={() => {
+                            const url = safeHttpUrl(job.apply_url || job.canonical_url);
+                            if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                            onRequestMarkApplied(job, {
+                              initialHadReferral: false,
+                              initialChannel: 'Direct ATS',
+                              initialNotes: 'Applied direct after no referral reply',
+                            });
+                          }}
+                        >
+                          No Reply → Apply
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ minHeight: 28 }}
+                          disabled={isBusy}
+                          onClick={() => void handleFollowUpAction(job, 'nudge_2d')}
+                        >
+                          <Clock size={12} aria-hidden="true" /> Nudge (+2d)
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ minHeight: 28 }}
+                          disabled={isBusy}
+                          onClick={() => void handleFollowUpAction(job, 'followed_up')}
+                        >
+                          Followed Up
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ minHeight: 28 }}
+                          disabled={isBusy}
+                          onClick={() => void handleFollowUpAction(job, 'heard_back')}
+                        >
+                          Heard Back
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ minHeight: 28 }}
+                          disabled={isBusy}
+                          onClick={() => void handleFollowUpAction(job, 'rejected')}
+                        >
+                          Rejected
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               );

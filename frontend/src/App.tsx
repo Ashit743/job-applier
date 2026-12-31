@@ -26,7 +26,7 @@ import type {
   SourceFacet,
 } from './types';
 import { AddJobModal } from './components/AddJobModal';
-import { AppliedCaptureModal } from './components/AppliedCaptureModal';
+import { AppliedCaptureModal, type AppliedCaptureDefaults } from './components/AppliedCaptureModal';
 import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportAlertModal } from './components/ImportAlertModal';
@@ -135,6 +135,13 @@ function buildCanonicalHash(
   currentHash = window.location.hash,
 ): string {
   if (route === 'settings') {
+    if (settingsSection === 'sources') {
+      const clean = currentHash.replace(/^#\/?/, '').split('?')[0].toLowerCase();
+      if (clean === 'settings/sources/health' || clean === 'companies/health') {
+        return '#/settings/sources/health';
+      }
+      return '#/settings/sources';
+    }
     if (settingsSection === 'watchlist') {
       const qIdx = currentHash.indexOf('?');
       if (qIdx >= 0) {
@@ -184,7 +191,7 @@ function SidebarTaskBanner({
   onOpenSources: () => void;
   onOpenJobs: () => void;
   lastRefreshAtRef: React.MutableRefObject<number>;
-  onQuietRefresh: () => void;
+  onQuietRefresh: () => void | boolean | Promise<void | boolean>;
 }) {
   const {
     task,
@@ -201,11 +208,27 @@ function SidebarTaskBanner({
   } = useSync();
 
   useEffect(() => {
+    let failures = 0;
+    let blockedUntil = 0;
     const onFocus = () => {
+      if (Date.now() < blockedUntil) return;
       pollNow().then((snap) => {
         const isBusy = snap ? snap.status === 'running' : running;
         if (!isBusy && Date.now() - lastRefreshAtRef.current > 20_000) {
-          onQuietRefresh();
+          Promise.resolve(onQuietRefresh())
+            .then((ok) => {
+              if (ok === false) {
+                failures += 1;
+                blockedUntil = Date.now() + Math.min(300_000, 15_000 * 2 ** Math.min(failures, 4));
+              } else {
+                failures = 0;
+                blockedUntil = 0;
+              }
+            })
+            .catch(() => {
+              failures += 1;
+              blockedUntil = Date.now() + Math.min(300_000, 15_000 * 2 ** Math.min(failures, 4));
+            });
         }
       });
     };
@@ -350,10 +373,10 @@ function SidebarTaskBanner({
 }
 
 function TopbarStatusPill({ online }: { online: boolean }) {
-  const { running, doneCount, totalCount, geminiRunning, geminiTask } = useSync();
+  const { task, running, doneCount, totalCount, geminiTask, geminiRunning, sseConnected } = useSync();
   if (!online) {
     return (
-      <span className="topbar-status-pill is-offline" role="status">
+      <span className="topbar-status-pill is-error" role="status">
         Offline
       </span>
     );
@@ -371,6 +394,30 @@ function TopbarStatusPill({ online }: { online: boolean }) {
     return (
       <span className="topbar-status-pill is-syncing" role="status">
         Verifying {pct}%
+      </span>
+    );
+  }
+  if (task.status === 'failed' || geminiTask.status === 'failed') {
+    return (
+      <span className="topbar-status-pill is-error" role="status">
+        Sync failed
+      </span>
+    );
+  }
+  const warningCount =
+    (task.status !== 'idle' ? getTaskWarningCount(task) : 0) +
+    (geminiTask.status !== 'idle' ? getTaskWarningCount(geminiTask) : 0);
+  if (warningCount > 0) {
+    return (
+      <span className="topbar-status-pill is-warning" role="status">
+        {warningCount} warning{warningCount === 1 ? '' : 's'}
+      </span>
+    );
+  }
+  if (!sseConnected) {
+    return (
+      <span className="topbar-status-pill is-warning" role="status">
+        Reconnecting
       </span>
     );
   }
@@ -433,7 +480,9 @@ export default function App() {
   const [showImportAlert, setShowImportAlert] = useState(false);
   const [openJobId, setOpenJobId] = useState<number | null>(null);
   const [drawerQueueIds, setDrawerQueueIds] = useState<number[]>([]);
-  const [appliedJob, setAppliedJob] = useState<Job | null>(null);
+  const [appliedJobState, setAppliedJobState] = useState<{ job: Job; defaults?: AppliedCaptureDefaults } | null>(null);
+  const [detailVersion, setDetailVersion] = useState<number>(0);
+  const [metaLoaded, setMetaLoaded] = useState<boolean>(false);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -443,7 +492,7 @@ export default function App() {
         const hasOpenModalOrDrawer =
           showAddJob ||
           showImportAlert ||
-          appliedJob !== null ||
+          appliedJobState !== null ||
           openJobId !== null ||
           Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
         if (!paletteOpen && hasOpenModalOrDrawer) return;
@@ -453,7 +502,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [paletteOpen, showAddJob, showImportAlert, appliedJob, openJobId]);
+  }, [paletteOpen, showAddJob, showImportAlert, appliedJobState, openJobId]);
 
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [allJobs, setAllJobs] = useState<Job[]>([]);
@@ -510,6 +559,7 @@ export default function App() {
     }
     return 'recommended';
   });
+  const [ephemeralQuickFilter, setEphemeralQuickFilter] = useState<QuickFilter | null>(null);
   const [hideAiMismatch, setHideAiMismatch] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('job_applier_hide_ai_mismatch_v1');
@@ -520,6 +570,7 @@ export default function App() {
     }
     return true;
   });
+  const [ephemeralHideAiMismatch, setEphemeralHideAiMismatch] = useState<boolean | null>(null);
   const hideMismatchInitRef = useRef<boolean>((() => {
     try {
       const saved = localStorage.getItem('job_applier_hide_ai_mismatch_v1');
@@ -528,6 +579,25 @@ export default function App() {
       return false;
     }
   })());
+
+  const effectiveQuickFilter: QuickFilter = ephemeralQuickFilter ?? jobsQuickFilter;
+  const effectiveHideAiMismatch: boolean = ephemeralHideAiMismatch ?? hideAiMismatch;
+
+  const handleQuickFilterChange = useCallback((next: QuickFilter) => {
+    setEphemeralQuickFilter(null);
+    setJobsQuickFilter(next);
+  }, []);
+
+  const handleHideAiMismatchChange = useCallback((next: boolean) => {
+    setEphemeralHideAiMismatch(null);
+    setHideAiMismatch(next);
+    hideMismatchInitRef.current = true;
+    try {
+      localStorage.setItem('job_applier_hide_ai_mismatch_v1', String(next));
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const [serpQuota, setSerpQuota] = useState<{ used: number; limit: number; daysUntilReset?: number } | null>(null);
   const [jsearchQuota, setJsearchQuota] = useState<{
@@ -585,14 +655,6 @@ export default function App() {
       /* ignore */
     }
   }, [sortBy]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('job_applier_hide_ai_mismatch_v1', String(hideAiMismatch));
-    } catch {
-      /* ignore */
-    }
-  }, [hideAiMismatch]);
 
   useEffect(
     () => () => {
@@ -690,23 +752,34 @@ export default function App() {
   );
 
   const refreshJobsAndAnalytics = useCallback(async () => {
+    const useFiltered = hasPipelineApiFilterRef.current;
     const [anRes, jobsRes, metaRes] = await Promise.allSettled([
       api.getAnalytics(),
-      api.listJobs({ sort: 'acceptability_desc', include_jd: false }),
+      useFiltered
+        ? refreshPipelineFilteredRef.current().then(() => null)
+        : api.listJobs({ sort: 'acceptability_desc', include_jd: false }),
       api.getJobsMeta(),
     ]);
     if (anRes.status === 'fulfilled') setAnalytics(anRes.value);
-    if (jobsRes.status === 'fulfilled') setAllJobs(jobsRes.value);
-    if (metaRes.status === 'fulfilled' && metaRes.value?.source_facets) {
-      setSourceFacets(metaRes.value.source_facets);
-    }
-    if (hasPipelineApiFilterRef.current) {
-      await refreshPipelineFilteredRef.current();
-    } else if (jobsRes.status === 'fulfilled') {
+    if (!useFiltered && jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value)) {
+      setAllJobs(jobsRes.value);
       setFilteredJobs(null);
     }
+    if (metaRes.status === 'fulfilled' && metaRes.value?.source_facets) {
+      setSourceFacets(metaRes.value.source_facets);
+      setMetaLoaded(true);
+    }
+    setDetailVersion((v) => v + 1);
+    lastRefreshAtRef.current = Date.now();
+    const ok = anRes.status === 'fulfilled' && jobsRes.status === 'fulfilled' && metaRes.status === 'fulfilled';
+    setOnline(ok || anRes.status === 'fulfilled' || jobsRes.status === 'fulfilled');
     return [anRes, jobsRes, metaRes];
   }, []);
+
+  const refreshQuietOnFocus = useCallback(async (): Promise<boolean> => {
+    const res = await refreshJobsAndAnalytics();
+    return res.every((r) => r.status === 'fulfilled');
+  }, [refreshJobsAndAnalytics]);
 
   const refreshCompanies = useCallback(async () => {
     const coRes = await Promise.allSettled([api.listCompanies()]);
@@ -781,6 +854,10 @@ export default function App() {
         setHideAiMismatch(cfgRes.value.runtime.default_hide_ai_mismatch);
         hideMismatchInitRef.current = true;
       }
+      if (hasPipelineApiFilterRef.current) {
+        const list = await api.listJobs({ sort: 'acceptability_desc', include_jd: false }).catch(() => null);
+        if (list) setAllJobs(list);
+      }
 
       const settled = [...jobsGroup, ...coGroup, ...vaultGroup, ...ctGroup, srcRes, cfgRes];
       const failedCount = settled.filter((r) => r.status === 'rejected').length;
@@ -823,8 +900,8 @@ export default function App() {
     }
   };
 
-  const handleRequestMarkApplied = useCallback((job: Job) => {
-    setAppliedJob(job);
+  const handleRequestMarkApplied = useCallback((job: Job, defaults?: AppliedCaptureDefaults) => {
+    setAppliedJobState({ job, defaults });
   }, []);
 
   const handleSkipAppliedSave = useCallback(
@@ -842,8 +919,8 @@ export default function App() {
     statusFilter,
     atsFilter,
     selectedSources,
-    hideAiMismatch,
-    jobsQuickFilter,
+    effectiveHideAiMismatch,
+    effectiveQuickFilter,
   });
   filterStateRef.current = {
     search,
@@ -851,8 +928,8 @@ export default function App() {
     statusFilter,
     atsFilter,
     selectedSources,
-    hideAiMismatch,
-    jobsQuickFilter,
+    effectiveHideAiMismatch,
+    effectiveQuickFilter,
   };
 
   const openJobInPipeline = useCallback(
@@ -868,8 +945,8 @@ export default function App() {
         Boolean(f.search || f.debouncedSearch || f.atsFilter) ||
         f.selectedSources.length > 0 ||
         f.statusFilter !== targetStatusFilter ||
-        f.jobsQuickFilter !== targetQuickFilter ||
-        f.hideAiMismatch;
+        f.effectiveQuickFilter !== targetQuickFilter ||
+        f.effectiveHideAiMismatch;
 
       setSelectedPipelineJobId(job.id);
       setJobsView('split');
@@ -878,11 +955,11 @@ export default function App() {
       setStatusFilter(targetStatusFilter);
       setAtsFilter('');
       setSelectedSources([]);
-      setJobsQuickFilter(targetQuickFilter);
-      setHideAiMismatch(false);
+      setEphemeralQuickFilter(targetQuickFilter);
+      setEphemeralHideAiMismatch(false);
       setRoute('pipeline');
       if (clearedFilters) {
-        notify('Cleared active filters to show this job.');
+        notify('Temporarily bypassed filters to show this job (saved defaults unchanged).');
       }
     },
     [notify],
@@ -1011,8 +1088,16 @@ export default function App() {
             </button>
             <button
               className={`nav-item ${route === 'applications' ? 'active' : ''}`}
-              aria-label="Applications"
-              title="Applications"
+              aria-label={
+                activeApplicationsCount > 0
+                  ? `Applications (${activeApplicationsCount} active)`
+                  : 'Applications'
+              }
+              title={
+                activeApplicationsCount > 0
+                  ? `Applications · ${activeApplicationsCount} active`
+                  : 'Applications'
+              }
               aria-current={route === 'applications' ? 'page' : undefined}
               onClick={() => {
                 setAppsTab('list');
@@ -1057,7 +1142,7 @@ export default function App() {
                 }}
                 onOpenJobs={() => setRoute('pipeline')}
                 lastRefreshAtRef={lastRefreshAtRef}
-                onQuietRefresh={refreshAll}
+                onQuietRefresh={refreshQuietOnFocus}
               />
             </ErrorBoundary>
             {(serpQuota || jsearchQuota) && (
@@ -1180,7 +1265,7 @@ export default function App() {
                     enterprisePortalCount={enterprisePortalCount}
                     onOpenPipelineJob={openJobInPipeline}
                     onNavigatePipeline={(pill) => {
-                      if (pill) setJobsQuickFilter(pill);
+                      if (pill) handleQuickFilterChange(pill);
                       setRoute('pipeline');
                     }}
                     onNavigateApplications={() => {
@@ -1212,14 +1297,17 @@ export default function App() {
                     selectedSources={selectedSources}
                     onSelectedSourcesChange={setSelectedSources}
                     sourceFacets={sourceFacets}
+                    sourcesLoading={!metaLoaded && initialLoading}
                     sortBy={sortBy}
                     onSortByChange={setSortBy}
                     view={jobsView}
                     onViewChange={setJobsView}
-                    quickFilter={jobsQuickFilter}
-                    onQuickFilterChange={setJobsQuickFilter}
-                    hideAiMismatch={hideAiMismatch}
-                    onHideAiMismatchChange={setHideAiMismatch}
+                    quickFilter={effectiveQuickFilter}
+                    onQuickFilterChange={handleQuickFilterChange}
+                    hideAiMismatch={effectiveHideAiMismatch}
+                    onHideAiMismatchChange={handleHideAiMismatchChange}
+                    detailVersion={detailVersion}
+                    inertReadingPane={openJobId !== null}
                     selectedJobId={selectedPipelineJobId}
                     onSelectedJobIdChange={setSelectedPipelineJobId}
                     resumes={resumes}
@@ -1240,6 +1328,7 @@ export default function App() {
                     contacts={contacts}
                     tab={appsTab}
                     onTabChange={setAppsTab}
+                    onNavigatePipeline={() => setRoute('pipeline')}
                     onOpenJob={(id, qIds) => {
                       setDrawerQueueIds(qIds || []);
                       setOpenJobId(id);
@@ -1269,8 +1358,10 @@ export default function App() {
                 {route === 'insights' && (
                   <InsightsPage
                     analytics={analytics}
+                    online={online}
+                    onRetry={refreshAll}
                     onNavigatePipeline={(pill) => {
-                      if (pill) setJobsQuickFilter(pill);
+                      if (pill) handleQuickFilterChange(pill);
                       setRoute('pipeline');
                     }}
                     onNavigateApplications={() => {
@@ -1284,47 +1375,58 @@ export default function App() {
           </main>
         </div>
 
-        <CommandPalette
-          open={paletteOpen}
-          onClose={() => setPaletteOpen(false)}
-          actions={paletteActions}
-          jobs={allJobs}
-          companies={companies}
-          onSelectJob={openJobInPipeline}
-          onSelectCompany={(company) => {
-            window.location.hash = `#/settings/watchlist?q=${encodeURIComponent(company.name)}`;
-            setSettingsSection('watchlist');
-            setRoute('settings');
-          }}
-        />
-
-        {appliedJob && (
-          <AppliedCaptureModal
-            job={appliedJob}
-            resumes={resumes}
-            onClose={() => setAppliedJob(null)}
-            onSaved={() => {
-              void refreshAll();
+        <ErrorBoundary resetKey={paletteOpen ? 'palette-open' : 'palette-closed'} label="Command Palette">
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            actions={paletteActions}
+            jobs={allJobs}
+            companies={companies}
+            onSelectJob={openJobInPipeline}
+            onSelectCompany={(company) => {
+              window.location.hash = `#/settings/watchlist?q=${encodeURIComponent(company.name)}`;
+              setSettingsSection('watchlist');
+              setRoute('settings');
             }}
-            onSkipSave={handleSkipAppliedSave}
-            notify={notify}
           />
+        </ErrorBoundary>
+
+        {appliedJobState && (
+          <ErrorBoundary resetKey={`applied-${appliedJobState.job.id}`} label="Log Application">
+            <AppliedCaptureModal
+              job={appliedJobState.job}
+              resumes={resumes}
+              initialHadReferral={appliedJobState.defaults?.initialHadReferral}
+              initialChannel={appliedJobState.defaults?.initialChannel}
+              initialNotes={appliedJobState.defaults?.initialNotes}
+              onClose={() => setAppliedJobState(null)}
+              onSaved={() => {
+                void refreshAll();
+              }}
+              onSkipSave={handleSkipAppliedSave}
+              notify={notify}
+            />
+          </ErrorBoundary>
         )}
 
         {showAddJob && (
-          <AddJobModal
-            onClose={() => setShowAddJob(false)}
-            onCreated={refreshAll}
-            notify={notify}
-          />
+          <ErrorBoundary resetKey="add-job" label="Add Job">
+            <AddJobModal
+              onClose={() => setShowAddJob(false)}
+              onCreated={refreshAll}
+              notify={notify}
+            />
+          </ErrorBoundary>
         )}
 
         {showImportAlert && (
-          <ImportAlertModal
-            onClose={() => setShowImportAlert(false)}
-            onImported={refreshAll}
-            notify={notify}
-          />
+          <ErrorBoundary resetKey="import-alert" label="Import Alert">
+            <ImportAlertModal
+              onClose={() => setShowImportAlert(false)}
+              onImported={refreshAll}
+              notify={notify}
+            />
+          </ErrorBoundary>
         )}
 
         {openJobId !== null && (
@@ -1333,6 +1435,7 @@ export default function App() {
               <JobDetailDrawer
                 jobId={openJobId}
                 resumes={resumes}
+                contacts={contacts}
                 queueIds={drawerQueueIds}
                 onNavigateJob={(id) => setOpenJobId(id)}
                 onClose={() => setOpenJobId(null)}

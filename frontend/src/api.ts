@@ -190,6 +190,7 @@ export const api = {
       applied_at?: string | null;
       applied_hour_ist?: number | null;
       had_referral?: boolean;
+      channel?: string;
       follow_up_at?: string | null;
       notes: string;
       mark_applied: boolean;

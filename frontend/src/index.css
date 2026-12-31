@@ -56,6 +56,9 @@
   --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.07), 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-md: 0 8px 24px rgba(16, 24, 40, 0.12), 0 2px 6px rgba(16, 24, 40, 0.06);
+  --shadow-primary-btn: 0 1px 2px rgba(11, 87, 208, 0.3);
+  --shadow-drag-ring: 0 0 0 2px rgba(11, 87, 208, 0.22);
+  --shadow-drawer: -4px 0 24px rgba(60, 64, 67, 0.14);
   /* Semantic status badge tokens (WCAG AA >= 6.5:1 in Light & Dark) */
   --status-discovered-bg: #eef2f6;
   --status-discovered-fg: #334155;
@@ -63,6 +66,8 @@
   --status-shortlisted-fg: #312e81;
   --status-tailored-bg: #ede9fe;
   --status-tailored-fg: #5b21b6;
+  --status-referral-requested-bg: #ccfbf1;
+  --status-referral-requested-fg: #115e59;
   --status-applied-bg: #dbeafe;
   --status-applied-fg: #1e40af;
   --status-assessment-bg: #fef3c7;
@@ -154,6 +159,9 @@
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.36);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.56);
+  --shadow-primary-btn: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-drag-ring: 0 0 0 2px rgba(138, 180, 248, 0.34);
+  --shadow-drawer: -4px 0 28px rgba(0, 0, 0, 0.55);
   /* Semantic status badge tokens (Dark) */
   --status-discovered-bg: #232730;
   --status-discovered-fg: #cbd5e1;
@@ -161,6 +169,8 @@
   --status-shortlisted-fg: #c7d2fe;
   --status-tailored-bg: #2b2144;
   --status-tailored-fg: #ddd6fe;
+  --status-referral-requested-bg: #113836;
+  --status-referral-requested-fg: #5eead4;
   --status-applied-bg: #152c4a;
   --status-applied-fg: #bfdbfe;
   --status-assessment-bg: #362810;
@@ -589,6 +599,14 @@ code {
   background: var(--primary-soft);
   color: var(--primary-soft-text);
 }
+.topbar-status-pill.is-warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.topbar-status-pill.is-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 
 .topbar-actions {
   display: flex;
@@ -637,7 +655,7 @@ code {
 .btn-primary:hover:not(:disabled) {
   background: var(--primary-hover);
   border-color: var(--primary-hover);
-  box-shadow: 0 1px 2px rgba(11, 87, 208, 0.3);
+  box-shadow: var(--shadow-primary-btn);
 }
 .btn-danger {
   color: var(--danger);
@@ -735,7 +753,9 @@ code {
 .field-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
+  column-gap: 14px;
+  row-gap: 16px;
+  align-items: start;
 }
 .field {
   display: flex;
@@ -758,10 +778,14 @@ code {
   color: var(--text);
   min-width: 0;
   max-width: 100%;
+  width: 100%;
   transition: border-color 0.14s, box-shadow 0.14s;
 }
 .field select {
   padding: 0 32px 0 12px;
+  min-height: 36px;
+  height: 36px;
+  line-height: 1.2;
 }
 .field input:focus-visible,
 .field select:focus-visible,
@@ -812,6 +836,11 @@ code {
 .badge-status.status-tailored {
   background: var(--status-tailored-bg);
   color: var(--status-tailored-fg);
+}
+.badge-status[data-kind="referral_requested"],
+.badge-status.status-referral-requested {
+  background: var(--status-referral-requested-bg);
+  color: var(--status-referral-requested-fg);
 }
 .badge-status[data-kind="applied"],
 .badge-status.status-applied {
@@ -1186,7 +1215,7 @@ code {
 }
 .kanban-col.drag-over {
   border-color: var(--primary);
-  box-shadow: 0 0 0 2px rgba(11, 87, 208, 0.22);
+  box-shadow: var(--shadow-drag-ring);
   background: var(--primary-soft);
 }
 .kanban-col-head {
@@ -1364,7 +1393,12 @@ code {
 .table-wrap {
   overflow-x: auto;
   max-width: 100%;
-  background: var(--surface);
+  background:
+    linear-gradient(to right, var(--surface) 28%, transparent) left center / 22px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 28%, transparent) right center / 22px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--rd-edge-shadow, rgba(15, 23, 42, 0.12)), transparent) left center / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--rd-edge-shadow, rgba(15, 23, 42, 0.12)), transparent) right center / 12px 100% no-repeat scroll,
+    var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow-xs);
@@ -1468,7 +1502,7 @@ tr.clickable {
   background: var(--surface);
   height: 100%;
   overflow-y: auto;
-  box-shadow: -4px 0 24px rgba(60, 64, 67, 0.14);
+  box-shadow: var(--shadow-drawer);
   display: flex;
   flex-direction: column;
 }

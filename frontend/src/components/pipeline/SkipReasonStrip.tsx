@@ -1,19 +1,25 @@
 import { Undo2, X } from 'lucide-react';
 import type { SkipReason } from '../../types';
 
-export const SKIP_REASON_CHIPS: { value: SkipReason; label: string }[] = [
+export interface SkipReasonChip {
+  value: SkipReason;
+  label: string;
+  timelineNote?: string;
+}
+
+export const SKIP_REASON_CHIPS: SkipReasonChip[] = [
   { value: 'stack', label: 'Stack' },
   { value: 'yoe', label: 'YOE' },
   { value: 'comp', label: 'Comp' },
-  { value: 'stale', label: 'Stale' },
+  { value: 'work_mode', label: 'Work Mode' },
   { value: 'company', label: 'Company' },
-  { value: 'role', label: 'Role' },
+  { value: 'other', label: 'Already Applied', timelineNote: 'Skipped: already applied externally' },
 ];
 
 interface SkipReasonStripProps {
   companyName: string;
   busy: boolean;
-  onTag: (reason: SkipReason) => void;
+  onTag: (reason: SkipReason, chip?: SkipReasonChip) => void;
   onUndo: () => void;
   onDismiss: () => void;
 }
@@ -43,11 +49,11 @@ export function SkipReasonStrip({ companyName, busy, onTag, onUndo, onDismiss }:
         </span>
         {SKIP_REASON_CHIPS.map((chip) => (
           <button
-            key={chip.value}
+            key={chip.label}
             type="button"
             className="btn btn-sm"
             disabled={busy}
-            onClick={() => onTag(chip.value)}
+            onClick={() => onTag(chip.value, chip)}
             style={{
               minHeight: 28,
               height: 28,

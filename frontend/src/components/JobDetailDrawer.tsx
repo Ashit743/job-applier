@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Plus, Printer, Sparkles, Trash2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, Download, ExternalLink, Plus, Printer, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import {
   JOB_STATUSES,
+  type Contact,
   type Job,
   type JobDetail,
   type JobStatus,
@@ -10,10 +11,13 @@ import {
   type ResumeVariant,
   type TailorPack,
 } from '../types';
-import { safeHttpUrl, buildReferralSearchUrl } from '../utils/urls';
-import { formatShortDate, formatAge, toIstFollowUpIso, IST_OFFSET_MS } from '../utils/dates';
+import { useApplyReturnPrompt } from '../hooks/useApplyReturnPrompt';
+import { safeHttpUrl } from '../utils/urls';
+import { formatShortDate, formatAge, getIstFollowUpIsoPlusDays, toIstFollowUpIso, IST_OFFSET_MS } from '../utils/dates';
 import { getScoreBadgeStyle, getStatusMeta, normalizeJdToParagraphs } from '../utils/jobMeta';
-import { AppliedCaptureModal } from './AppliedCaptureModal';
+import { buildReferralDmTemplate, copyTextToClipboard, openReferralSearch } from '../utils/referral';
+import { AppliedCaptureModal, type AppliedCaptureDefaults } from './AppliedCaptureModal';
+import { CompanyReferrersPanel } from './CompanyReferrersPanel';
 import { InlineConfirm } from './InlineConfirm';
 import { getFocusableElements, useBodyScrollLock } from './ModalSheet';
 import { AtsBadge } from './StatusBadge';
@@ -104,6 +108,7 @@ function toIstDateInput(raw: string | null | undefined): string {
 interface Props {
   jobId: number;
   resumes: ResumeVariant[];
+  contacts?: Contact[];
   queueIds?: number[];
   onNavigateJob?: (jobId: number) => void;
   onClose: () => void;
@@ -114,6 +119,7 @@ interface Props {
 export function JobDetailDrawer({
   jobId,
   resumes,
+  contacts = [],
   queueIds = [],
   onNavigateJob,
   onClose,
@@ -128,11 +134,17 @@ export function JobDetailDrawer({
   const [tailorPack, setTailorPack] = useState<TailorPack | null>(null);
   const [tailoring, setTailoring] = useState(false);
   const [showAppliedModal, setShowAppliedModal] = useState(false);
+  const [appliedDefaults, setAppliedDefaults] = useState<AppliedCaptureDefaults | undefined>(undefined);
+  const [expandRefForm, setExpandRefForm] = useState(false);
   const detailSeqRef = useRef(0);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevBtnRef = useRef<HTMLButtonElement | null>(null);
   const nextBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const applyPrompt = useApplyReturnPrompt({
+    jobs: detail ? [detail] : [],
+  });
 
   useBodyScrollLock(true);
 
@@ -209,6 +221,8 @@ export function JobDetailDrawer({
   useEffect(() => {
     setTailorPack(null);
     setShowAppliedModal(false);
+    setAppliedDefaults(undefined);
+    setExpandRefForm(false);
     void loadDetail();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
@@ -244,6 +258,9 @@ export function JobDetailDrawer({
       const target = e.target as HTMLElement | null;
       const tag = (target?.tagName || '').toLowerCase();
       if (e.key === 'Escape') {
+        if (drawerRef.current?.querySelector('[data-inline-confirm-open="true"]')) {
+          return;
+        }
         e.stopPropagation();
         onClose();
         return;
@@ -281,19 +298,74 @@ export function JobDetailDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail, jobId, loading, prevJobId, nextJobId, onNavigateJob, onClose, showAppliedModal]);
 
+  const openAppliedModal = (defaults?: AppliedCaptureDefaults) => {
+    setAppliedDefaults(defaults);
+    setShowAppliedModal(true);
+  };
+
   const handleStatusChange = async (newStatus: JobStatus) => {
     if (!detail) return;
+    if (
+      newStatus === 'applied' &&
+      (detail.status === 'discovered' ||
+        detail.status === 'shortlisted' ||
+        detail.status === 'tailored' ||
+        detail.status === 'referral_requested')
+    ) {
+      openAppliedModal(
+        detail.status === 'referral_requested'
+          ? { initialHadReferral: true, initialChannel: 'Referral' }
+          : undefined,
+      );
+      return;
+    }
     const payload: Partial<Job> = { status: newStatus };
     if (detail.status === 'skipped' && newStatus !== 'skipped') {
       payload.skip_reason = '';
     }
     try {
       await api.updateJob(detail.id, payload);
-      notify(`Status updated to ${newStatus}`);
+      notify(`Status updated to ${getStatusMeta(newStatus).label}`);
       await loadDetail();
       onChanged();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Status update failed', true);
+    }
+  };
+
+  const handleAskReferral = async () => {
+    if (!detail) return;
+    openReferralSearch(detail);
+    const copied = await copyTextToClipboard(buildReferralDmTemplate(detail));
+    try {
+      await api.updateJob(detail.id, { status: 'referral_requested' });
+      setExpandRefForm(true);
+      notify(
+        copied
+          ? 'Moved to Asked for Referral (+3d follow-up). DM copied — add a referrer stub below.'
+          : 'Moved to Asked for Referral (+3d follow-up). Add a referrer stub below.',
+      );
+      await loadDetail();
+      onChanged();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update status', true);
+    }
+  };
+
+  const handleNudgeReferral = async () => {
+    if (!detail) return;
+    try {
+      await api.updateJob(detail.id, { follow_up_at: getIstFollowUpIsoPlusDays(2) });
+      try {
+        await api.addTimelineEvent(detail.id, 'follow_up', 'Nudged referral follow-up by +2d');
+      } catch {
+        // non-blocking
+      }
+      notify(`Snoozed referral follow-up for ${detail.company_name} by +2d.`);
+      await loadDetail();
+      onChanged();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to nudge follow-up', true);
     }
   };
 
@@ -397,10 +469,17 @@ export function JobDetailDrawer({
   const jdLen = detail ? getJobJdLength(detail) : 0;
   const isThinJd = detail !== null && jdLen < 300;
   const applyUrl = detail ? safeHttpUrl(detail.apply_url || detail.canonical_url) : null;
-  const referralUrl = detail
-    ? safeHttpUrl(buildReferralSearchUrl(detail.company_name, detail.enrichment?.referral_search_url))
-    : null;
   const statusMeta = detail ? getStatusMeta(detail.status) : null;
+  const companyContacts = (() => {
+    if (!detail) return [];
+    const key = (detail.company_name || '').trim().toLowerCase();
+    const byId = new Map<number, Contact>();
+    for (const c of contacts) {
+      if (key && (c.company_name || '').trim().toLowerCase() === key) byId.set(c.id, c);
+    }
+    for (const c of detail.contacts || []) byId.set(c.id, c);
+    return Array.from(byId.values());
+  })();
   const accScore = detail ? (detail.match_details?.acceptance_score ?? detail.match_score) : 0;
   const scoreTooltip = detail
     ? [
@@ -495,68 +574,13 @@ export function JobDetailDrawer({
                       {statusMeta.label}
                     </span>
                   )}
-                  <span title={scoreTooltip} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span
-                      className="score-pill tabular"
-                      style={getScoreBadgeStyle(accScore, detail.match_details?.blocked)}
-                    >
-                      {detail.match_details?.blocked ? 'Blocked' : `${accScore}%`}
-                    </span>
-                    <span className="muted tabular" style={{ fontSize: 11 }}>
-                      Fit {detail.match_score}%
-                    </span>
+                  <span
+                    className="score-pill tabular"
+                    title={scoreTooltip}
+                    style={getScoreBadgeStyle(accScore, detail.match_details?.blocked)}
+                  >
+                    {detail.match_details?.blocked ? 'Blocked' : `${accScore}% Chance`}
                   </span>
-                  {detail.company_type === 'gcc' && (
-                    <span className="badge" style={{ background: 'var(--primary-soft)', color: 'var(--primary-soft-text)' }}>
-                      GCC
-                    </span>
-                  )}
-                  {detail.company_type === 'established_product' && (
-                    <span className="badge" style={{ background: 'var(--success-soft)', color: 'var(--success)' }}>
-                      Established Product
-                    </span>
-                  )}
-                  {detail.company_type === 'early_or_unverified' && (
-                    <span
-                      className="badge"
-                      style={{ background: 'var(--surface-alt)', color: 'var(--text-muted)' }}
-                      title={detail.company_type_reason}
-                    >
-                      Unverified / Early
-                    </span>
-                  )}
-                  {detail.company_type === 'service_suspect' && (
-                    <span
-                      className="badge"
-                      style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
-                      title={detail.company_type_reason}
-                    >
-                      Service?
-                    </span>
-                  )}
-                  {detail.enrichment?.healthcare_edge && (
-                    <span
-                      className="badge"
-                      style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
-                      title={`Healthcare/Pharma domain edge: ${(detail.enrichment.healthcare_terms || []).join(', ')}`}
-                    >
-                      Healthcare Edge
-                    </span>
-                  )}
-                  {detail.listing_closed && (
-                    <span
-                      className="badge"
-                      style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
-                      title={`Posting marked closed (missed ${detail.missed_sync_count ?? 0} sync(s) or failed liveness check).`}
-                    >
-                      Listing Closed
-                    </span>
-                  )}
-                  {detail.is_active === false && !detail.listing_closed && (
-                    <span className="badge" style={{ background: 'var(--surface-alt)', color: 'var(--text-subtle)' }}>
-                      Closed
-                    </span>
-                  )}
                 </div>
                 <h2 id={titleId} style={{ margin: 0, fontSize: 19 }}>
                   {detail.title}
@@ -567,10 +591,26 @@ export function JobDetailDrawer({
                   )}
                 </h2>
                 <div className="muted" style={{ marginTop: 2 }}>
-                  {detail.company_name}
-                  {detail.location ? ` · ${detail.location}` : ''}
-                  {detail.work_mode !== 'unknown' ? ` · ${detail.work_mode}` : ''}
-                  {detail.salary_text ? ` · ${detail.salary_text}` : ''}
+                  {[
+                    detail.company_name,
+                    detail.location || '',
+                    detail.work_mode !== 'unknown' ? detail.work_mode : '',
+                    detail.salary_text || '',
+                    `Fit ${detail.match_score}%`,
+                    detail.company_type === 'gcc'
+                      ? 'GCC'
+                      : detail.company_type === 'established_product'
+                        ? 'Established Product'
+                        : detail.company_type === 'early_or_unverified'
+                          ? 'Unverified / Early'
+                          : detail.company_type === 'service_suspect'
+                            ? 'Service?'
+                            : '',
+                    detail.enrichment?.healthcare_edge ? 'Healthcare Edge' : '',
+                    detail.listing_closed ? 'Listing Closed' : detail.is_active === false ? 'Closed' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </div>
               </>
             ) : (
@@ -648,35 +688,137 @@ export function JobDetailDrawer({
                   rel="noopener noreferrer"
                   className="btn btn-primary btn-sm"
                   style={{ minHeight: 28 }}
+                  onClick={() => applyPrompt.trackExternalApply(detail)}
                 >
-                  <ExternalLink size={14} /> Open Posting
+                  <ExternalLink size={14} aria-hidden="true" /> Open Posting
                 </a>
               ) : (
                 <button type="button" className="btn btn-primary btn-sm" style={{ minHeight: 28 }} disabled title="No valid posting URL">
-                  <ExternalLink size={14} /> Open Posting
+                  <ExternalLink size={14} aria-hidden="true" /> Open Posting
                 </button>
-              )}
-              {referralUrl && (
-                <a
-                  href={referralUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-sm"
-                  style={{ minHeight: 28 }}
-                  title="Open LinkedIn People search for Bengaluru engineers/managers at this company"
-                >
-                  Find Referrals
-                </a>
               )}
               <button
                 type="button"
                 className="btn btn-sm"
                 style={{ minHeight: 28 }}
-                onClick={() => setShowAppliedModal(true)}
+                onClick={() => void handleAskReferral()}
+                title="Open LinkedIn search, copy DM template, and move to Asked for Referral (+3d follow-up)"
+              >
+                <Send size={12} aria-hidden="true" /> {detail.status === 'referral_requested' ? 'Asked Referral' : 'Ask Referral'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ minHeight: 28 }}
+                onClick={() => openAppliedModal()}
               >
                 Record Application
               </button>
             </div>
+
+            {applyPrompt.promptJob && applyPrompt.promptJob.id === detail.id && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--primary)',
+                  background: 'var(--primary-soft)',
+                  color: 'var(--primary-soft-text)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  fontSize: 12.5,
+                }}
+              >
+                <span>Did you submit your application to <strong>{detail.company_name}</strong>?</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ minHeight: 28 }}
+                    onClick={() => {
+                      applyPrompt.dismissPrompt();
+                      openAppliedModal();
+                    }}
+                  >
+                    Log Application
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ minHeight: 28, color: 'var(--primary-soft-text)' }}
+                    onClick={applyPrompt.dismissPrompt}
+                  >
+                    Not yet
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {detail.status === 'referral_requested' && (
+              <div
+                role="region"
+                aria-label="Referral follow-up actions"
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  background: 'var(--status-referral-requested-bg)',
+                  color: 'var(--status-referral-requested-fg)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  fontSize: 12.5,
+                }}
+              >
+                <span style={{ fontWeight: 600 }}>
+                  Waiting on referral{detail.follow_up_at ? ` · Due ${formatShortDate(detail.follow_up_at)}` : ''}
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ minHeight: 28 }}
+                    onClick={() =>
+                      openAppliedModal({
+                        initialHadReferral: true,
+                        initialChannel: 'Referral',
+                      })
+                    }
+                  >
+                    Got Referral → Applied
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ minHeight: 28 }}
+                    onClick={() => {
+                      if (applyUrl) window.open(applyUrl, '_blank', 'noopener,noreferrer');
+                      openAppliedModal({
+                        initialHadReferral: false,
+                        initialChannel: 'Direct ATS',
+                        initialNotes: 'Applied direct after no referral reply',
+                      });
+                    }}
+                  >
+                    No Reply → Apply Anyway
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ minHeight: 28 }}
+                    onClick={() => void handleNudgeReferral()}
+                  >
+                    <Clock size={12} aria-hidden="true" /> Nudge (+2d)
+                  </button>
+                </div>
+              </div>
+            )}
 
             <TabBar
               idPrefix={idPrefix}
@@ -720,6 +862,20 @@ export function JobDetailDrawer({
                     notify={notify}
                   />
                 )}
+
+                <CompanyReferrersPanel
+                  key={`${detail.id}-${expandRefForm ? 'open' : 'closed'}`}
+                  job={detail}
+                  contacts={companyContacts}
+                  defaultShowForm={expandRefForm}
+                  allowQuickStub
+                  compact
+                  onSaved={async () => {
+                    await loadDetail();
+                    onChanged();
+                  }}
+                  notify={notify}
+                />
 
                 {detail.enrichment && (
                   <div className="rd-inset">
@@ -812,7 +968,7 @@ export function JobDetailDrawer({
                         <div className="muted" style={{ fontWeight: 600, marginBottom: 4 }}>
                           Parsed Requirements (deterministic)
                         </div>
-                        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 5 }}>
+                        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                           <span>Lang: <strong>{isThinJd ? 'Pending full JD' : detail.enrichment.parsed_requirements.primary_lang || '—'}</strong></span>
                           <span>On-call: <strong>{formatEnumLabel(detail.enrichment.parsed_requirements.oncall_flag || 'no', ONCALL_LABELS)}</strong></span>
                           <span>Education: <strong>{formatEnumLabel(detail.enrichment.parsed_requirements.education_req || 'not_stated', EDUCATION_LABELS)}</strong></span>
@@ -824,13 +980,6 @@ export function JobDetailDrawer({
                             {(detail.repost_count ?? 0) > 0 ? ` (repost ×${detail.repost_count})` : ''}
                           </span>
                         </div>
-                        {!isThinJd && (detail.enrichment.parsed_requirements.skills_required || []).length > 0 && (
-                          <div className="chip-list">
-                            {(detail.enrichment.parsed_requirements.skills_required || []).map((sk) => (
-                              <span key={`req-${sk}`} className="chip">{sk}</span>
-                            ))}
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
@@ -865,26 +1014,6 @@ export function JobDetailDrawer({
                       • {humanizeSignalText(r)}
                     </div>
                   ))}
-                  {!isThinJd && detail.match_details.matched_skills.length > 0 && (
-                    <div style={{ marginTop: 8 }}>
-                      <div className="muted" style={{ marginBottom: 4, fontWeight: 600 }}>Matched Skills</div>
-                      <div className="chip-list">
-                        {detail.match_details.matched_skills.map((s) => (
-                          <span key={s} className="chip good">{s}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {!isThinJd && detail.match_details.missing_skills.length > 0 && (
-                    <div style={{ marginTop: 8 }}>
-                      <div className="muted" style={{ marginBottom: 4, fontWeight: 600 }}>Not Spotted in JD</div>
-                      <div className="chip-list">
-                        {detail.match_details.missing_skills.map((s) => (
-                          <span key={s} className="chip miss">{s}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
                 </div>
 
                 <div className="field-grid">
@@ -1354,7 +1483,13 @@ export function JobDetailDrawer({
         <AppliedCaptureModal
           job={detail}
           resumes={resumes}
-          onClose={() => setShowAppliedModal(false)}
+          initialHadReferral={appliedDefaults?.initialHadReferral}
+          initialChannel={appliedDefaults?.initialChannel}
+          initialNotes={appliedDefaults?.initialNotes}
+          onClose={() => {
+            setShowAppliedModal(false);
+            setAppliedDefaults(undefined);
+          }}
           onSaved={async () => {
             await loadDetail();
             onChanged();

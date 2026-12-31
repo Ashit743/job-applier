@@ -216,7 +216,7 @@ const JobRow = memo(function JobRow({
         <td className="muted" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>
           {getAtsLabel(job.ats_type)}
         </td>
-        <td style={{ fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--text-muted)' }} title={job.location || ''}>
+        <td className="rd-col-hide-md" style={{ fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--text-muted)' }} title={job.location || ''}>
           {compactLocation(job.location, job.work_mode)}
         </td>
         <td>
@@ -230,7 +230,7 @@ const JobRow = memo(function JobRow({
             </span>
           </div>
         </td>
-        <td className="muted tabular" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>
+        <td className="rd-col-hide-md muted tabular" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>
           {formatAge(job.date_posted || job.discovered_at) || '—'}
         </td>
         <td>
@@ -355,9 +355,9 @@ export function JobsTable({
             </th>
             <th scope="col">Role &amp; Company</th>
             <th scope="col" style={{ width: 112 }}>Source</th>
-            <th scope="col" style={{ width: 96 }}>Mode</th>
+            <th scope="col" className="rd-col-hide-md" style={{ width: 96 }}>Mode</th>
             <th scope="col" style={{ width: 92 }}>Chance</th>
-            <th scope="col" style={{ width: 56 }}>Age</th>
+            <th scope="col" className="rd-col-hide-md" style={{ width: 56 }}>Age</th>
             <th scope="col" style={{ width: 124 }}>Status</th>
             <th scope="col" style={{ width: 108 }}>Quick</th>
           </tr>

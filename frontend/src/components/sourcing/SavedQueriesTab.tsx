@@ -205,16 +205,25 @@ export function SavedQueriesTab({
       </form>
 
       <div className="table-wrap" style={{ minWidth: 0, maxWidth: '100%' }}>
-        <table>
+        <table className="rd-saved-queries-table">
+          <colgroup>
+            <col style={{ width: 64 }} />
+            <col style={{ width: 132 }} />
+            <col />
+            <col style={{ width: 128 }} />
+            <col style={{ width: 70 }} />
+            <col style={{ width: 92 }} />
+            <col style={{ width: 126 }} />
+          </colgroup>
           <thead>
             <tr>
-              <th scope="col">Enabled</th>
+              <th scope="col">On</th>
               <th scope="col">Provider</th>
               <th scope="col">Query</th>
               <th scope="col">Location</th>
-              <th scope="col">Max Age</th>
+              <th scope="col">Age</th>
               <th scope="col">Last Run</th>
-              <th scope="col" style={{ width: 140 }}>Actions</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -250,8 +259,8 @@ export function SavedQueriesTab({
                   />
                 </td>
                 <td><code>{q.provider}</code></td>
-                <td style={{ fontWeight: 600 }}>{q.query}</td>
-                <td className="muted">{q.location}</td>
+                <td className="rd-saved-queries-query" style={{ fontWeight: 600 }}>{q.query}</td>
+                <td className="muted" style={{ overflowWrap: 'anywhere', whiteSpace: 'normal' }}>{q.location}</td>
                 <td className="muted tabular">{q.max_age_days}d</td>
                 <td className="muted tabular">{formatShortDate(q.last_run_at) || '—'}</td>
                 <td>

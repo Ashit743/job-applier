@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 import { KANBAN_STATUSES, type Job, type JobStatus } from '../types';
-import { formatShortDate } from '../utils/dates';
+import { formatCompactDate, formatShortDate } from '../utils/dates';
 import { isGoTrackJob } from '../utils/jobFilters';
 import { companyInitials, getStatusMeta } from '../utils/jobMeta';
 import { AtsBadge, ScorePill } from './StatusBadge';
@@ -21,7 +21,8 @@ function getDueBadge(iso: string | null | undefined): { overdue: boolean; label:
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  const formatted = formatShortDate(iso);
+  const formatted = formatCompactDate(iso);
+  const fullFormatted = formatShortDate(iso);
   if (!formatted || formatted === '—') return null;
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -30,7 +31,7 @@ function getDueBadge(iso: string | null | undefined): { overdue: boolean; label:
   return {
     overdue,
     label: overdue ? `Overdue · ${formatted}` : `Due ${formatted}`,
-    title: `Follow-up date: ${formatted}`,
+    title: `Follow-up date: ${fullFormatted || formatted}`,
   };
 }
 
@@ -166,10 +167,9 @@ export function KanbanBoard({
                       ? 'prio-go'
                       : '';
                   return (
-                    <div
+                    <article
                       key={job.id}
-                      role="button"
-                      tabIndex={0}
+                      aria-label={`${job.title} at ${job.company_name}`}
                       className={`kanban-card${compact ? ' kanban-card-compact' : ''} ${prioClass} ${draggingId === job.id ? 'dragging' : ''}`}
                       draggable
                       onDragStart={(e) => {
@@ -181,72 +181,70 @@ export function KanbanBoard({
                         setDraggingId(null);
                         setDragOverCol(null);
                       }}
-                      onClick={() => onOpenJob(job.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onOpenJob(job.id);
-                        }
-                      }}
                     >
-                      <div className="kanban-card-title" title={job.title}>
-                        {job.title}
-                      </div>
-                      <div className="kanban-card-company">
-                        {job.company_name}
-                        {job.work_mode && job.work_mode !== 'unknown' ? ` · ${job.work_mode}` : ''}
-                      </div>
-                      {due && (
-                        <div style={{ marginBottom: 7 }}>
-                          <span
-                            className="badge tabular"
-                            title={due.title}
-                            style={{
-                              background: due.overdue ? 'var(--danger-soft)' : 'var(--warning-soft)',
-                              color: due.overdue ? 'var(--danger)' : 'var(--warning)',
-                              fontSize: 'var(--text-xs)',
-                              padding: '2px 7px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
-                            }}
-                          >
-                            <Clock size={11} aria-hidden="true" />
-                            {due.label}
-                          </span>
+                      <button
+                        type="button"
+                        className="kanban-card-title-btn"
+                        onClick={() => onOpenJob(job.id)}
+                      >
+                        <div className="kanban-card-title" title={job.title}>
+                          {job.title}
                         </div>
-                      )}
-                      <div className="kanban-card-foot">
-                        <div className="kanban-card-tags">
-                          <AtsBadge ats={job.ats_type} mono />
-                          {job.enrichment?.healthcare_edge && (
+                        <div className="kanban-card-company">
+                          {job.company_name}
+                          {job.work_mode && job.work_mode !== 'unknown' ? ` · ${job.work_mode}` : ''}
+                        </div>
+                        {due && (
+                          <div style={{ marginBottom: 7 }}>
                             <span
-                              className="badge"
-                              style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 'var(--text-xs)', padding: '2px 7px' }}
+                              className="badge tabular"
+                              title={due.title}
+                              style={{
+                                background: due.overdue ? 'var(--danger-soft)' : 'var(--warning-soft)',
+                                color: due.overdue ? 'var(--danger)' : 'var(--warning)',
+                                fontSize: 'var(--text-xs)',
+                                padding: '2px 7px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                whiteSpace: 'nowrap',
+                              }}
                             >
-                              Health
+                              <Clock size={11} aria-hidden="true" />
+                              {due.label}
                             </span>
-                          )}
-                          {isGo && (
-                            <span
-                              className="badge"
-                              style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 'var(--text-xs)', padding: '2px 7px' }}
-                            >
-                              Go
+                          </div>
+                        )}
+                        <div className="kanban-card-foot">
+                          <div className="kanban-card-tags">
+                            <AtsBadge ats={job.ats_type} mono />
+                            {job.enrichment?.healthcare_edge && (
+                              <span
+                                className="badge"
+                                style={{ background: 'var(--success-soft)', color: 'var(--success)', fontSize: 'var(--text-xs)', padding: '2px 7px' }}
+                              >
+                                Health
+                              </span>
+                            )}
+                            {isGo && (
+                              <span
+                                className="badge"
+                                style={{ background: 'var(--info-soft)', color: 'var(--info)', fontSize: 'var(--text-xs)', padding: '2px 7px' }}
+                              >
+                                Go
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }} title={`Chance: ${chance}% · Fit: ${job.match_score}%`}>
+                            <ScorePill score={chance} blocked={job.match_details?.blocked} />
+                            <span className="kanban-avatar" title={job.company_name}>
+                              {companyInitials(job.company_name)}
                             </span>
-                          )}
+                          </div>
                         </div>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }} title={`Chance: ${chance}% · Fit: ${job.match_score}%`}>
-                          <ScorePill score={chance} blocked={job.match_details?.blocked} />
-                          <span className="kanban-avatar" title={job.company_name}>
-                            {companyInitials(job.company_name)}
-                          </span>
-                        </div>
-                      </div>
+                      </button>
                       <div
                         style={{ marginTop: 8, paddingTop: 7, borderTop: '1px solid var(--rd-hairline)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
                       >
                         <label htmlFor={`kb-move-${job.id}`} className="rd-sr-only">
                           Move {job.title} to stage
@@ -273,7 +271,7 @@ export function KanbanBoard({
                           ))}
                         </select>
                       </div>
-                    </div>
+                    </article>
                   );
                 })}
 

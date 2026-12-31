@@ -6,6 +6,7 @@ export type QuickFilter =
   | 'direct_ats'
   | 'stretch'
   | 'go'
+  | 'referral_requested'
   | 'pipeline'
   | 'needs_jd'
   | 'all';
@@ -14,6 +15,19 @@ export type JdTier = 'short' | 'teaser' | 'full';
 
 export const MIN_FULL_JD_CHARS = 300;
 export const FULL_JD_CHARS = 1000;
+export const STRONG_SCORE_THRESHOLD = 70;
+
+export const JOB_SORT_OPTIONS = [
+  { value: 'acceptability_desc', label: 'Best Chance' },
+  { value: 'score_desc', label: 'Highest Fit' },
+  { value: 'updated_desc', label: 'Updated' },
+  { value: 'discovered_desc', label: 'Newest' },
+  { value: 'company_asc', label: 'Company A–Z' },
+] as const;
+
+export function getEffectiveChance(job: Pick<Job, 'match_score' | 'match_details'>): number {
+  return job.match_details?.acceptance_score ?? job.match_score ?? 0;
+}
 
 export const QUICK_FILTERS: readonly QuickFilter[] = [
   'recommended',
@@ -21,6 +35,7 @@ export const QUICK_FILTERS: readonly QuickFilter[] = [
   'direct_ats',
   'stretch',
   'go',
+  'referral_requested',
   'pipeline',
   'needs_jd',
   'all',
@@ -53,6 +68,7 @@ export const APPLIED_OR_BEYOND_STATUSES: ReadonlySet<JobStatus> = new Set([
 export const PIPELINE_STATUSES: ReadonlySet<JobStatus> = new Set([
   'shortlisted',
   'tailored',
+  'referral_requested',
   'applied',
   'assessment',
   'screening',

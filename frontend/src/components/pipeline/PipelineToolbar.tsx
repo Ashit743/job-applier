@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { Columns2, Download, List, MoreHorizontal, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { useSync } from '../../context/SyncContext';
+import { useEscapeStack } from '../../hooks/useEscapeStack';
 import type { SourceFacet } from '../../types';
-import type { QuickFilter } from '../../utils/jobFilters';
+import { JOB_SORT_OPTIONS, type QuickFilter } from '../../utils/jobFilters';
 import type { JobsViewMode } from '../../pages/JobsPage';
 import { SourcesPopover } from './SourcesPopover';
 
@@ -42,6 +43,7 @@ interface PipelineToolbarProps {
   sortBy: string;
   onSortByChange: (v: string) => void;
   sourceFacets: SourceFacet[];
+  sourcesLoading?: boolean;
   selectedSources: string[];
   onSelectedSourcesChange: (v: string[]) => void;
   showSourcePopover: boolean;
@@ -81,6 +83,7 @@ export function PipelineToolbar({
   sortBy,
   onSortByChange,
   sourceFacets,
+  sourcesLoading = false,
   selectedSources,
   onSelectedSourcesChange,
   showSourcePopover,
@@ -103,6 +106,11 @@ export function PipelineToolbar({
   const unvCount = geminiMeta?.unverified_eligible_count ?? 0;
   const verifyPct = gTask.total > 0 ? Math.min(100, Math.round((gTask.done / gTask.total) * 100)) : 5;
 
+  useEscapeStack(showMoreMenu, () => {
+    onShowMoreMenuChange(false);
+    moreBtnRef.current?.focus();
+  });
+
   useEffect(() => {
     if (!showMoreMenu) return;
     const onDown = (e: MouseEvent) => {
@@ -110,18 +118,9 @@ export function PipelineToolbar({
         onShowMoreMenuChange(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onShowMoreMenuChange(false);
-        moreBtnRef.current?.focus();
-      }
-    };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
     };
   }, [showMoreMenu, moreMenuRef, onShowMoreMenuChange]);
 
@@ -268,11 +267,9 @@ export function PipelineToolbar({
           title="Chance sorts by acceptance_score"
           style={{ width: 'auto', minWidth: 118, height: 30, fontSize: 12, padding: '0 26px 0 10px', flexShrink: 0 }}
         >
-          <option value="acceptability_desc">Best Chance</option>
-          <option value="score_desc">Highest Fit</option>
-          <option value="updated_desc">Updated</option>
-          <option value="discovered_desc">Newest</option>
-          <option value="company_asc">Company A–Z</option>
+          {JOB_SORT_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
         </select>
 
         <SourcesPopover
@@ -282,6 +279,7 @@ export function PipelineToolbar({
             onShowSourcePopoverChange(next);
           }}
           sourceFacets={sourceFacets}
+          loading={sourcesLoading}
           selectedSources={selectedSources}
           onSelectedSourcesChange={onSelectedSourcesChange}
           containerRef={sourcePopoverRef}

@@ -19,6 +19,7 @@ export type JobStatus =
   | 'discovered'
   | 'shortlisted'
   | 'tailored'
+  | 'referral_requested'
   | 'applied'
   | 'assessment'
   | 'screening'
@@ -37,6 +38,7 @@ export const JOB_STATUSES: JobStatus[] = [
   'discovered',
   'shortlisted',
   'tailored',
+  'referral_requested',
   'applied',
   'assessment',
   'screening',
@@ -52,6 +54,7 @@ export const KANBAN_STATUSES: JobStatus[] = [
   'discovered',
   'shortlisted',
   'tailored',
+  'referral_requested',
   'applied',
   'assessment',
   'screening',
@@ -556,6 +559,7 @@ export interface ApplicationRecord {
   applied_at: string | null;
   applied_hour_ist?: number | null;
   had_referral?: boolean;
+  channel?: string;
   source_snapshot?: string;
   days_to_response?: number | null;
   follow_up_at: string | null;
@@ -840,9 +844,19 @@ export interface ResumeAbSummary {
   note: string;
 }
 
+export interface ReferralFunnel {
+  asked_total: number;
+  still_waiting: number;
+  overdue_followups: number;
+  got_referral_applied: number;
+  no_reply_direct_applied: number;
+}
+
 export interface AnalyticsData {
   total_jobs: number;
   inactive_jobs?: number;
+  referral_requested?: number;
+  referral_funnel?: ReferralFunnel;
   applied_count: number;
   applied_7d?: number;
   active_interviews?: number;

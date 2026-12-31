@@ -6,6 +6,8 @@ import {
   CLOSED_OUTCOME_STATUSES,
   MIN_FULL_JD_CHARS,
   REJECTED_CLOSED_STATUSES,
+  STRONG_SCORE_THRESHOLD,
+  getEffectiveChance,
   getJobJdLength,
   hasHardMismatch,
   isAiMatch,
@@ -244,13 +246,16 @@ export function useJobFilters({
           j.primary_apply_kind === 'direct_ats'
         );
       }
+      if (pill === 'referral_requested') {
+        return j.status === 'referral_requested' && !hideClosed && !hideListingClosed;
+      }
       if (pill === 'top') {
         return (
           !hideClosed &&
           !hideApplied &&
           !hideListingClosed &&
           j.is_active !== false &&
-          j.match_score >= 70 &&
+          getEffectiveChance(j) >= STRONG_SCORE_THRESHOLD &&
           isVerifiedTier(j)
         );
       }
@@ -286,6 +291,7 @@ export function useJobFilters({
       direct_ats: 0,
       stretch: 0,
       go: 0,
+      referral_requested: 0,
       pipeline: 0,
       all: 0,
     };
@@ -306,6 +312,9 @@ export function useJobFilters({
       if (!closedBlocked && !appliedBlocked && !listingClosedBlocked && active && jdLen < MIN_FULL_JD_CHARS) {
         next.needs_jd += 1;
       }
+      if (j.status === 'referral_requested' && !closedBlocked && !listingClosedBlocked) {
+        next.referral_requested += 1;
+      }
       if (isInPipeline(j)) next.pipeline += 1;
       if (blockMismatch && isVisibleMm) continue;
       const verified = isVerifiedTier(j);
@@ -325,7 +334,14 @@ export function useJobFilters({
       if (!closedBlocked && !appliedBlocked && !listingClosedBlocked && active && j.primary_apply_kind === 'direct_ats') {
         next.direct_ats += 1;
       }
-      if (!closedBlocked && !appliedBlocked && !listingClosedBlocked && active && j.match_score >= 70 && verified) {
+      if (
+        !closedBlocked &&
+        !appliedBlocked &&
+        !listingClosedBlocked &&
+        active &&
+        getEffectiveChance(j) >= STRONG_SCORE_THRESHOLD &&
+        verified
+      ) {
         next.top += 1;
       }
       if (!closedBlocked && !appliedBlocked && !listingClosedBlocked && active && j.match_details?.min_yoe === 6 && verified) {

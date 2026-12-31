@@ -79,24 +79,46 @@ export function JobDecisionStrip({
   const rawVerdictText = aiVerdict?.verdict || aiVerdict?.reject_reason || '';
   const verdictSuppressed = isSuppressedStubVerdict(job);
 
-  const matchedSkills = useMemo(
-    () => job.match_details?.matched_skills || [],
-    [job.match_details?.matched_skills],
-  );
-  const missingSkills = useMemo(
-    () => job.match_details?.missing_skills || [],
-    [job.match_details?.missing_skills],
-  );
+  const canonSkillKey = (s: string): string =>
+    (s || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\.js$/i, '')
+      .replace(/\s+/g, '');
+
+  const matchedSkills = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of job.match_details?.matched_skills || []) {
+      const key = canonSkillKey(s);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+    }
+    return out;
+  }, [job.match_details?.matched_skills]);
+  const missingSkills = useMemo(() => {
+    const matchedKeys = new Set(matchedSkills.map(canonSkillKey));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of job.match_details?.missing_skills || []) {
+      const key = canonSkillKey(s);
+      if (!key || seen.has(key) || matchedKeys.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+    }
+    return out;
+  }, [job.match_details?.missing_skills, matchedSkills]);
   const preferredSkills = useMemo(() => {
-    const matchedLower = new Set(matchedSkills.map((s) => s.toLowerCase()));
-    const missingLower = new Set(missingSkills.map((s) => s.toLowerCase()));
+    const matchedKeys = new Set(matchedSkills.map(canonSkillKey));
+    const missingKeys = new Set(missingSkills.map(canonSkillKey));
     const raw = job.enrichment?.parsed_requirements?.skills_preferred || [];
     const seen = new Set<string>();
     const out: string[] = [];
     for (const s of raw) {
       const clean = (s || '').trim();
-      const key = clean.toLowerCase();
-      if (!clean || seen.has(key) || matchedLower.has(key) || missingLower.has(key)) continue;
+      const key = canonSkillKey(clean);
+      if (!clean || !key || seen.has(key) || matchedKeys.has(key) || missingKeys.has(key)) continue;
       seen.add(key);
       out.push(clean);
     }

@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { ATS_TYPES, JOB_STATUSES } from '../../types';
+import { JOB_SORT_OPTIONS } from '../../utils/jobFilters';
 import { getAtsLabel, getStatusMeta } from '../../utils/jobMeta';
+import { useEscapeStack } from '../../hooks/useEscapeStack';
 import type { AiVerdictFilter, FreshnessFilter } from '../../hooks/useJobFilters';
 
 interface PipelineFilterDrawerProps {
@@ -77,20 +78,13 @@ export function PipelineFilterDrawer({
 }: PipelineFilterDrawerProps) {
   const hideEvergreen60 = freshnessFilter === 'hide60';
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-        triggerRef?.current?.focus();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, triggerRef]);
+  useEscapeStack(true, () => {
+    onClose();
+    triggerRef?.current?.focus();
+  });
 
   return (
-    <div className="filter-panel" role="region" aria-label="Advanced job filters" style={{ marginBottom: 4, flexShrink: 0 }}>
+    <div className="filter-panel" role="dialog" aria-label="Advanced job filters" style={{ marginBottom: 4, flexShrink: 0 }}>
       <div className="filter-grid">
         <div className="filter-field">
           <label htmlFor="flt-tier">Company Tier</label>
@@ -156,11 +150,9 @@ export function PipelineFilterDrawer({
             onChange={(e) => onSortByChange(e.target.value)}
             title="Chance sorts by acceptance_score (match + YOE + freshness + direct ATS + comp tier)"
           >
-            <option value="acceptability_desc">Best Chance</option>
-            <option value="score_desc">Highest Fit</option>
-            <option value="updated_desc">Recently Updated</option>
-            <option value="discovered_desc">Newest Discovered</option>
-            <option value="company_asc">Company A–Z</option>
+            {JOB_SORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
           </select>
         </div>
       </div>
