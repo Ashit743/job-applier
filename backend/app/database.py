@@ -1,9 +1,9 @@
 from collections.abc import Generator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import threading
-from sqlalchemy import event, text
+from sqlalchemy import delete, event, func, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from .config import DATABASE_URL, ensure_data_dirs
@@ -76,6 +76,14 @@ _APPLICATION_V5_COLUMNS = [
     ("days_to_response", "INTEGER"),
 ]
 
+_APPLICATION_V7_COLUMNS = [
+    ("channel", "TEXT DEFAULT ''"),
+]
+
+_RAW_EVENT_V7_COLUMNS = [
+    ("match_snippet", "TEXT DEFAULT ''"),
+]
+
 _SYNCRUN_V5_COLUMNS = [
     ("rejection_counts_json", "TEXT DEFAULT '{}'"),
     ("page_logs_json", "TEXT DEFAULT '{}'"),
@@ -131,6 +139,8 @@ def _migrate_sqlite_columns() -> None:
         _add_missing_columns(conn, "jobsource", _JOBSOURCE_V6_COLUMNS)
         _add_missing_columns(conn, "company", _COMPANY_V5_COLUMNS)
         _add_missing_columns(conn, "application", _APPLICATION_V5_COLUMNS)
+        _add_missing_columns(conn, "application", _APPLICATION_V7_COLUMNS)
+        _add_missing_columns(conn, "rawingestionevent", _RAW_EVENT_V7_COLUMNS)
         _add_missing_columns(conn, "syncrun", _SYNCRUN_V5_COLUMNS)
         _backfill_gmail_sub_sources(conn)
 
@@ -144,6 +154,12 @@ _SQLITE_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_job_sub_source ON job(sub_source)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_type_key ON companycatalogentry(entry_type, key)",
     "CREATE INDEX IF NOT EXISTS idx_embedding_type_id ON embeddingcache(entity_type, entity_id)",
+    "CREATE INDEX IF NOT EXISTS idx_application_job_id ON application(job_id)",
+    "CREATE INDEX IF NOT EXISTS idx_application_resume_variant_id ON application(resume_variant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_syncrun_status_started ON syncrun(status, started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_syncrun_company_id ON syncrun(company_id)",
+    "CREATE INDEX IF NOT EXISTS idx_outbox_status_created ON outbox_events(status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_processed_at ON processed_events(processed_at)",
 ]
 
 
@@ -188,11 +204,56 @@ def backup_sqlite_db(*, keep: int = 5) -> str | None:
         src_con.close()
     backups = sorted(backup_dir.glob(f"{db_path.stem}_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
     for old in backups[max(1, keep) :]:
-        try:
-            old.unlink()
-        except OSError:
-            pass
+        for target in (old, Path(f"{old}-wal"), Path(f"{old}-shm")):
+            try:
+                if target.exists():
+                    target.unlink()
+            except OSError:
+                pass
+    # Clean any stray orphaned backup sidecars whose matching .db file no longer exists
+    for sidecar in list(backup_dir.glob(f"{db_path.stem}_*.db-wal")) + list(backup_dir.glob(f"{db_path.stem}_*.db-shm")):
+        parent_db = backup_dir / sidecar.name.rsplit("-", 1)[0]
+        if not parent_db.exists():
+            try:
+                sidecar.unlink()
+            except OSError:
+                pass
     return str(dest)
+
+
+def prune_published_outbox_events(session: Session, ttl_days: int = 7, *, commit: bool = True) -> int:
+    """Delete published outbox_events rows older than ttl_days (never touches pending/failed)."""
+    from .models import OutboxEvent, utcnow
+
+    cutoff = utcnow() - timedelta(days=max(1, int(ttl_days)))
+    stmt = delete(OutboxEvent).where(
+        OutboxEvent.status == "published",
+        func.coalesce(OutboxEvent.published_at, OutboxEvent.created_at) < cutoff,
+    )
+    res = session.exec(stmt)  # type: ignore[call-overload]
+    count = int(res.rowcount or 0)
+    if count:
+        if commit:
+            session.commit()
+        else:
+            session.flush()
+    return count
+
+
+def prune_processed_events(session: Session, ttl_days: int = 14, *, commit: bool = True) -> int:
+    """Delete processed_events idempotency rows older than ttl_days."""
+    from .models import ProcessedEvent, utcnow
+
+    cutoff = utcnow() - timedelta(days=max(1, int(ttl_days)))
+    stmt = delete(ProcessedEvent).where(ProcessedEvent.processed_at < cutoff)
+    res = session.exec(stmt)  # type: ignore[call-overload]
+    count = int(res.rowcount or 0)
+    if count:
+        if commit:
+            session.commit()
+        else:
+            session.flush()
+    return count
 
 
 def init_db() -> None:
