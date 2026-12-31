@@ -115,15 +115,22 @@ _INVALID_COMPANY_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:sde|swe|mts|l|e)\s*[-_ ]?\s*(?:i{1,3}|iv|[1-6])$", re.I),
     re.compile(r"^(?:senior|sr\.?|junior|jr\.?|lead|staff|principal|director|manager|head|architect)\s*[-–:/]", re.I),
     re.compile(r"^(?:back[- ]?end|front[- ]?end|full[- ]?stack|stack\s+developer|software\s+(?:engineer|developer|dev)|qa\s+automation|sre\s+tools|network\s+automation)\b", re.I),
+    re.compile(r"^(?:engineering|platform|backend|frontend|systems|software|data|product|cloud)\s+l\s*[1-6]$", re.I),
+    re.compile(r"^(?:enterprise|internal|consumer|core)\s+apps?$", re.I),
+    re.compile(r"^(?:c\+\+|c#|\.net|dotnet|golang|go|python|java|javascript|typescript|rust|ruby|php|kotlin|scala|swift|sql|html|css|react|angular|vue\.?js|django|flask|node\.?js|spring\s+boot)$", re.I),
     re.compile(r"^(?:node\.?js|react|python|java|golang|typescript|genai)\s*[/|,&+-]\s*(?:node\.?js|react|python|java|golang|typescript|genai|ai)\b", re.I),
     re.compile(r"\b(?:joiners?\s+only|immediate\s+joiner|hiring\s+alert|walk[- ]?in|developer\s+for|engineer\s+for)\b", re.I),
+    re.compile(r"\b(?:reality\s+show|entertainment\s+show|money\s+entertainment)\b", re.I),
     re.compile(r"\b(?:fdt|gtm)\)\s*$", re.I),
 )
 
 
 def _is_invalid_company_name(val: str) -> bool:
     """Deterministic guard rejecting role fragments, seniority levels, and alert UI boilerplate as company names."""
-    s = re.sub(r"\s+", " ", (val or "").strip(" ·|-•\t,.:;"))
+    raw_s = re.sub(r"\s+", " ", (val or "").strip(" ·|-•\t,:;"))
+    if raw_s.lower() == ".net":
+        return True
+    s = raw_s.strip(".")
     if not s or len(s) <= 1:
         return True
     low = s.lower()

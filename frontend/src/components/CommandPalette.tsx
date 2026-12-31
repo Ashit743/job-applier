@@ -76,6 +76,7 @@ export function CommandPalette(props: {
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
+    if (!open) return [];
     const trimmed = query.trim();
     const list: PaletteItem[] = [];
 
@@ -124,7 +125,10 @@ export function CommandPalette(props: {
             group: 'Companies',
             kind: 'company',
             label: company.name,
-            sublabel: [getAtsLabel(company.ats_type), company.job_count > 0 ? `${company.job_count} roles` : '']
+            sublabel: [
+              getAtsLabel(company.ats_type),
+              company.job_count > 0 ? `${company.job_count} role${company.job_count === 1 ? '' : 's'}` : '',
+            ]
               .filter(Boolean)
               .join(' · '),
             onSelect: () => onSelectCompany(company),
@@ -135,7 +139,7 @@ export function CommandPalette(props: {
     }
 
     return list;
-  }, [actions, jobs, companies, query, onSelectJob, onSelectCompany]);
+  }, [open, actions, jobs, companies, query, onSelectJob, onSelectCompany]);
 
   // Group preserving flat index order
   const grouped = useMemo(() => {

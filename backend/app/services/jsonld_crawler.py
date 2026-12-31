@@ -35,6 +35,12 @@ MAX_SITEMAP_CHILDREN = 3
 MAX_PAGES_PER_RUN = 16
 
 
+_BLR_OR_INDIA_URL_RE = re.compile(
+    r"(?<![a-z])(?:bengaluru|bangalore|blr|india)(?![a-z])",
+    re.IGNORECASE,
+)
+
+
 def _prefilter_sitemap_job_urls(urls: list[str], *, wants_blr: bool, existing_urls: set[str]) -> list[str]:
     """Pre-filter sitemap URLs by job path, Bengaluru/India hint, eng keyword, and skip already-ingested URLs."""
     eng_tokens = ("software", "engineer", "developer", "backend", "python", "node", "sde", "platform", "full-stack", "fullstack", "api")
@@ -46,7 +52,7 @@ def _prefilter_sitemap_job_urls(urls: list[str], *, wants_blr: bool, existing_ur
         if raw in existing_urls or raw.split("?", 1)[0] in existing_urls:
             continue
         if wants_blr:
-            if not any(k in low for k in ("bengaluru", "bangalore", "blr", "india")):
+            if not _BLR_OR_INDIA_URL_RE.search(low):
                 continue
         if not any(k in low for k in eng_tokens):
             continue

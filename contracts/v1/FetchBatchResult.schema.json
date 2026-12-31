@@ -50,11 +50,22 @@
         },
         "location_confidence": {
           "default": "",
+          "enum": [
+            "",
+            "exact",
+            "review"
+          ],
           "title": "Location Confidence",
           "type": "string"
         },
         "primary_apply_kind": {
           "default": "direct_ats",
+          "enum": [
+            "",
+            "direct_ats",
+            "board",
+            "aggregator"
+          ],
           "title": "Primary Apply Kind",
           "type": "string"
         },
@@ -108,6 +119,13 @@
         },
         "work_mode": {
           "default": "unknown",
+          "enum": [
+            "",
+            "remote",
+            "hybrid",
+            "onsite",
+            "unknown"
+          ],
           "title": "Work Mode",
           "type": "string"
         }

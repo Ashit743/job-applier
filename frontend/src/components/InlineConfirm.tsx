@@ -125,6 +125,7 @@ export function InlineConfirm({
     <span
       ref={groupRef}
       className="rd-inline-confirm"
+      data-inline-confirm-open="true"
       role="group"
       aria-label={ariaLabel ? `Confirm: ${ariaLabel}` : 'Confirm action'}
       onKeyDown={handleKeyDown}

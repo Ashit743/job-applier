@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import math
 import re
@@ -59,6 +60,18 @@ DOMAIN_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+@lru_cache(maxsize=4096)
+def _term_boundary_re(term: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])")
+
+
+def _matches_term_boundary(term: str, text_low: str) -> bool:
+    t = (term or "").strip().lower()
+    if not t or not text_low:
+        return False
+    return bool(_term_boundary_re(t).search(text_low))
+
+
 def detect_healthcare_edge(
     company_name: str,
     title: str = "",
@@ -73,15 +86,12 @@ def detect_healthcare_edge(
         return False, []
     co_low = (company_name or "").strip().lower()
     hits: list[str] = []
-    if any(k in co_low for k in HEALTHCARE_COMPANY_NAMES):
+    if any(_matches_term_boundary(k, co_low) for k in HEALTHCARE_COMPANY_NAMES):
         hits.append("Healthcare/Pharma org")
     blob = f"{title}\n{(jd_raw or '')[:8000]}".lower()
     upper_terms = {"hl7", "fhir", "hipaa", "fda", "emr", "ehr", "gxp", "dicom"}
     for term in HEALTHCARE_JD_TERMS:
-        if len(term) <= 4:
-            if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", blob):
-                hits.append(term.upper() if term in upper_terms else term)
-        elif term in blob:
+        if _matches_term_boundary(term, blob):
             hits.append(term.upper() if term in upper_terms else term)
     deduped: list[str] = []
     for h in hits:
@@ -93,12 +103,12 @@ def detect_healthcare_edge(
 def infer_company_domain(company_name: str, notes: str = "") -> str:
     """Assign a lightweight domain tag to keep large watchlists organized."""
     blob = f"{company_name} {notes}".lower()
-    if any(k in blob for k in HEALTHCARE_COMPANY_NAMES):
+    if any(_matches_term_boundary(k, blob) for k in HEALTHCARE_COMPANY_NAMES):
         return "healthcare"
     for tag, kws in DOMAIN_KEYWORDS:
-        if any(k in blob for k in kws):
+        if any(_matches_term_boundary(k, blob) for k in kws):
             return tag
-    if any(k in blob for k in ("health", "pharma", "medtech", "biotech", "life science")):
+    if any(_matches_term_boundary(k, blob) for k in ("health", "healthcare", "health care", "pharma", "pharmaceutical", "medtech", "biotech", "biotechnology", "life science", "life sciences")):
         return "healthcare"
     return "saas"
 
@@ -107,11 +117,16 @@ _CORP_SUFFIX_RE = re.compile(
     r"(?:,?\s+(?:inc\.?|incorporated|llc|llp|ltd\.?|limited|pvt\.?\s*ltd\.?|private\s+limited|corp\.?|corporation|plc|co\.?|technologies|technology|software|systems|solutions|india|global|careers|group))+$",
     re.I,
 )
+_LEGAL_SUFFIX_RE = re.compile(
+    r"(?:,?\s+(?:inc\.?|incorporated|llc|llp|ltd\.?|limited|pvt\.?\s*ltd\.?|private\s+limited|corp\.?|corporation|plc|co\.?))+$",
+    re.I,
+)
 
 # Preserve multi-word names when stripping suffixes would collapse distinct companies
-# (e.g. "Rocket Software" vs "Rocket India") or leave ultra-short ambiguous stems.
+# (e.g. "Rocket Software" vs "Rocket India", "Zeta" vs "Zeta Global") or leave ultra-short ambiguous stems.
 _PRESERVE_MULTIWORD_STEMS: set[str] = {
     "rocket",
+    "zeta",
     "bt",
     "fm",
     "asm",
@@ -135,7 +150,8 @@ def canonicalize_company_name(name: str) -> str:
     if stripped in COMPANY_ALIASES:
         return COMPANY_ALIASES[stripped]
     if stripped and stripped != raw and stripped in _PRESERVE_MULTIWORD_STEMS:
-        return raw
+        legal_stripped = _LEGAL_SUFFIX_RE.sub("", raw).strip(" .,-&/")
+        return legal_stripped or raw
     return stripped or raw
 
 
@@ -296,7 +312,92 @@ def normalize_comp_tier(raw_tier: str, raw_band: str = "") -> tuple[str, str, bo
     return "unverified", eff_band, False
 
 
-_TRACKED_STATUSES: frozenset[str] = frozenset({"applied", "interview", "offer", "shortlisted"})
+_SALARY_RANGE_RE = re.compile(
+    r"(\d[\d,]*(?:\.\d+)?)\s*(cr(?:ores?)?|lpa|lakhs?|l|k)?\s*(?:[-–—]|\bto\b)\s*(?:₹|rs\.?|inr|\$|usd|€|eur|£|gbp)?\s*(\d[\d,]*(?:\.\d+)?)\s*(cr(?:ores?)?|lpa|lakhs?|l|k)?(?![a-z])",
+    re.I,
+)
+_SALARY_SINGLE_RE = re.compile(
+    r"(\d[\d,]*(?:\.\d+)?)\s*(cr(?:ores?)?|lpa|lakhs?|l|k)?(?![a-z])",
+    re.I,
+)
+_SALARY_MONTHLY_RE = re.compile(r"\b(?:a|per|/)\s*month\b|\bmonthly\b|\bp\.?\s*m\.?\b", re.I)
+
+
+def _salary_unit_mult(unit: str) -> float:
+    u = (unit or "").strip().lower()
+    if u.startswith("cr"):
+        return 10_000_000.0
+    if u in {"lpa", "lakh", "lakhs", "l"}:
+        return 100_000.0
+    if u == "k":
+        return 1_000.0
+    return 1.0
+
+
+def parse_salary_range(text: str) -> tuple[float | None, float | None, str]:
+    """Parse INR LPA / annual / monthly / USD salary ranges with sanity guard (rejects max/min > 15x)."""
+    raw = (text or "").strip()
+    if not raw:
+        return None, None, ""
+    low = raw.lower()
+
+    currency = ""
+    if "₹" in raw or re.search(r"\b(?:inr|rs\.?|lpa|lakhs?)\b", low):
+        currency = "INR"
+    elif "$" in raw or re.search(r"\busd\b", low):
+        currency = "USD"
+    elif "€" in raw or re.search(r"\beur\b", low):
+        currency = "EUR"
+    elif "£" in raw or re.search(r"\bgbp\b", low):
+        currency = "GBP"
+    if not currency:
+        return None, None, ""
+
+    is_monthly = bool(_SALARY_MONTHLY_RE.search(low))
+    m_range = _SALARY_RANGE_RE.search(raw)
+    if m_range:
+        n1_s, u1, n2_s, u2 = m_range.group(1), m_range.group(2) or "", m_range.group(3), m_range.group(4) or ""
+        try:
+            n1 = float(n1_s.replace(",", ""))
+            n2 = float(n2_s.replace(",", ""))
+        except ValueError:
+            return None, None, ""
+        # Inherit trailing suffix when omitted on first bound (e.g. "25 - 40 LPA", "14 - 20 lakhs")
+        eff_u2 = u2 or u1
+        eff_u1 = u1 or u2
+        # Never inherit "k"/"l" onto an already full comma-grouped amount like "13,000 - 30L"
+        if not u1 and n1 >= 1000 and eff_u1.lower() in {"l", "lpa", "lakh", "lakhs", "cr", "crore", "crores", "k"}:
+            eff_u1 = ""
+        mn = n1 * _salary_unit_mult(eff_u1)
+        mx = n2 * _salary_unit_mult(eff_u2)
+    else:
+        # Strip non-salary currency marker prefix mismatch by searching near the currency symbol/code first
+        m_single = _SALARY_SINGLE_RE.search(raw)
+        if not m_single:
+            return None, None, ""
+        n1_s, u1 = m_single.group(1), m_single.group(2) or ""
+        try:
+            val = float(n1_s.replace(",", "")) * _salary_unit_mult(u1)
+        except ValueError:
+            return None, None, ""
+        mn = mx = val
+
+    if is_monthly and not re.search(r"\blpa\b", low):
+        mn *= 12.0
+        mx *= 12.0
+
+    if mn <= 0 or mx <= 0 or mx < mn:
+        return None, None, ""
+    if (mx / mn) > 15.0:
+        return None, None, ""
+    if currency == "INR" and (mn < 10_000.0 or mx > 500_000_000.0):
+        return None, None, ""
+    if currency in {"USD", "EUR", "GBP"} and (mn < 5_000.0 or mx > 5_000_000.0):
+        return None, None, ""
+    return mn, mx, currency
+
+
+_TRACKED_STATUSES: frozenset[str] = frozenset({"applied", "interview", "offer", "shortlisted", "referral_requested"})
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -539,8 +640,12 @@ def build_job_enrichment(
     parsed_req = parse_structured_requirements(title, jd_raw, ai_verdict) if (title or jd_raw) else (base.get("parsed_requirements") or {})
     hc_edge, hc_terms = detect_healthcare_edge(company_name, title, jd_raw, cfg=cfg)
     co_low = (company_name or "").strip().lower()
-    override_domain = next((v for k, v in TEAM_DOMAIN_OVERRIDES.items() if k in co_low), "")
+    override_domain = next((v for k, v in TEAM_DOMAIN_OVERRIDES.items() if _matches_term_boundary(k, co_low)), "")
     team_domain = override_domain or (ai_verdict or {}).get("team_domain") or base.get("team_domain", "")
+    prev_date_source = str(base.get("date_source") or "")
+    if prev_date_source == "none":
+        prev_date_source = ""
+    eff_date_source = date_source or prev_date_source or ("api" if date_posted is not None else "none")
 
     return {
         **base,
@@ -564,7 +669,7 @@ def build_job_enrichment(
         "best_resume_story": (ai_verdict or {}).get("best_resume_story") or base.get("best_resume_story", ""),
         "parsed_requirements": parsed_req,
         "location_confidence": location_confidence or str(base.get("location_confidence") or ""),
-        "date_source": date_source or str(base.get("date_source") or ("api" if date_posted is not None else "none")),
+        "date_source": eff_date_source,
         "evergreen_risk": evergreen_risk,
         "evergreen_reason": evergreen_reason,
         "referral_search_url": build_referral_search_url(company_name),

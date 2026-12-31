@@ -11,7 +11,7 @@ import type {
   SkipReason,
   SourceFacet,
 } from '../types';
-import { formatAge, IST_OFFSET_MS } from '../utils/dates';
+import { formatAge, getIstDateInputPlusDays } from '../utils/dates';
 import { getScoreBadgeStyle, getStatusMeta } from '../utils/jobMeta';
 import {
   type QuickFilter,
@@ -21,13 +21,14 @@ import {
   isGoTrackJob,
   isVisibleAiMismatch,
 } from '../utils/jobFilters';
+import type { AppliedCaptureDefaults } from '../components/AppliedCaptureModal';
 import { JobsTable } from '../components/JobsTable';
 import { PipelineReadingPane } from '../components/PipelineReadingPane';
 import { BulkActionBar } from '../components/pipeline/BulkActionBar';
 import { GeminiProgressBanner } from '../components/pipeline/GeminiProgressBanner';
 import { PipelineFilterDrawer } from '../components/pipeline/PipelineFilterDrawer';
 import { PipelineToolbar } from '../components/pipeline/PipelineToolbar';
-import { SKIP_REASON_CHIPS, SkipReasonStrip } from '../components/pipeline/SkipReasonStrip';
+import { SkipReasonStrip, type SkipReasonChip } from '../components/pipeline/SkipReasonStrip';
 
 export type { QuickFilter };
 export type JobsViewMode = 'split' | 'table';
@@ -44,6 +45,7 @@ interface Props {
   selectedSources: string[];
   onSelectedSourcesChange: (v: string[]) => void;
   sourceFacets: SourceFacet[];
+  sourcesLoading?: boolean;
   sortBy: string;
   onSortByChange: (v: string) => void;
   view?: JobsViewMode;
@@ -52,6 +54,8 @@ interface Props {
   onQuickFilterChange: (v: QuickFilter) => void;
   hideAiMismatch: boolean;
   onHideAiMismatchChange: (v: boolean) => void;
+  detailVersion?: number;
+  inertReadingPane?: boolean;
   onOpenJob: (jobId: number, queueIds?: number[]) => void;
   onRefresh: () => void;
   notify: (msg: string, isError?: boolean) => void;
@@ -59,12 +63,7 @@ interface Props {
   onSelectedJobIdChange?: (id: number | null) => void;
   resumes?: ResumeVariant[];
   contacts?: Contact[];
-  onRequestMarkApplied?: (job: Job) => void;
-}
-
-function getDefaultFollowUpDate(days = 5): string {
-  const target = new Date(Date.now() + IST_OFFSET_MS + days * 24 * 60 * 60 * 1000);
-  return target.toISOString().slice(0, 10);
+  onRequestMarkApplied?: (job: Job, defaults?: AppliedCaptureDefaults) => void;
 }
 
 function getSplitSignal(
@@ -75,6 +74,7 @@ function getSplitSignal(
   if (job.status === 'screening') return { label: 'Screening', tone: 'primary' };
   if (job.status === 'assessment') return { label: 'Assessment', tone: 'info' };
   if (job.status === 'applied') return { label: 'Applied', tone: 'primary' };
+  if (job.status === 'referral_requested') return { label: 'Asked Ref', tone: 'info' };
   if (job.status === 'shortlisted') return { label: 'Shortlist', tone: 'warning' };
   if (job.status === 'tailored') return { label: 'Tailored', tone: 'primary' };
   if (isGoTrackJob(job)) return { label: 'Go', tone: 'info' };
@@ -118,6 +118,7 @@ export function JobsPage({
   selectedSources,
   onSelectedSourcesChange,
   sourceFacets,
+  sourcesLoading = false,
   sortBy,
   onSortByChange,
   view,
@@ -126,6 +127,8 @@ export function JobsPage({
   onQuickFilterChange,
   hideAiMismatch,
   onHideAiMismatchChange,
+  detailVersion = 0,
+  inertReadingPane = false,
   onOpenJob,
   onRefresh,
   notify,
@@ -158,13 +161,14 @@ export function JobsPage({
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkStatus, setBulkStatus] = useState<JobStatus>('shortlisted');
   const [bulkResumeId, setBulkResumeId] = useState<string>('');
-  const [bulkFollowUpDate, setBulkFollowUpDate] = useState<string>(() => getDefaultFollowUpDate(5));
+  const [bulkFollowUpDate, setBulkFollowUpDate] = useState<string>(() => getIstDateInputPlusDays(5));
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const [showFilters, setShowFilters] = useState(false);
   const [checkingLiveness, setCheckingLiveness] = useState(false);
   const [showSourcePopover, setShowSourcePopover] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
 
   const [lastSkipped, setLastSkipped] = useState<{
     id: number;
@@ -211,7 +215,7 @@ export function JobsPage({
 
   useEffect(() => {
     if (!lastSkipped) return;
-    const t = window.setTimeout(() => setLastSkipped(null), 9000);
+    const t = window.setTimeout(() => setLastSkipped(null), 6000);
     return () => window.clearTimeout(t);
   }, [lastSkipped]);
 
@@ -282,7 +286,13 @@ export function JobsPage({
       {
         id: 'top' as QuickFilter,
         label: `Strong ≥70% (${counts.top})`,
-        title: 'Fit ≥70, verified GCC/Product',
+        title: 'Chance ≥70%, verified GCC/Product',
+      },
+      {
+        id: 'referral_requested' as QuickFilter,
+        label: `Asked Ref (${counts.referral_requested})`,
+        title: 'Roles waiting on a referral reply',
+        secondary: counts.referral_requested === 0,
       },
       {
         id: 'needs_jd' as QuickFilter,
@@ -315,21 +325,30 @@ export function JobsPage({
   }, [visibleJobs]);
 
   const tableRowsRef = useRef<Job[]>([]);
-  tableRowsRef.current = tableRows;
   const pagedRowsRef = useRef<Job[]>([]);
-  pagedRowsRef.current = pagedRows;
   const lastActiveIndexRef = useRef<number>(-1);
-  if (activeSelectedJobId !== null) {
-    const foundIdx = tableRows.findIndex((j) => j.id === activeSelectedJobId);
-    if (foundIdx >= 0) lastActiveIndexRef.current = foundIdx;
-  }
-
-  const jobsByIdRef = useRef<Map<number, Job>>(new Map());
-  jobsByIdRef.current = useMemo(() => {
+  const jobsById = useMemo(() => {
     const map = new Map<number, Job>();
     for (const j of jobs) map.set(j.id, j);
     return map;
   }, [jobs]);
+  const jobsByIdRef = useRef<Map<number, Job>>(jobsById);
+
+  useEffect(() => {
+    tableRowsRef.current = tableRows;
+    if (activeSelectedJobId !== null) {
+      const foundIdx = tableRows.findIndex((j) => j.id === activeSelectedJobId);
+      if (foundIdx >= 0) lastActiveIndexRef.current = foundIdx;
+    }
+  }, [tableRows, activeSelectedJobId]);
+
+  useEffect(() => {
+    pagedRowsRef.current = pagedRows;
+  }, [pagedRows]);
+
+  useEffect(() => {
+    jobsByIdRef.current = jobsById;
+  }, [jobsById]);
 
   const handleMoveStatus = useCallback(
     async (jobId: number, status: JobStatus) => {
@@ -368,12 +387,19 @@ export function JobsPage({
   );
 
   const handleTagSkipReason = useCallback(
-    async (reason: SkipReason) => {
+    async (reason: SkipReason, chip?: SkipReasonChip) => {
       if (!lastSkipped || taggingSkip) return;
       setTaggingSkip(true);
       try {
         await api.updateJob(lastSkipped.id, { status: 'skipped', skip_reason: reason });
-        const label = SKIP_REASON_CHIPS.find((c) => c.value === reason)?.label || reason;
+        if (chip?.timelineNote) {
+          try {
+            await api.addTimelineEvent(lastSkipped.id, 'note', chip.timelineNote);
+          } catch {
+            // non-blocking
+          }
+        }
+        const label = chip?.label || reason;
         notify(`Skip reason saved: ${label}.`);
         setLastSkipped(null);
         onRefresh();
@@ -542,8 +568,8 @@ export function JobsPage({
   }, [notify, onRefresh]);
 
   const handleRequestAppliedFallback = useCallback(
-    (job: Job) => {
-      if (onRequestMarkApplied) onRequestMarkApplied(job);
+    (job: Job, defaults?: AppliedCaptureDefaults) => {
+      if (onRequestMarkApplied) onRequestMarkApplied(job, defaults);
       else void handleMoveStatus(job.id, 'applied').catch(() => {});
     },
     [onRequestMarkApplied, handleMoveStatus],
@@ -573,6 +599,7 @@ export function JobsPage({
       sortBy={sortBy}
       onSortByChange={onSortByChange}
       sourceFacets={sourceFacets}
+      sourcesLoading={sourcesLoading}
       selectedSources={selectedSources}
       onSelectedSourcesChange={onSelectedSourcesChange}
       showSourcePopover={showSourcePopover}
@@ -594,11 +621,17 @@ export function JobsPage({
     <SkipReasonStrip
       companyName={lastSkipped.company_name}
       busy={taggingSkip}
-      onTag={(reason) => void handleTagSkipReason(reason)}
+      onTag={(reason, chip) => void handleTagSkipReason(reason, chip)}
       onUndo={() => void handleUndoSkip()}
       onDismiss={() => setLastSkipped(null)}
     />
   );
+
+  const handleResetAllFilters = useCallback(() => {
+    filters.resetExtraFilters();
+    onSearchChange('');
+    onQuickFilterChange('all');
+  }, [filters, onSearchChange, onQuickFilterChange]);
 
   const filterDrawer = showFilters && (
     <PipelineFilterDrawer
@@ -646,7 +679,7 @@ export function JobsPage({
         <GeminiProgressBanner unverifiedCount={geminiMeta?.unverified_eligible_count ?? 0} />
         {filterDrawer}
 
-        <div className="rd-split-panes">
+        <div className={`rd-split-panes${mobileShowDetail && activeSelectedJobId !== null ? ' mobile-show-detail' : ''}`}>
           <div className="rd-split-list" role="region" aria-label="Job queue">
             {loading && jobs.length === 0 ? (
               <div className="rd-empty" style={{ padding: '28px 16px' }}>
@@ -656,8 +689,16 @@ export function JobsPage({
             ) : tableRows.length === 0 ? (
               <div className="rd-empty" style={{ padding: '28px 16px' }}>
                 <div style={{ fontWeight: 600, marginBottom: 4 }}>No jobs match your filters</div>
-                <div className="muted" style={{ fontSize: 12.5 }}>
+                <div className="muted" style={{ fontSize: 12.5, marginBottom: 10 }}>
                   Try checking &ldquo;Needs JD&rdquo;, switching to &ldquo;All&rdquo;, or resetting filters.
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button type="button" className="btn btn-primary btn-sm" style={{ minHeight: 28 }} onClick={handleResetAllFilters}>
+                    Reset Filters
+                  </button>
+                  <button type="button" className="btn btn-sm" style={{ minHeight: 28 }} onClick={() => onQuickFilterChange('needs_jd')}>
+                    Needs JD
+                  </button>
                 </div>
               </div>
             ) : (
@@ -691,7 +732,10 @@ export function JobsPage({
                           }}
                           className={`rd-split-row${isSelected ? ' selected' : ''}`}
                           aria-current={isSelected ? 'true' : undefined}
-                          onClick={() => setSelectedJobId(job.id)}
+                          onClick={() => {
+                            setSelectedJobId(job.id);
+                            setMobileShowDetail(true);
+                          }}
                         >
                           <span
                             className="rd-split-score tabular"
@@ -816,12 +860,15 @@ export function JobsPage({
             <PipelineReadingPane
               jobId={activeSelectedJobId}
               summaryJob={activeJob}
+              detailVersion={detailVersion}
+              inertBackground={inertReadingPane}
               resumes={resumes}
               contacts={contacts}
               onOpenFullDrawer={handleOpenJobWithQueue}
               onRequestMarkApplied={handleRequestAppliedFallback}
               onQuickStatus={handleQuickStatus}
               onAdvanceNext={() => handleAdvanceFrom(activeSelectedJobId)}
+              onBackToQueue={() => setMobileShowDetail(false)}
               onChanged={onRefresh}
               notify={notify}
             />
@@ -860,8 +907,16 @@ export function JobsPage({
       ) : visibleJobs.length === 0 ? (
         <div className="card empty-state">
           <div style={{ fontWeight: 600, marginBottom: 4 }}>No jobs match your filters</div>
-          <div className="muted">
+          <div className="muted" style={{ marginBottom: 12 }}>
             Try checking &ldquo;Needs JD&rdquo;, switching to &ldquo;All&rdquo;, or resetting filters.
+          </div>
+          <div style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button type="button" className="btn btn-primary btn-sm" style={{ minHeight: 28 }} onClick={handleResetAllFilters}>
+              Reset Filters
+            </button>
+            <button type="button" className="btn btn-sm" style={{ minHeight: 28 }} onClick={() => onQuickFilterChange('needs_jd')}>
+              Needs JD
+            </button>
           </div>
         </div>
       ) : (

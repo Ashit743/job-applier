@@ -23,7 +23,7 @@ import httpx
 from sqlmodel import Session, select
 
 from ..models import Application, Company, Job, JobSource, Profile, TimelineEvent, utcnow
-from .app_config import get_setting, set_setting
+from .app_config import get_personal_config, get_setting, set_setting
 from .ats_discovery import detect_ats_from_html
 from .ats_sync import PUBLIC_SYNC_ATS, _fetch_ashby, _fetch_greenhouse, _fetch_lever, _fetch_recruitee, _fetch_smartrecruiters, _fetch_workable, validate_board_slug
 from .http_utils import safe_http_get
@@ -32,6 +32,7 @@ from .classifier import classify_company
 from .company_catalog import record_detected_company, refresh_company_catalog_cache
 from .company_intel import build_job_enrichment, canonicalize_company_name, compute_jd_fingerprint, infer_company_domain
 from .enterprise_sync import get_enterprise_portals
+from .ingestion import _attach_job_source
 from .scoring import evaluate_location_match, matches_eng_title, score_job
 
 logger = logging.getLogger(__name__)
@@ -456,6 +457,7 @@ def resolve_alert_jobs(
     client_override: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """Filter -> expand ATS watchlist -> match direct official job -> upgrade thin Gmail/board alert stubs."""
+    pcfg = get_personal_config(session)
     rows = session.exec(
         select(Job).where(Job.is_active == True, Job.source == "gmail_alert", Job.status == "discovered")  # noqa: E712
     ).all()
@@ -532,17 +534,14 @@ def resolve_alert_jobs(
             if best_db and best_db_sim >= 0.60:
                 # Merge alert provenance onto the full official job & retire the thin duplicate alert row cleanly
                 if best_db.id is not None:
-                    exists_src = session.exec(
-                        select(JobSource).where(JobSource.job_id == best_db.id, JobSource.source_url == job.canonical_url)
-                    ).first()
-                    if not exists_src:
-                        session.add(JobSource(
-                            job_id=best_db.id,
-                            source_name="gmail_alert",
-                            source_url=job.canonical_url,
-                            external_id=job.external_id,
-                            seen_at=utcnow(),
-                        ))
+                    _attach_job_source(
+                        session,
+                        job_id=best_db.id,
+                        source_name="gmail_alert",
+                        source_url=job.canonical_url,
+                        external_id=job.external_id,
+                        now=utcnow(),
+                    )
                     session.add(TimelineEvent(
                         job_id=best_db.id,
                         event_type="sync",
@@ -613,8 +612,8 @@ def resolve_alert_jobs(
                 best_row: dict[str, Any] | None = None
                 best_sim = 0.0
                 for o in official_rows:
-                    ok_loc, _conf = evaluate_location_match(o.get("location") or "", o.get("jd_raw") or "")
-                    if not ok_loc or not matches_eng_title(o.get("title") or ""):
+                    ok_loc, _conf = evaluate_location_match(o.get("location") or "", o.get("jd_raw") or "", cfg=pcfg)
+                    if not ok_loc or not matches_eng_title(o.get("title") or "", cfg=pcfg):
                         continue
                     sim = title_match_score(job.title, o.get("title") or "")
                     if sim > best_sim:
@@ -634,6 +633,24 @@ def resolve_alert_jobs(
                         job.date_posted = best_row["date_posted"]
                     job.company_type = ctype
                     job.company_type_reason = creason
+                    prev_enr = {}
+                    try:
+                        prev_enr = json.loads(job.enrichment_json or "{}")
+                    except json.JSONDecodeError:
+                        pass
+                    prev_enr["resolved_from_alert"] = True
+                    enr_dict = build_job_enrichment(
+                        company_name=job.company_name,
+                        title=job.title,
+                        jd_raw=job.jd_raw,
+                        salary_text=job.salary_text,
+                        date_posted=job.date_posted,
+                        discovered_at=job.discovered_at,
+                        repost_count=int(job.repost_count or 0),
+                        seen_count=int(job.seen_count or 1),
+                        existing=prev_enr,
+                        cfg=pcfg,
+                    )
                     score, details = score_job(
                         profile,
                         company_name=job.company_name,
@@ -645,36 +662,24 @@ def resolve_alert_jobs(
                         date_posted=job.date_posted,
                         primary_apply_kind="direct_ats",
                         company_type=ctype,
+                        cfg=pcfg,
+                        comp_tier=str(enr_dict.get("comp_tier") or ""),
+                        est_25l_plus=bool(enr_dict.get("est_25l_plus")),
                     )
                     job.match_score = score
                     job.match_details_json = json.dumps(details)
-                    prev_enr = {}
-                    try:
-                        prev_enr = json.loads(job.enrichment_json or "{}")
-                    except json.JSONDecodeError:
-                        pass
-                    prev_enr["resolved_from_alert"] = True
-                    job.enrichment_json = json.dumps(build_job_enrichment(
-                        company_name=job.company_name,
-                        title=job.title,
-                        jd_raw=job.jd_raw,
-                        salary_text=job.salary_text,
-                        date_posted=job.date_posted,
-                        discovered_at=job.discovered_at,
-                        repost_count=int(job.repost_count or 0),
-                        seen_count=int(job.seen_count or 1),
-                        existing=prev_enr,
-                    ))
+                    job.enrichment_json = json.dumps(enr_dict)
                     job.updated_at = now
                     session.add(job)
                     if job.id is not None:
-                        session.add(JobSource(
+                        _attach_job_source(
+                            session,
                             job_id=job.id,
                             source_name=co.ats_type,
                             source_url=best_row["url"],
                             external_id=str(best_row.get("external_id") or ""),
-                            seen_at=now,
-                        ))
+                            now=now,
+                        )
                         session.add(TimelineEvent(
                             job_id=job.id,
                             event_type="sync",

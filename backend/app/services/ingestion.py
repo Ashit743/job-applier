@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
 import logging
+import re
 import socket
 
 logger = logging.getLogger(__name__)
@@ -11,11 +12,45 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from ..models import Company, DomainCooldown, Job, JobSource, Profile, RawIngestionEvent, SyncRun, TimelineEvent, utcnow
+from .app_config import get_personal_config
 from .ats import canonicalize_url, compute_dedup_hash, detect_ats_type, infer_work_mode, normalize_bengaluru_location, strip_title_job_id
 from .classifier import classify_company
 from .company_catalog import record_detected_company, refresh_company_catalog_cache
-from .company_intel import build_job_enrichment, canonicalize_company_name, compute_jd_fingerprint, infer_company_domain, jd_jaccard_similarity
-from .scoring import evaluate_location_match, hard_mismatch_code, is_bad_apply_domain, is_go_role, score_job
+from .company_intel import build_job_enrichment, canonicalize_company_name, compute_jd_fingerprint, infer_company_domain, jd_jaccard_similarity, parse_salary_range
+from .scoring import evaluate_location_match, extract_requirements_section, hard_mismatch_code, is_bad_apply_domain, is_go_role, score_job
+
+_SNIPPET_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_SNIPPET_PHONE_RE = re.compile(r"(?:\+?\d[\d\s\-()]{8,}\d)")
+
+
+def _sanitize_match_snippet(text: str) -> str:
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    clean = _SNIPPET_EMAIL_RE.sub("[redacted-email]", clean)
+    clean = _SNIPPET_PHONE_RE.sub("[redacted-phone]", clean)
+    return clean[:300]
+
+
+def _extract_match_snippet(reason_code: str, bad_msg: str, title: str, jd_raw: str) -> str:
+    """Return a bounded (<=300c) PII-scrubbed matched clause explaining a hard-gate rejection."""
+    if reason_code not in {"yoe_ceiling", "competing_lang", "hard_mismatch_jd"}:
+        return ""
+    req_sec = extract_requirements_section(jd_raw or "") or (jd_raw or "")
+    lines = [ln.strip() for ln in re.split(r"[\n.;]+", req_sec) if ln.strip()]
+    if reason_code == "yoe_ceiling":
+        for ln in lines:
+            if re.search(r"\b\d{1,2}\s*(?:\+|[-–to]+\s*\d{1,2})?\s*(?:years?|yrs?)\b", ln, re.I):
+                return _sanitize_match_snippet(ln)
+    # Search for keywords referenced in the human reason message (e.g. "Java", "C++", "SAP")
+    reason_tokens = [
+        tok for tok in re.findall(r"[A-Za-z0-9#+.]{2,}", bad_msg or "")
+        if tok.lower() not in {"requires", "years", "above", "your", "stretch", "ceiling", "primary", "stack", "role", "custom", "mismatch", "competing", "language", "backend", "with", "and", "the", "for", "not", "this", "from"}
+    ]
+    if reason_tokens:
+        for ln in lines:
+            ln_low = ln.lower()
+            if any(tok.lower() in ln_low for tok in reason_tokens):
+                return _sanitize_match_snippet(ln)
+    return _sanitize_match_snippet(bad_msg or title)
 
 MAX_RAW_EVENTS_PER_REASON = {
     "not_blr": 3,
@@ -313,6 +348,7 @@ class RejectionCollector:
         url: str = "",
         title_raw: str = "",
         location_raw: str = "",
+        match_snippet: str = "",
     ) -> None:
         key = (reason or "unknown").strip()
         self.counts[key] = self.counts.get(key, 0) + 1
@@ -320,7 +356,7 @@ class RejectionCollector:
         cur = self._sample_counts.get(key, 0)
         if cur < cap:
             self._sample_counts[key] = cur + 1
-            self.samples.append({
+            sample: dict[str, str] = {
                 "source_name": self.source_name,
                 "company_name": (company_name or self.company_name)[:160],
                 "external_id": (external_id or "")[:120],
@@ -328,7 +364,10 @@ class RejectionCollector:
                 "title_raw": (title_raw or "")[:240],
                 "location_raw": (location_raw or "")[:240],
                 "filter_reason": key,
-            })
+            }
+            if match_snippet:
+                sample["match_snippet"] = _sanitize_match_snippet(match_snippet)
+            self.samples.append(sample)
 
     def merge(self, other: "RejectionCollector | None") -> None:
         if not other:
@@ -417,20 +456,23 @@ def record_sync_run(
         session.flush()
     if rejection_samples and run.id is not None:
         now = utcnow()
-        events = [
-            RawIngestionEvent(
-                sync_run_id=run.id,
-                source_name=str(s.get("source_name") or source_name)[:80],
-                company_name=str(s.get("company_name") or company_name)[:160],
-                external_id=str(s.get("external_id") or "")[:120],
-                url=str(s.get("url") or "")[:500],
-                title_raw=str(s.get("title_raw") or "")[:240],
-                location_raw=str(s.get("location_raw") or "")[:240],
-                filter_reason=str(s.get("filter_reason") or "unknown")[:60],
-                fetched_at=now,
-            )
-            for s in rejection_samples
-        ]
+        supports_snippet = "match_snippet" in getattr(RawIngestionEvent, "model_fields", {})
+        events = []
+        for s in rejection_samples:
+            ev_kwargs: dict[str, object] = {
+                "sync_run_id": run.id,
+                "source_name": str(s.get("source_name") or source_name)[:80],
+                "company_name": str(s.get("company_name") or company_name)[:160],
+                "external_id": str(s.get("external_id") or "")[:120],
+                "url": str(s.get("url") or "")[:500],
+                "title_raw": str(s.get("title_raw") or "")[:240],
+                "location_raw": str(s.get("location_raw") or "")[:240],
+                "filter_reason": str(s.get("filter_reason") or "unknown")[:60],
+                "fetched_at": now,
+            }
+            if supports_snippet:
+                ev_kwargs["match_snippet"] = str(s.get("match_snippet") or "")[:300]
+            events.append(RawIngestionEvent(**ev_kwargs))
         session.add_all(events)
         if commit:
             session.commit()
@@ -452,6 +494,7 @@ def ingest_postings(
 ) -> dict[str, int]:
     """Unified ingestion with cross-source entity resolution, merge, classification, and scoring."""
     now = utcnow()
+    pcfg = get_personal_config(session)
     added = 0
     merged = 0
     skipped_duplicates = 0
@@ -459,6 +502,29 @@ def ingest_postings(
     seen_canonical_urls: set[str] = set()
     catalog_dirty = False
     active_by_canon_co: dict[str, list[Job]] | None = None
+    co_by_low: dict[str, Company] | None = None
+    co_by_canon: dict[str, Company] | None = None
+
+    def _lookup_company(name: str) -> Company | None:
+        nonlocal co_by_low, co_by_canon
+        if co_by_low is None or co_by_canon is None:
+            co_by_low = {}
+            co_by_canon = {}
+            all_cos = session.exec(select(Company)).all()
+            # Prefer watchlisted boards, then lowest id for determinism
+            all_cos.sort(key=lambda c: (0 if c.is_watchlisted else 1, c.id or 0))
+            for c in all_cos:
+                low_k = (c.name or "").strip().lower()
+                if low_k and low_k not in co_by_low:
+                    co_by_low[low_k] = c
+                ck = canonicalize_company_name(c.name)
+                if ck and ck not in co_by_canon:
+                    co_by_canon[ck] = c
+        low_q = (name or "").strip().lower()
+        if low_q in co_by_low:
+            return co_by_low[low_q]
+        canon_q = canonicalize_company_name(name)
+        return co_by_canon.get(canon_q) if canon_q else None
 
     for raw in postings:
         if not raw.title.strip() or not raw.apply_url.strip():
@@ -505,7 +571,7 @@ def ingest_postings(
 
         ats_type = raw.ats_type or detect_ats_type(canon_apply)
         work_mode = raw.work_mode if raw.work_mode != "unknown" else infer_work_mode(raw.location, raw.jd_raw)
-        watch_co = company or session.exec(select(Company).where(Company.name == raw.company_name.strip())).first()
+        watch_co = company or _lookup_company(raw.company_name)
         if watch_co and not watch_co.domain_tag:
             watch_co.domain_tag = infer_company_domain(watch_co.name, watch_co.notes)
             session.add(watch_co)
@@ -539,6 +605,10 @@ def ingest_postings(
                     existing.ats_type = ats_type
                 changed = True
 
+            if existing.company_id is None and watch_co is not None and watch_co.id is not None:
+                existing.company_id = watch_co.id
+                changed = True
+
             # Lower-precedence sources (e.g. jsearch) may ONLY fill missing JD or upgrade apply_url to direct_ats!
             if lower_prec:
                 if len((existing.jd_raw or "").strip()) < 100 and len((raw.jd_raw or "").strip()) > len((existing.jd_raw or "").strip()) + 50:
@@ -560,8 +630,17 @@ def ingest_postings(
                     changed = True
                 if existing.date_posted is None and raw.date_posted is not None:
                     existing.date_posted = raw.date_posted
+                    changed = True
                 if raw.valid_through is not None:
                     existing.valid_through = raw.valid_through
+
+            if existing.salary_text and (existing.salary_min is None or existing.salary_max is None):
+                s_min, s_max, s_cur = parse_salary_range(existing.salary_text)
+                if s_min is not None and s_max is not None:
+                    existing.salary_min = int(round(s_min))
+                    existing.salary_max = int(round(s_max))
+                    existing.salary_currency = s_cur
+                    changed = True
 
             # Repost & seen velocity tracking
             if existing.is_active is False:
@@ -592,10 +671,31 @@ def ingest_postings(
                 existing.company_type_reason = comp_reason
 
             prev_verdict = None
+            prev_emb_sim = None
             try:
-                prev_verdict = json.loads(existing.match_details_json or "{}").get("ai_verdict")
-            except (json.JSONDecodeError, TypeError):
+                prev_details = json.loads(existing.match_details_json or "{}")
+                if isinstance(prev_details, dict):
+                    prev_verdict = prev_details.get("ai_verdict")
+                    raw_emb = prev_details.get("embedding_sim")
+                    if raw_emb is not None:
+                        prev_emb_sim = float(raw_emb)
+            except (json.JSONDecodeError, TypeError, ValueError):
                 prev_verdict = None
+            try:
+                prev_enr = json.loads(existing.enrichment_json or "{}")
+            except (json.JSONDecodeError, TypeError):
+                prev_enr = {}
+            enr_dict = build_job_enrichment(
+                company_name=existing.company_name,
+                title=existing.title,
+                jd_raw=existing.jd_raw,
+                salary_text=existing.salary_text,
+                date_posted=existing.date_posted,
+                discovered_at=existing.discovered_at,
+                existing=prev_enr if isinstance(prev_enr, dict) else {},
+                ai_verdict=prev_verdict,
+                cfg=pcfg,
+            )
             if changed:
                 score, details = score_job(
                     profile,
@@ -609,24 +709,15 @@ def ingest_postings(
                     primary_apply_kind=existing.primary_apply_kind or "board",
                     company_type=existing.company_type or "unknown",
                     existing_ai_verdict=prev_verdict,
+                    cfg=pcfg,
+                    comp_tier=str(enr_dict.get("comp_tier") or ""),
+                    est_25l_plus=bool(enr_dict.get("est_25l_plus")),
+                    embedding_sim=prev_emb_sim,
                 )
                 existing.match_score = score
                 existing.match_details_json = json.dumps(details)
                 existing.updated_at = now
-            try:
-                prev_enr = json.loads(existing.enrichment_json or "{}")
-            except (json.JSONDecodeError, TypeError):
-                prev_enr = {}
-            existing.enrichment_json = json.dumps(build_job_enrichment(
-                company_name=existing.company_name,
-                title=existing.title,
-                jd_raw=existing.jd_raw,
-                salary_text=existing.salary_text,
-                date_posted=existing.date_posted,
-                discovered_at=existing.discovered_at,
-                existing=prev_enr if isinstance(prev_enr, dict) else {},
-                ai_verdict=prev_verdict,
-            ))
+            existing.enrichment_json = json.dumps(enr_dict)
 
             session.add(existing)
             new_source = _attach_job_source(
@@ -649,6 +740,16 @@ def ingest_postings(
                 skipped_duplicates += 1
             continue
 
+        enr_preview = build_job_enrichment(
+            company_name=raw.company_name.strip(),
+            title=clean_title,
+            jd_raw=raw.jd_raw.strip(),
+            salary_text=raw.salary_text.strip(),
+            date_posted=raw.date_posted,
+            discovered_at=now,
+            location_confidence=raw.location_confidence,
+            cfg=pcfg,
+        )
         score, details = score_job(
             profile,
             company_name=raw.company_name,
@@ -660,6 +761,9 @@ def ingest_postings(
             date_posted=raw.date_posted,
             primary_apply_kind=raw.primary_apply_kind,
             company_type=comp_type,
+            cfg=pcfg,
+            comp_tier=str(enr_preview.get("comp_tier") or ""),
+            est_25l_plus=bool(enr_preview.get("est_25l_plus")),
         )
         if exclude_blocked and (details.get("blocked") or comp_type == "service"):
             filtered_out += 1
@@ -687,7 +791,7 @@ def ingest_postings(
                         location_raw=raw.location,
                     )
                 continue
-            go_keep = is_go_role(raw.title, raw.jd_raw)
+            go_keep = is_go_role(raw.title, raw.jd_raw, cfg=pcfg)
             if comp_type == "service":
                 filtered_out += 1
                 if collector:
@@ -701,22 +805,24 @@ def ingest_postings(
                     )
                 continue
             if not go_keep:
-                bad_jd, _bad_msg, bad_code = hard_mismatch_code(raw.title, raw.jd_raw)
+                bad_jd, bad_msg, bad_code = hard_mismatch_code(raw.title, raw.jd_raw, cfg=pcfg)
                 if bad_jd:
                     filtered_out += 1
                     if collector:
+                        eff_code = bad_code or "hard_mismatch_jd"
                         collector.add(
-                            bad_code or "hard_mismatch_jd",
+                            eff_code,
                             company_name=raw.company_name,
                             external_id=raw.external_id,
                             url=canon_apply,
                             title_raw=raw.title,
                             location_raw=raw.location,
+                            match_snippet=_extract_match_snippet(eff_code, bad_msg, raw.title, raw.jd_raw),
                         )
                     continue
             if profile and any(k in (profile.preferred_locations_json or "").lower() for k in ("bengaluru", "bangalore")):
                 if raw.location:
-                    loc_ok, detected_conf = evaluate_location_match(raw.location, raw.jd_raw)
+                    loc_ok, detected_conf = evaluate_location_match(raw.location, raw.jd_raw, cfg=pcfg)
                     if not loc_ok:
                         filtered_out += 1
                         if collector:
@@ -731,7 +837,7 @@ def ingest_postings(
                         continue
                     loc_conf = loc_conf or detected_conf
 
-        enr = build_job_enrichment(
+        enr = enr_preview if loc_conf == raw.location_confidence else build_job_enrichment(
             company_name=raw.company_name.strip(),
             title=clean_title,
             jd_raw=raw.jd_raw.strip(),
@@ -739,7 +845,9 @@ def ingest_postings(
             date_posted=raw.date_posted,
             discovered_at=now,
             location_confidence=loc_conf,
+            cfg=pcfg,
         )
+        sal_min_f, sal_max_f, sal_cur = parse_salary_range(raw.salary_text)
         job = Job(
             company_id=watch_co.id if watch_co else None,
             company_name=raw.company_name.strip(),
@@ -747,6 +855,9 @@ def ingest_postings(
             location=norm_location,
             work_mode=work_mode,
             salary_text=raw.salary_text.strip(),
+            salary_min=int(round(sal_min_f)) if sal_min_f is not None else None,
+            salary_max=int(round(sal_max_f)) if sal_max_f is not None else None,
+            salary_currency=sal_cur,
             canonical_url=canon_apply,
             apply_url=canon_apply,
             dedup_hash=city_hash if city_token else dedup_hash,

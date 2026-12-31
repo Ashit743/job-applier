@@ -168,20 +168,42 @@ def build_source_coverage_report(
 
     queries = session.exec(select(SavedQuery)).all()
     workday_q = [q for q in queries if q.provider == "serpapi_workday"]
-    xray_blob = " ".join((q.query or "").lower() for q in workday_q)
-    xray_fallback: list[dict[str, Any]] = []
+    # Only count valid site:-scoped X-Ray queries; ignore broken rows lacking site:.
+    valid_workday_q = [q for q in workday_q if "site:" in (q.query or "").lower()]
+    invalid_workday_q = [q for q in workday_q if "site:" not in (q.query or "").lower()]
+    enabled_blob = " ".join((q.query or "").lower() for q in valid_workday_q if q.enabled)
+    disabled_blob = " ".join((q.query or "").lower() for q in valid_workday_q if not q.enabled)
+    short_brands = {"bt", "ge", "hp", "3m"}
+    stop_tokens = {"the", "and", "for", "india", "global", "group", "limited", "pvt", "ltd"}
+    xray_enabled: list[dict[str, Any]] = []
+    xray_disabled_valid: list[dict[str, Any]] = []
     unresolved_alert_only: list[dict[str, Any]] = []
     for row in alert_only_list:
-        tokens = [t for t in re_tokens(str(row["company_name"])) if len(t) >= 3 and t not in {"the", "and", "for", "india", "pvt", "ltd"}]
-        documented = bool(tokens) and any(
-            re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", xray_blob)
+        tokens = [
+            t
+            for t in re_tokens(str(row["company_name"]))
+            if (len(t) >= 3 or t in short_brands) and t not in stop_tokens
+        ]
+        hit_enabled = bool(tokens) and any(
+            re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", enabled_blob)
             for tok in tokens
         )
-        item = {**row, "xray_fallback": documented}
-        if documented:
-            xray_fallback.append(item)
+        hit_disabled = (not hit_enabled) and bool(tokens) and any(
+            re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", disabled_blob)
+            for tok in tokens
+        )
+        item = {
+            **row,
+            "xray_fallback": hit_enabled or hit_disabled,
+            "xray_status": "xray_enabled" if hit_enabled else ("xray_disabled_valid" if hit_disabled else "alert_only_unresolved"),
+        }
+        if hit_enabled:
+            xray_enabled.append(item)
+        elif hit_disabled:
+            xray_disabled_valid.append(item)
         else:
             unresolved_alert_only.append(item)
+    xray_fallback = xray_enabled + xray_disabled_valid
 
     return {
         "watchlisted_companies": len(watchlisted),
@@ -198,7 +220,11 @@ def build_source_coverage_report(
         "csv_direct_ats_missing": leftover_csv,
         "csv_direct_ats_missing_count": len(leftover_csv),
         "workday_xray_queries": len(workday_q),
-        "workday_xray_enabled": sum(1 for q in workday_q if q.enabled),
+        "workday_xray_enabled": sum(1 for q in valid_workday_q if q.enabled),
+        "workday_xray_valid_queries": len(valid_workday_q),
+        "workday_xray_invalid_queries": len(invalid_workday_q),
+        "xray_enabled": xray_enabled,
+        "xray_disabled_valid": xray_disabled_valid,
         "alert_only_xray_fallback": xray_fallback,
         "alert_only_unresolved": unresolved_alert_only,
         "alert_only_unresolved_count": len(unresolved_alert_only),

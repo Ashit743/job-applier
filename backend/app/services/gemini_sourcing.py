@@ -72,7 +72,63 @@ def gemini_status() -> dict[str, Any]:
     }
 
 
-GEMINI_PROMPT_VERSION = "v2_rubric"
+GEMINI_PROMPT_VERSION = "v3_rubric"
+
+_VALID_LEVEL_INFERRED = frozenset({
+    "junior", "mid_sde2", "senior_5_6y", "overlevel_7plus_staff", "lead_mgr", "unknown",
+})
+_PY_OR_NODE_ACCEPTED_RE = re.compile(
+    r"\b(?:python|fastapi|django|flask|node(?:\.js|js)?|fastify|express(?:\.js)?)\b",
+    re.I,
+)
+_GO_TOKEN_RE = re.compile(r"\bgo(?:lang)?\b", re.I)
+
+
+def _truncate_jd_for_prompt(title: str, jd_clean: str, max_chars: int = 6000) -> str:
+    """Smart JD truncation: keep title, first 1500c, extracted qualifications section, and last 800c."""
+    if len(jd_clean) <= max_chars:
+        return jd_clean
+    from .scoring import extract_requirements_section
+
+    head = jd_clean[:1500]
+    req_sec = extract_requirements_section(jd_clean)
+    tail = jd_clean[-800:] if len(jd_clean) > 2300 else ""
+    parts: list[str] = [head]
+    if req_sec and req_sec.strip() not in head:
+        parts.append("\n[...QUALIFICATIONS / REQUIREMENTS SECTION...]\n" + req_sec[: max(1500, max_chars - 2400)])
+    if tail and tail.strip() not in parts[-1] and tail.strip() not in head:
+        parts.append("\n[...END OF JD...]\n" + tail)
+    combined = "\n".join(parts)
+    return combined[:max_chars]
+
+
+def classify_go_stack_track(
+    title: str,
+    jd_raw: str,
+    primary_lang: str,
+    apply_timing: str,
+    *,
+    cfg: "PersonalConfig | None" = None,
+) -> str:
+    """Classify a role as 'go_primary', 'dual_stack_python_go', or 'core' using scoring.is_go_role()."""
+    from .scoring import extract_requirements_section, is_go_role
+
+    pl = (primary_lang or "").strip()
+    pl_has_go = bool(_GO_TOKEN_RE.search(pl))
+    pl_has_core = bool(_PY_OR_NODE_ACCEPTED_RE.search(pl))
+    # Explicit Go-only primary language (e.g. "Go", "Golang", "Go/Rust", "Go/Java")
+    if pl_has_go and not pl_has_core:
+        return "go_primary"
+
+    go_flagged = is_go_role(title, jd_raw, {"primary_backend_lang": pl}, cfg=cfg)
+    if not go_flagged and apply_timing != "future_go_track":
+        return "core"
+
+    # Distinguish dual-stack roles where Python or Node.js backend is genuinely accepted alongside Go.
+    req_low = extract_requirements_section(jd_raw).lower()
+    if pl_has_core or bool(_PY_OR_NODE_ACCEPTED_RE.search(f"{title}\n{req_low}")):
+        return "dual_stack_python_go"
+    return "go_primary"
 
 
 def _truncate_word_boundary(text: str, max_len: int = 240) -> str:
@@ -142,12 +198,16 @@ def verify_job_with_gemini(
         else ""
     )
 
+    jd_prompt_slice = _truncate_jd_for_prompt(job.title, jd_clean, max_chars=6000)
     model = get_gemini_model()
     prompt = f"""You are a strict technical recruiter auditing a job posting for this candidate.
 Return ONLY valid JSON with exact keys:
 - "min_yoe": integer or null (overall minimum years of experience required, NOT a sub-skill)
 - "max_yoe": integer or null
-- "primary_backend_lang": string (e.g. "Node.js/TypeScript", "Python", "Java/Spring Boot", "Go", "C++", "Rust", "None/Frontend", "Hardware/Embedded")
+- "yoe_evidence_quote": string (verbatim quote <=160 chars proving min_yoe/max_yoe, or empty string if none)
+- "level_inferred": string (EXACTLY one of "junior", "mid_sde2", "senior_5_6y", "overlevel_7plus_staff", "lead_mgr", "unknown")
+- "is_remote_india_eligible": boolean or null (true if explicitly India-remote eligible, false if restricted outside India/non-BLR onsite, null if unstated)
+- "primary_backend_lang": string (e.g. "Node.js/TypeScript", "Python", "Python/Go", "Java/Spring Boot", "Go", "C++", "Rust", "None/Frontend", "Hardware/Embedded")
 - "role_track": string (e.g. "Backend SWE", "Full Stack", "Data Eng", "DevOps/Infra", "Security/IAM", "ML/AI", "QA/SDET", "Product Manager", "Hardware")
 - "is_true_match": boolean
 - "fit_score": integer 0-100
@@ -164,7 +224,7 @@ Return ONLY valid JSON with exact keys:
 - "work_mode": string (EXACTLY one of "remote", "hybrid", "onsite", "unknown")
 - "comp_hint": string (salary/equity/ESOP clues mentioned in JD, or empty string)
 - "must_have_skills": array of up to 5 short strings (key non-negotiable skills from Qualifications)
-- "dealbreakers": array of up to 3 short strings (real blockers like "Go required", "24x7 pager", "immediate joiner", or empty array)
+- "dealbreakers": array of up to 3 short strings (real blockers like "Go required", "Mobile-first Flutter/RN", "System Test/Benchmarking", "24x7 pager", "immediate joiner", or empty array)
 - "best_resume_story": string (pick the ONE best matching candidate highlight from the candidate's profile/resume, or empty string)
 - "company_category": string (EXACTLY one of "gcc", "established_product", "early_startup", "service", "unknown" — infer from the JD's company description)
 - "company_category_confidence": string (EXACTLY one of "high", "medium", "low")
@@ -176,8 +236,11 @@ CANDIDATE RULES (STRICT, derived from Profile & Config):
 - Reject over-level titles such as Developer III, Backend Developer III, SDE III, SDE 3, Staff, Principal, Architect, LMTS, Engineering Manager, or SDM unless clearly scoped as SWE II / mid-level 2-6y.
 - Primary skills from Profile: {skills_str}.
 {"- Python backend roles (FastAPI, Django, Flask, or general Python SDE/Backend Engineer) ARE FULLY ACCEPTABLE — do NOT reject a Python backend role just because primary production language is Node.js! Only reject Python roles if they are Data Engineer, ETL, Spark/Databricks, MLOps, or ML/Data Science." if has_node_python_profile else ""}
-- Future-track ({future_skills}) primary-language roles: STILL set is_true_match=false (no production experience yet) and primary_backend_lang="Go", BUT set apply_timing="future_go_track" and reject_reason="Go/Golang primary stack (kept for Future Go Track)". NEVER mark a Go-primary role as is_true_match=true!
-- Reject non-matching primary backend languages (Java/Spring Boot backend even if TS/React frontend, Rust-only, C++/systems), AUTOSAR/embedded, silicon/hardware, factory automation, pure IAM/crypto/AppSec specialist roles, docs sites, Salesforce Apex, Product Manager, QA/SDET, DevOps/Terraform-only, Staff/Principal/Architect/LMTS.
+- Future-track ({future_skills}) rule: If Go/Golang is the ONLY/primary required backend language (without Python or Node.js/TypeScript backend accepted), set is_true_match=false, primary_backend_lang="Go", apply_timing="future_go_track", and reject_reason="Go/Golang primary stack (kept for Future Go Track)". If Python or Node.js backend IS genuinely accepted alongside Go (e.g. "Python or Go"), label primary_backend_lang="Python/Go" (or "Node.js/Go") and evaluate fairly!
+- IAM / Security SaaS nuance: Building OAuth, OIDC, or SSO APIs/integrations in Node.js/TypeScript/Python at an IAM or Security SaaS company (e.g. Okta, Auth0, Ping) is a VALID Backend/Full-Stack role — do NOT reject just because the company is in Identity/Security! Reject ONLY applied cryptography, X.509/PKI internals, AppSec/pentesting, threat research, or pure IAM security-specialist roles.
+- Mobile-first Fullstack reject: Reject full-stack roles where Flutter, React Native, iOS, or Android is required as a primary front-end/mobile focus.
+- System Test / Benchmarking reject: Reject System Test Infrastructure, QA/SDET automation frameworks, and performance-benchmarking-only roles.
+- Reject non-matching primary backend languages (Java/Spring Boot backend even if TS/React frontend, Rust-only, C++/systems), AUTOSAR/embedded, silicon/hardware, factory automation, docs sites, Salesforce Apex, Product Manager, DevOps/Terraform-only, Staff/Principal/Architect/LMTS.
 - Preferred location: {loc_str}.
 - Company preference: established product company or GCC (flag agencies/IT services/staffing and early-stage unknown).
 - Set apply_timing="apply_9am_ist" when is_true_match=true and (min_yoe is null or min_yoe < {stretch_yoe}); "referral_first" when is_true_match=true and min_yoe == {stretch_yoe}.
@@ -188,7 +251,7 @@ Title: {job.title}
 Location: {job.location}
 Salary: {job.salary_text or "Not listed"}
 JD:
-{jd_clean[:6000]}
+{jd_prompt_slice}
 """
 
     url_tmpl = "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
@@ -244,13 +307,16 @@ JD:
         if parsed.get("apply_timing") in {"apply_9am_ist", "referral_first", "future_go_track", "skip"}
         else ""
     )
+    raw_level = str(parsed.get("level_inferred") or "unknown").strip().lower()
+    level_inferred = raw_level if raw_level in _VALID_LEVEL_INFERRED else "unknown"
+    raw_rem_in = parsed.get("is_remote_india_eligible")
+    is_remote_india_eligible = raw_rem_in if isinstance(raw_rem_in, bool) else None
+    yoe_evidence_quote = str(parsed.get("yoe_evidence_quote") or "")[:180].strip()
+
     is_true_match = bool(parsed.get("is_true_match", False))
     reject_reason = str(parsed.get("reject_reason") or "")
-    is_go_track = (
-        apply_timing == "future_go_track"
-        or bool(re.match(r"^(?:go|golang)(?:\s|$|/|,|\()", primary_lang.strip(), re.I))
-    )
-    if is_go_track:
+    stack_track = classify_go_stack_track(job.title, jd_clean, primary_lang, apply_timing, cfg=cfg)
+    if stack_track == "go_primary":
         is_true_match = False
         apply_timing = "future_go_track"
         if not reject_reason:
@@ -258,7 +324,11 @@ JD:
     verdict_dict: dict[str, Any] = {
         "min_yoe": parsed.get("min_yoe"),
         "max_yoe": parsed.get("max_yoe"),
+        "yoe_evidence_quote": yoe_evidence_quote,
+        "level_inferred": level_inferred,
+        "is_remote_india_eligible": is_remote_india_eligible,
         "primary_backend_lang": primary_lang,
+        "stack_track": stack_track,
         "role_track": str(parsed.get("role_track") or ""),
         "is_true_match": is_true_match,
         "fit_score": fit_score,
@@ -299,7 +369,6 @@ def apply_gemini_company_category(
     from .classifier import classify_company, get_classifier_overrides
     from .company_catalog import record_detected_company, refresh_company_catalog_cache
     from .company_intel import canonicalize_company_name
-    from .scoring import score_job
 
     cat = str(verdict.get("company_category") or "").strip().lower()
     conf = str(verdict.get("company_category_confidence") or "").strip().lower()
@@ -342,23 +411,23 @@ def apply_gemini_company_category(
 
     if cat == "service" and job.company_type == "service":
         # Immediately rescore cleanly so the service-company cap takes effect without deactivating tracked rows.
+        from .app_config import get_personal_config
+        from .scoring import score_job_record
+
         try:
             existing_meta = json.loads(job.match_details_json or "{}")
             existing_av = existing_meta.get("ai_verdict") if isinstance(existing_meta, dict) else None
         except (json.JSONDecodeError, TypeError):
             existing_av = None
+        try:
+            eff_cfg = get_personal_config(session)
+        except Exception:
+            eff_cfg = None
         eff_av = verdict if (isinstance(verdict, dict) and "is_true_match" in verdict) else existing_av
-        score, details = score_job(
+        score, details = score_job_record(
+            job,
             profile,
-            company_name=job.company_name,
-            title=job.title,
-            location=job.location,
-            work_mode=job.work_mode,
-            jd_raw=job.jd_raw,
-            salary_text=job.salary_text,
-            date_posted=job.date_posted,
-            primary_apply_kind=job.primary_apply_kind or "board",
-            company_type="service",
+            cfg=eff_cfg,
             existing_ai_verdict=eff_av if isinstance(eff_av, dict) else None,
         )
         job.match_score = score
@@ -429,7 +498,7 @@ def search_jobs_with_gemini(
             location=location,
             apply_url=uri,
             source_url=uri,
-            jd_raw="Discovered via Gemini Google Search grounding — open URL & enrich full JD with extension.",
+            jd_raw="Discovered via Gemini Google Search grounding — open URL & paste/enrich full JD.",
             ats_type=ats,
             primary_apply_kind="direct_ats" if ats != "linkedin" else "board",
         ))

@@ -1,46 +1,48 @@
 ---
-description: RoleSignal repository memory — stack, ownership, and invariants on current main
+description: RoleSignal repository memory — stack, ownership, and invariants
 alwaysApply: true
 ---
 
-# RoleSignal (job-applier)
+# RoleSignal (job-applier) — v0.3.0
 
-Local-first job discovery and application tracker for one Bengaluru Backend / Full-Stack SDE II profile: Node.js / TypeScript primary, Python backend allowed, Go kept on a Go Track badge, healthcare is badge-only (zero score delta), target ₹25 LPA+ product companies and GCCs, 2–6y with 6y shown as Stretch, hard ceiling at 7y.
+Local-first job discovery and application tracker for one Bengaluru Backend / Full-Stack SDE II profile: Node.js / TypeScript primary, Python backend allowed, Go on Go Track badge, healthcare badge-only (zero delta), target ₹25 LPA+ product & GCCs, 2–6y (6y Stretch), hard ceiling 7y.
 
-`main` is Architecture v2 (`5e838b6`, PR #1). Product name in the README is RoleSignal.
+## Runtime & Launchers
 
-## Runtime
+- UI: React + TS + Vite (`127.0.0.1:5173`). Routes: Focus (`MAX_FOCUS_ROLES=5`, `MAX_PER_COMPANY=1`), Pipeline, Applications (list/board/contacts; incl. `referral_requested` "Asked for Referral" stage & `Application.channel`), Settings, Insights. Sync progress via SSE `GET /api/events` (polling fallback).
+- FastAPI (`:8000`, `0.3.0`) is the **only SQLite writer** (`backend/data/job_applier.db`, WAL). Owns scoring (`SCORING_VERSION="6.0"` / `v6`), company catalog, Gmail OAuth, SerpApi/JSearch, Gemini, outbox, Kafka consumer, and TTL pruning (`raw_event_ttl_days=3`, `outbox_events=7d`, `processed_events=14d`).
+- Go fetcher (`:8090`, `services/fetcher-go`) is stateless (no DB/LLM/Gmail). **Go is primary for future adapters**; Python fetchers stay for tests/parity.
+- Launchers (`start.ps1`, `start.sh`) default to **`go_http`** (zero Docker, `<10s` startup; 3 WT tabs on Windows, `/healthz`). Opt-in **`go_kafka`** via `-Mode kafka` / `--mode kafka` / `FETCH_BACKEND=go_kafka` (Redpanda `:19092`, Console `:8080`, 4 tabs, uvicorn without `--reload`, `/readyz`). Opt-in **`python`** via `-Mode python` / `FETCH_BACKEND=python` (pinned by pytest). Explicit `-Mode`/`--mode` overrides `FETCH_BACKEND`. Zero silent fallback (`fallback=None` in `sync_dispatcher.py`).
+- `stop.ps1` / `stop.sh` work cleanly in both `go_http` (no Docker needed) and `go_kafka` modes.
 
-- UI: React + TypeScript + Vite at `127.0.0.1:5173`. Routes: Focus, Pipeline, Applications (list/board/contacts), Settings (sources, watchlist, profile, rules, blocklist, regex, quotas), Insights. Legacy hashes redirect. Sync progress is SSE `GET /api/events` via `SyncContext`, with polling fallback.
-- Python FastAPI at `:8000` is the only SQLite writer (`backend/data/job_applier.db`, WAL). It owns scoring, company catalog, Gmail OAuth, SerpApi/JSearch, Gemini, the transactional outbox, and the Kafka consumer.
-- Go fetcher at `:8090` (`services/fetcher-go`) is stateless: no database, no LLM keys, no Gmail tokens. It fetches ATS boards and enterprise portals.
-- Redpanda `:19092` and Console `:8080`. Topics: `sync.requested` (3p, key `target.host`), `jobs.raw` (3p, key company), `fetch.events` (1p, key `run_id`), `jobs.dlq` (1p).
+## Sources & ML Policy
 
-Launchers (`start.ps1`, `start.sh`) default to `FETCH_BACKEND=go_kafka` and refuse `python` and `go_http`. On Windows, `start.ps1` opens a single Windows Terminal window with 4 titled tabs (`Go Fetcher`, `FastAPI`, `Vite UI`, `Redpanda`; pass `-NoTabs` to opt out). `get_fetch_backend()` also defaults to `go_kafka`, while the Python process still accepts `python` and `go_http` if started directly (tests pin `FETCH_BACKEND=python`). No automatic Python fallback exists (`sync_dispatcher.py` hardcodes `fallback=None`; there is no `GO_FETCHER_FALLBACK` env var). In `go_kafka`, uvicorn runs without `--reload` so a restart cannot spawn a second Kafka consumer.
-
-`HANDOFF.md` is a chronological log through 2026-12-27; early sections describe the pre-v2 monolith. Launchers, README, and Architecture v2 docs all describe `go_kafka` as the runtime default. Tests pin `FETCH_BACKEND=python` in `backend/tests/conftest.py`.
+- Direct free sources: watchlisted ATS boards + **`56` official enterprise portals** (never hardcode volatile DB/job/application counts in docs).
+- Cold-board policy: auto-demote `roles_matched_ever == 0` watchlisted boards to `weekly` after `>=3` clean syncs. `jibe_official` and `atlassian_careers` are disabled in active syncs.
+- Frozen ML: `embeddings.py` & `reranker.py` stay frozen until `>=150` decisions / `>=25` outcomes.
 
 ## Where code lives
 
-- Routers stay eight: `analytics`, `applications`, `companies`, `config`, `contacts`, `jobs`, `profile`, `sourcing`. Do not split them into services.
+- 8 routers: `analytics`, `applications`, `companies`, `config`, `contacts`, `jobs`, `profile`, `sourcing` (do not split).
 - Fetch seam: `backend/app/services/sync_dispatcher.py`, `kafka_events.py`, `kafka_consumer.py`, `on_demand_sync.py`.
 - Wire contracts: `contracts/v1/*.schema.json`, `backend/app/contracts.py`, `services/fetcher-go/internal/contracts`.
 - Go adapters: `internal/ats`, `enterprise`, `enricher`, `jsonld`, `safenet`, `limiter`, `kafkaworker`.
-- Pipeline, sourcing, and settings UI live in `frontend/src/components/` and `frontend/src/hooks/`, not only in `pages/`.
+- Archived history (read-only): `docs/archive/HANDOFF.md`, `docs/archive/plan.md`. Current truth: `README.md`, `docs/ARCHITECTURE_V2.md`.
 
 ## Invariants
 
 - Manual On-Demand Sync only. No CRON.
-- Do not scrape LinkedIn, Indeed, Naukri, Instahyre, Wellfound, or Cutshort, and do not poll `*.myworkdayjobs.com`.
-- Keep SSRF checks on every hop (`safe_http_get` in Python, `net.Dialer.Control` in Go) and `NEVER_FETCH_HOSTS`.
-- Gemini stays at `<=11 RPM` through the shared slot, including tailoring. Skip JDs under 300 characters.
-- Go must not open SQLite. One writer only.
-- Never commit `backend/.env`, `gmail_token.json`, `job_applier.db`, resumes, snapshots, or `fetcher` binaries. Stop the app before copying the live DB so the WAL is checkpointed.
-- Phase tests use in-memory SQLite (`backend/tests/conftest.py`). Do not point them at the live database.
-- The Chrome extension is gone. Autofill is Simplify. Leftover clipper routes exist for tests.
+- No scraping (LinkedIn, Indeed, Naukri, Instahyre, Wellfound, Cutshort) and no `*.myworkdayjobs.com` polling.
+- SSRF checks on every hop (`safe_http_get` in Python, `net.Dialer.Control` in Go) + `NEVER_FETCH_HOSTS`.
+- Gemini `<=11 RPM` (`>=5.2s` gap) via shared slot (`gemini_sourcing.py`), including tailoring. Skip JDs `<300` chars.
+- Go must never open SQLite. Single writer only.
+- Chrome extension removed `2026-12-27`; autofill is **Simplify** (optional `ALLOWED_EXTENSION_ID` CORS regex in `config.py` inert unless set).
+- Never commit `backend/.env`, `gmail_token.json`, `job_applier.db`, resumes, snapshots, or `fetcher` binaries.
+- Phase tests use isolated SQLite (`backend/tests/conftest.py`, `FETCH_BACKEND=python`).
 
 ```powershell
-.\start.ps1
+.\start.ps1                # default go_http (no Docker)
+.\start.ps1 -Mode kafka    # optional Redpanda/Kafka
 .\stop.ps1
 cd backend; .\.venv\Scripts\python.exe -m pytest -q
 cd services\fetcher-go; go test -count=1 ./...

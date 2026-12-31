@@ -25,7 +25,7 @@ export function RuntimeDefaultsCard({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
         <h3 className="card-title" style={{ margin: 0 }}>Runtime Defaults (SQLite)</h3>
         <button type="button" className="btn btn-sm" style={{ minHeight: 28 }} onClick={onOpenVault}>
-          Profile &amp; Resumes
+          Edit in Profile &amp; Resumes →
         </button>
       </div>
       <div className="field-grid">

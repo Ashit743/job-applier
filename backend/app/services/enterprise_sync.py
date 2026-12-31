@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import logging
 import random
+import re
 import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -42,6 +43,65 @@ HEADERS = {
 }
 
 ENG_KEEP_KW = ENG_TITLE_KEYWORDS
+
+# Canonical registry of all 23 Phenom official widget bases (shared with jd_enricher.py).
+PHENOM_BASES: dict[str, str] = {
+    "cisco": "https://careers.cisco.com",
+    "adobe": "https://careers.adobe.com",
+    "ge healthcare": "https://careers.gehealthcare.com",
+    "mastercard": "https://careers.mastercard.com",
+    "hpe": "https://careers.hpe.com",
+    "philips": "https://www.careers.philips.com",
+    "evernorth": "https://jobs.thecignagroup.com",
+    "merck kgaa": "https://careers.merckgroup.com",
+    "danaher": "https://jobs.danaher.com",
+    "gsk": "https://jobs.gsk.com",
+    "thermo fisher": "https://jobs.thermofisher.com",
+    "eli lilly": "https://careers.lilly.com",
+    "roche": "https://careers.roche.com",
+    "athenahealth": "https://careers.athenahealth.com",
+    "state street": "https://careers.statestreet.com",
+    "baker hughes": "https://careers.bakerhughes.com",
+    "ge aerospace": "https://careers.geaerospace.com",
+    "abb": "https://careers.abb",
+    "ebay": "https://jobs.ebayinc.com",
+    "wex": "https://careers.wexinc.com",
+    "idfc first bank": "https://careers.idfcfirst.bank.in",
+    "ecolab": "https://jobs.ecolab.com",
+    "siemens healthineers": "https://careers.siemens-healthineers.com",
+}
+
+# Disabled/retired portals documented explicitly for auditability (never polled).
+DISABLED_ENTERPRISE_PORTALS: tuple[dict[str, str], ...] = (
+    {"key": "jibe_official", "company_name": "Booking.com", "reason": "retired DNS/404"},
+    {"key": "jibe_official", "company_name": "Schneider Electric", "reason": "95.7% error / careers.se.com timeouts (Workday)"},
+    {"key": "atlassian_careers", "company_name": "Atlassian", "reason": "14 runs / 0 fetched"},
+)
+
+_SITEMAP_JOB_PATH_RE = re.compile(r"/(jobs?|careers?|openings?|positions?|roles?|vacanc)/", re.IGNORECASE)
+_INDIA_WORD_RE = re.compile(r"(?<![a-z])india(?![a-z])", re.IGNORECASE)
+
+
+def _sanitize_redirect_location(raw: str | None) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return "(empty)"
+    parts = urlsplit(s)
+    if parts.scheme or parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}{parts.path}"[:240]
+    return s[:240]
+
+
+class OracleRedirectError(RuntimeError):
+    """Raised when Oracle Recruiting Cloud returns 3xx SSO/WAF redirect (never followed)."""
+
+    error_type = "redirect_302"
+
+    def __init__(self, status_code: int, location: str, host: str) -> None:
+        self.status_code = status_code
+        self.location = _sanitize_redirect_location(location)
+        self.host = host
+        super().__init__(f"{host} returned HTTP {status_code} (redirect_302 -> {self.location})")
 
 
 def _is_eng_title(title: str, *, cfg: "PersonalConfig | None" = None) -> bool:
@@ -101,8 +161,55 @@ def _run_portal_wrapper(
             postings, raw_fetched = fetcher(collector)
         except TypeError:
             postings, raw_fetched = fetcher()
+    except OracleRedirectError as exc:
+        msg = f"{company_name} portal returned HTTP {exc.status_code} (redirect_302 -> {exc.location})."
+        record_sync_run(
+            session,
+            source_name=portal_key,
+            company_name=company_name,
+            status="error",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            error=msg,
+            page_logs_json=collector.page_logs_json(),
+        )
+        return {
+            "portal": portal_key,
+            "company_name": company_name,
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "error_type": "redirect_302",
+            "error": msg,
+        }
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
+        if 300 <= code < 400:
+            safe_loc = _sanitize_redirect_location(exc.response.headers.get("location"))
+            logger.warning(
+                "Enterprise portal redirect",
+                extra={"source": portal_key, "company": company_name, "host": host, "status_code": code, "location": safe_loc},
+            )
+            msg = f"{company_name} portal returned HTTP {code} (redirect_302 -> {safe_loc})."
+            record_sync_run(
+                session,
+                source_name=portal_key,
+                company_name=company_name,
+                status="error",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                error=msg,
+                page_logs_json=collector.page_logs_json(),
+            )
+            return {
+                "portal": portal_key,
+                "company_name": company_name,
+                "fetched": 0,
+                "added": 0,
+                "merged": 0,
+                "filtered_out": 0,
+                "error_type": "redirect_302",
+                "error": msg,
+            }
         if code in (429, 403):
             ra_raw = (exc.response.headers.get("retry-after") or "").strip()
             cd_hours = 6
@@ -442,11 +549,15 @@ def _fetch_phenom(
     country_india: bool = False,
     max_jobs: int = 100,
     max_total: int = 1000,
+    known_urls: set[str] | None = None,
+    known_ids: set[str] | None = None,
     collector: RejectionCollector | None = None,
     cfg: "PersonalConfig | None" = None,
 ) -> tuple[list[RawJobPosting], int]:
     out: list[RawJobPosting] = []
     seen_seqs: set[str] = set()
+    known_url_set = set(known_urls or ())
+    known_id_set = set(known_ids or ())
     total_seen = 0
     total_hits: int | None = None
     stop_reason = "cap_reached"
@@ -518,8 +629,16 @@ def _fetch_phenom(
                     continue
                 skills = ", ".join(str(s) for s in (j.get("ml_skills") or [])[:25])
                 jd = f"{teaser}\n\nSkills: {skills}".strip() if skills else teaser
-                # Fetch full real JD BEFORE ingest so C++/Java/Go/QA/7+y roles never pollute the DB!
-                if seq and details_fetched < max_details:
+                req_id = str(j.get("reqId") or j.get("jobId") or "").strip()
+                apply_base = apply_url.split("?", 1)[0]
+                skip_detail = (
+                    (seq and seq in known_id_set)
+                    or (req_id and req_id in known_id_set)
+                    or apply_url in known_url_set
+                    or apply_base in known_url_set
+                )
+                # Fetch full real JD BEFORE ingest (skipping already-known postings on repeat syncs).
+                if seq and not skip_detail and details_fetched < max_details:
                     try:
                         rd = c.post(
                             f"{base_url.rstrip('/')}/widgets",
@@ -576,19 +695,25 @@ def _fetch_eightfold_pcsx(
     base_url: str,
     domain: str,
     *,
+    query: str | None = None,
     num: int = 100,
     max_pages: int = 10,
     page_size: int = 10,
     max_details: int = 16,
+    known_urls: set[str] | None = None,
+    known_ids: set[str] | None = None,
     client_override: httpx.Client | None = None,
     sleep_fn=time.sleep,
     collector: RejectionCollector | None = None,
     cfg: "PersonalConfig | None" = None,
 ) -> tuple[list[RawJobPosting], int]:
-    """Fetch official Eightfold PCSX careers API with polite pagination (server caps page size at 10) + immediate 429 abort."""
+    """Fetch official Eightfold PCSX careers API with polite pagination (server caps page size at 10) + immediate 429/403 abort."""
     out: list[RawJobPosting] = []
     positions: list[dict[str, Any]] = []
     seen_pids: set[str] = set()
+    known_url_set = set(known_urls or ())
+    known_id_set = set(known_ids or ())
+    search_query = "software engineer" if query is None else query
     details_fetched = 0
     total_avail_seen: int | None = None
     stop_reason = "cap_reached"
@@ -605,17 +730,17 @@ def _fetch_eightfold_pcsx(
                 f"{base_url.rstrip('/')}/api/pcsx/search",
                 params={
                     "domain": domain,
-                    "query": "software engineer",
+                    "query": search_query,
                     "location": "Bengaluru, Karnataka, India",
                     "start": start,
                     "num": page_size,
                 },
             )
-            if r.status_code == 429:
-                stop_reason = "rate_limited_429"
+            if r.status_code in (429, 403):
+                stop_reason = "rate_limited_429" if r.status_code == 429 else "blocked_403"
                 if collector:
                     collector.finish_pagination(
-                        stop_reason="rate_limited_429",
+                        stop_reason=stop_reason,
                         total_available=total_avail_seen,
                         total_returned=len(positions),
                     )
@@ -682,9 +807,18 @@ def _fetch_eightfold_pcsx(
                 pos_url = f"{base_url.rstrip('/')}/careers/job/{pid}"
             dept = str(p.get("department") or "")
             jd = f"Official {company_name} Careers listing ({dept})."
-            # Politely pull full JD description for matching engineering titles (capped per portal)
-            if pid and _is_eng_title(title, cfg=cfg) and not is_hard_mismatch_jd(title, "", cfg=cfg)[0] and details_fetched < max_details:
+            ext_id = str(p.get("atsJobId") or p.get("displayJobId") or pid)
+            pos_base = pos_url.split("?", 1)[0]
+            skip_detail = (
+                (pid and pid in known_id_set)
+                or (ext_id and ext_id in known_id_set)
+                or (pos_url and (pos_url in known_url_set or pos_base in known_url_set))
+            )
+            # Politely pull full JD description for matching engineering titles (skipping already-known postings; paced 1.5-3.0s)
+            if pid and not skip_detail and _is_eng_title(title, cfg=cfg) and not is_hard_mismatch_jd(title, "", cfg=cfg)[0] and details_fetched < max_details:
                 try:
+                    if details_fetched > 0:
+                        sleep_fn(random.uniform(1.5, 3.0))
                     rd = safe_http_get(
                         c,
                         f"{base_url.rstrip('/')}/api/pcsx/position_details",
@@ -693,7 +827,7 @@ def _fetch_eightfold_pcsx(
                         use_retry=False,
                         source_name="eightfold_pcsx",
                     )
-                    if rd.status_code == 429:
+                    if rd.status_code in (429, 403):
                         rd.raise_for_status()
                     if rd.status_code == 200:
                         dd = rd.json().get("data") or {}
@@ -701,9 +835,8 @@ def _fetch_eightfold_pcsx(
                         if len(full) > 80:
                             jd = full
                     details_fetched += 1
-                    sleep_fn(0.25)
                 except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code == 429:
+                    if exc.response.status_code in (429, 403):
                         raise
                     logger.warning("Eightfold position_details fetch failed", extra={"source": "eightfold_pcsx", "company": company_name, "pid": pid, "error": str(exc)})
                 except httpx.HTTPError as exc:
@@ -711,7 +844,7 @@ def _fetch_eightfold_pcsx(
             wlo = str(p.get("workLocationOption") or "").lower()
             out.append(RawJobPosting(
                 source_name="eightfold_pcsx",
-                external_id=str(p.get("atsJobId") or p.get("displayJobId") or pid),
+                external_id=ext_id,
                 company_name=company_name,
                 title=title,
                 location="Bengaluru, India" if loc_conf == "exact" else matched_loc,
@@ -828,19 +961,23 @@ def _fetch_oracle_cloud(
     *,
     location_filter: str = "India",
     max_details: int = 16,
+    known_urls: set[str] | None = None,
+    known_ids: set[str] | None = None,
     collector: RejectionCollector | None = None,
     cfg: "PersonalConfig | None" = None,
 ) -> tuple[list[RawJobPosting], int]:
-    """Query Oracle Recruiting Cloud by keyword='Software' + location='India' (keyword='Bengaluru' missed SWE roles)."""
+    """Query Oracle Recruiting Cloud by keyword='Software' + location='India' (never follows 3xx SSO redirects)."""
     out: list[RawJobPosting] = []
     seen_ids: set[str] = set()
+    known_url_set = set(known_urls or ())
+    known_id_set = set(known_ids or ())
     total_seen = 0
     details_fetched = 0
     search_kw = keyword if keyword.lower() not in {"bengaluru", "bangalore"} else "Software"
     max_pages = 10  # Up to 500 requisitions per Oracle Cloud tenant (stops early via TotalJobsCount!)
     total_count_seen: int | None = None
     stop_reason = "cap_reached"
-    with httpx.Client(timeout=18.0, headers=HEADERS) as c:
+    with httpx.Client(timeout=18.0, follow_redirects=False, headers=HEADERS) as c:
         for page_idx in range(max_pages):
             offset = page_idx * 50
             if page_idx > 0:
@@ -852,6 +989,14 @@ def _fetch_oracle_cloud(
                 f"keyword={search_kw},location={location_filter}"
             )
             r = http_request_with_retry(c, "GET", url, max_retries=2, source_name="oracle_cloud")
+            if 300 <= r.status_code < 400:
+                raw_loc = r.headers.get("location") or ""
+                safe_loc = _sanitize_redirect_location(raw_loc)
+                logger.warning(
+                    "Oracle Cloud returned redirect (not followed)",
+                    extra={"source": "oracle_cloud", "company": company_name, "host": host, "status_code": r.status_code, "location": safe_loc},
+                )
+                raise OracleRedirectError(r.status_code, raw_loc, host)
             r.raise_for_status()
             items = r.json().get("items") or [{}]
             total_count = int(items[0].get("TotalJobsCount") or 0)
@@ -876,9 +1021,11 @@ def _fetch_oracle_cloud(
                 loc_blob = f"{loc} {sec}".strip()
                 jd = strip_html(str(req.get("ShortDescriptionStr") or ""))
                 loc_ok, loc_conf = evaluate_location_match(loc_blob, jd, cfg=cfg)
+                apply_url = f"https://{host}/hcmUI/CandidateExperience/en/sites/{site_number}/job/{rid}"
+                skip_detail = (rid in known_id_set) or (apply_url in known_url_set)
                 # Oracle Cloud tenants like Nokia put bare "India" in PrimaryLocation and may mention Bengaluru in full description
                 deferred_detail_fetched = False
-                if not loc_ok and loc_blob.strip().lower() == "india" and _is_eng_title(title, cfg=cfg) and details_fetched < max_details:
+                if not loc_ok and not skip_detail and loc_blob.strip().lower() == "india" and _is_eng_title(title, cfg=cfg) and details_fetched < max_details:
                     if not is_go_role(title, jd, cfg=cfg) and hard_mismatch_code(title, "", cfg=cfg)[0]:
                         if collector:
                             collector.add("hard_mismatch_title", external_id=rid, title_raw=title, location_raw=loc_blob[:200])
@@ -891,7 +1038,12 @@ def _fetch_oracle_cloud(
                             max_retries=1,
                             source_name="oracle_cloud",
                         )
-                        if rd.status_code == 200:
+                        if 300 <= rd.status_code < 400:
+                            logger.warning(
+                                "Oracle Cloud detail redirect (not followed)",
+                                extra={"source": "oracle_cloud", "company": company_name, "host": host, "rid": rid, "status_code": rd.status_code, "location": _sanitize_redirect_location(rd.headers.get("location"))},
+                            )
+                        elif rd.status_code == 200:
                             d_items = rd.json().get("items") or []
                             if d_items:
                                 di = d_items[0]
@@ -922,8 +1074,7 @@ def _fetch_oracle_cloud(
                         if collector:
                             collector.add(code_t or "hard_mismatch_title", external_id=rid, title_raw=title, location_raw=loc_blob[:200])
                         continue
-                apply_url = f"https://{host}/hcmUI/CandidateExperience/en/sites/{site_number}/job/{rid}"
-                if not deferred_detail_fetched and details_fetched < max_details:
+                if not deferred_detail_fetched and not skip_detail and details_fetched < max_details:
                     try:
                         rd = http_request_with_retry(
                             c, "GET",
@@ -932,7 +1083,12 @@ def _fetch_oracle_cloud(
                             max_retries=1,
                             source_name="oracle_cloud",
                         )
-                        if rd.status_code == 200:
+                        if 300 <= rd.status_code < 400:
+                            logger.warning(
+                                "Oracle Cloud detail redirect (not followed)",
+                                extra={"source": "oracle_cloud", "company": company_name, "host": host, "rid": rid, "status_code": rd.status_code, "location": _sanitize_redirect_location(rd.headers.get("location"))},
+                            )
+                        elif rd.status_code == 200:
                             d_items = rd.json().get("items") or []
                             if d_items:
                                 di = d_items[0]
@@ -1122,10 +1278,21 @@ def _fetch_sitemap_jsonld(
         blr_eng = [
             u.strip()
             for u in list(dict.fromkeys(page_urls))
-            if "/job/" in u.lower()
-            and ("bengaluru" in u.lower() or "bangalore" in u.lower() or "-blr" in u.lower() or "india" in u.lower())
-            and any(k in u.lower() for k in ("software", "engineer", "developer", "backend", "python", "node", "sde", "platform", "full-stack", "fullstack"))
-            and not any(bad in u.lower() for bad in ("principal", "staff-", "director", "manager", "intern", "lead-ai-ml", "machine-learning", "data-scientist", "-qa-", "sdet", "-net-"))
+            if _SITEMAP_JOB_PATH_RE.search(u.lower())
+            and (
+                "bengaluru" in u.lower()
+                or "bangalore" in u.lower()
+                or "-blr" in u.lower()
+                or bool(_INDIA_WORD_RE.search(u.lower()))
+            )
+            and any(
+                k in u.lower()
+                for k in (
+                    "software", "engineer", "developer", "backend", "python", "node", "sde",
+                    "platform", "full-stack", "fullstack", "data", "ai", "cloud", "analytics", "devops", "sre",
+                )
+            )
+            and not any(bad in u.lower() for bad in ("principal", "staff-", "director", "intern", "lead-ai-ml", "machine-learning", "data-scientist", "-qa-", "sdet", "-net-"))
         ]
         # Skip already-ingested URLs so Sitemap + JSON-LD stays polite and avoids N+1 re-fetches!
         fresh_urls = [u for u in blr_eng if u.split("?", 1)[0] not in existing_urls and u not in existing_urls]
@@ -1145,7 +1312,7 @@ def _fetch_sitemap_jsonld(
                         ul = url.lower()
                         if "bengaluru" in ul or "bangalore" in ul or "-blr" in ul:
                             loc = "Bengaluru, India"
-                        elif "india" in ul:
+                        elif _INDIA_WORD_RE.search(ul):
                             loc = "India"
                         p.location = loc
                     loc_ok, _conf = evaluate_location_match(p.location, p.jd_raw, cfg=cfg)
@@ -1172,10 +1339,15 @@ def _portal_entry(
     domain: str = "",
     slug: str = "",
     max_pages: int = 0,
+    query: str | None = None,
+    enabled: bool = True,
+    disabled_reason: str = "",
+    jitter_min_ms: int = 0,
+    jitter_max_ms: int = 0,
 ) -> dict[str, Any]:
     """Keep portal['fetcher'] as a 1-arg (col=None) callable while letting sync_enterprise_portal inject cfg."""
     default_fetcher = lambda col=None: cfg_fn(col, cfg)  # noqa: E731
-    return {
+    entry: dict[str, Any] = {
         "key": key,
         "company_name": company_name,
         "host": host,
@@ -1185,10 +1357,20 @@ def _portal_entry(
         "domain": domain,
         "slug": slug,
         "max_pages": max_pages,
+        "enabled": enabled,
         "fetcher": default_fetcher,
         "_default_fetcher": default_fetcher,
         "_cfg_fetcher": cfg_fn,
     }
+    if query is not None:
+        entry["query"] = query
+    if disabled_reason:
+        entry["disabled_reason"] = disabled_reason
+    if jitter_min_ms > 0:
+        entry["jitter_min_ms"] = jitter_min_ms
+    if jitter_max_ms > 0:
+        entry["jitter_max_ms"] = jitter_max_ms
+    return entry
 
 
 def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[str, Any]]:
@@ -1196,22 +1378,22 @@ def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[
     return [
         # Amazon, Atlassian & Rippling (direct official APIs!)
         _portal_entry("amazon_jobs", "Amazon", "www.amazon.jobs", "Amazon · amazon.jobs", lambda col=None, c=None: _fetch_amazon(collector=col, cfg=c), cfg=cfg, url="https://www.amazon.jobs", max_pages=25),
-        _portal_entry("atlassian_careers", "Atlassian", "www.atlassian.com", "Atlassian · official JSON", lambda col=None, c=None: _fetch_atlassian(collector=col, cfg=c), cfg=cfg, url="https://www.atlassian.com/endpoint/careers/listings"),
+        _portal_entry("atlassian_careers", "Atlassian", "www.atlassian.com", "Atlassian · official JSON (disabled)", lambda col=None, c=None: _fetch_atlassian(collector=col, cfg=c), cfg=cfg, url="https://www.atlassian.com/endpoint/careers/listings", enabled=False, disabled_reason="14 runs / 0 fetched"),
         _portal_entry("rippling_ats", "Rippling", "api.rippling.com", "Rippling · official ATS JSON", lambda col=None, c=None: _fetch_rippling("Rippling", "rippling", cfg=c), cfg=cfg, slug="rippling"),
         _portal_entry("rippling_ats", "RSA Security", "api.rippling.com", "RSA Security · official Rippling ATS", lambda col=None, c=None: _fetch_rippling("RSA Security", "rsa-security", cfg=c), cfg=cfg, slug="rsa-security"),
         _portal_entry("rippling_ats", "Esper", "api.rippling.com", "Esper · official Rippling ATS", lambda col=None, c=None: _fetch_rippling("Esper", "esper", cfg=c), cfg=cfg, slug="esper"),
         # Eightfold PCSX (official JSON + full JD details!)
-        _portal_entry("eightfold_pcsx", "Microsoft", "apply.careers.microsoft.com", "Microsoft · PCSX official (weekly paced)", lambda col=None, c=None: _fetch_eightfold_pcsx("Microsoft", "https://apply.careers.microsoft.com", "microsoft.com", num=100, max_pages=5, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://apply.careers.microsoft.com", domain="microsoft.com", max_pages=5),
+        _portal_entry("eightfold_pcsx", "Microsoft", "apply.careers.microsoft.com", "Microsoft · PCSX official (weekly paced)", lambda col=None, c=None: _fetch_eightfold_pcsx("Microsoft", "https://apply.careers.microsoft.com", "microsoft.com", num=100, max_pages=5, max_details=6, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://apply.careers.microsoft.com", domain="microsoft.com", max_pages=5, jitter_min_ms=4000, jitter_max_ms=6500),
         _portal_entry("eightfold_pcsx", "PayPal", "paypal.eightfold.ai", "PayPal · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("PayPal", "https://paypal.eightfold.ai", "paypal.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg, url="https://paypal.eightfold.ai", domain="paypal.com", max_pages=10),
         _portal_entry("eightfold_pcsx", "Morgan Stanley", "morganstanley.eightfold.ai", "Morgan Stanley · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Morgan Stanley", "https://morganstanley.eightfold.ai", "morganstanley.com", num=100, max_pages=10, max_details=16, collector=col, cfg=c), cfg=cfg, url="https://morganstanley.eightfold.ai", domain="morganstanley.com", max_pages=10),
-        _portal_entry("eightfold_pcsx", "NVIDIA", "nvidia.eightfold.ai", "NVIDIA · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("NVIDIA", "https://nvidia.eightfold.ai", "nvidia.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://nvidia.eightfold.ai", domain="nvidia.com", max_pages=10),
-        _portal_entry("eightfold_pcsx", "Qualcomm", "careers.qualcomm.com", "Qualcomm · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualcomm", "https://careers.qualcomm.com", "qualcomm.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://careers.qualcomm.com", domain="qualcomm.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "NVIDIA", "nvidia.eightfold.ai", "NVIDIA · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("NVIDIA", "https://nvidia.eightfold.ai", "nvidia.com", num=150, max_pages=15, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://nvidia.eightfold.ai", domain="nvidia.com", max_pages=15),
+        _portal_entry("eightfold_pcsx", "Qualcomm", "careers.qualcomm.com", "Qualcomm · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualcomm", "https://careers.qualcomm.com", "qualcomm.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://careers.qualcomm.com", domain="qualcomm.com", max_pages=10),
         _portal_entry("eightfold_pcsx", "Eightfold.ai", "app.eightfold.ai", "Eightfold.ai · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Eightfold.ai", "https://app.eightfold.ai", "eightfold.ai", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://app.eightfold.ai", domain="eightfold.ai", max_pages=10),
         _portal_entry("eightfold_pcsx", "Dolby Laboratories", "dolby.eightfold.ai", "Dolby · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dolby Laboratories", "https://dolby.eightfold.ai", "dolby.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://dolby.eightfold.ai", domain="dolby.com", max_pages=10),
         _portal_entry("eightfold_pcsx", "Kraft Heinz", "jobs.kraftheinz.com", "Kraft Heinz · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Kraft Heinz", "https://jobs.kraftheinz.com", "kraftheinz.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://jobs.kraftheinz.com", domain="kraftheinz.com", max_pages=10),
         _portal_entry("eightfold_pcsx", "Vodafone Intelligent Solutions (VOIS)", "vodafone.eightfold.ai", "Vodafone VOIS · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Vodafone Intelligent Solutions (VOIS)", "https://vodafone.eightfold.ai", "vodafone.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://vodafone.eightfold.ai", domain="vodafone.com", max_pages=10),
         _portal_entry("eightfold_pcsx", "Dexcom", "dexcom.eightfold.ai", "Dexcom · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Dexcom", "https://dexcom.eightfold.ai", "dexcom.com", num=100, max_pages=10, max_details=14, collector=col, cfg=c), cfg=cfg, url="https://dexcom.eightfold.ai", domain="dexcom.com", max_pages=10),
-        _portal_entry("eightfold_pcsx", "AstraZeneca", "astrazeneca.eightfold.ai", "AstraZeneca · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("AstraZeneca", "https://astrazeneca.eightfold.ai", "astrazeneca.com", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://astrazeneca.eightfold.ai", domain="astrazeneca.com", max_pages=10),
+        _portal_entry("eightfold_pcsx", "AstraZeneca", "astrazeneca.eightfold.ai", "AstraZeneca · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("AstraZeneca", "https://astrazeneca.eightfold.ai", "astrazeneca.com", query="", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://astrazeneca.eightfold.ai", domain="astrazeneca.com", max_pages=10, query=""),
         _portal_entry("eightfold_pcsx", "Eaton", "eaton.eightfold.ai", "Eaton · PCSX official (weekly)", lambda col=None, c=None: _fetch_eightfold_pcsx("Eaton", "https://eaton.eightfold.ai", "eaton.com", num=100, max_pages=10, max_details=10, collector=col, cfg=c), cfg=cfg, sync_cadence="weekly", url="https://eaton.eightfold.ai", domain="eaton.com", max_pages=10),
         _portal_entry("eightfold_pcsx", "Qualitrol", "app.eightfold.ai", "Qualitrol (Ralliant) · PCSX official", lambda col=None, c=None: _fetch_eightfold_pcsx("Qualitrol", "https://app.eightfold.ai", "ralliant.com", num=100, max_pages=10, max_details=12, collector=col, cfg=c), cfg=cfg, url="https://app.eightfold.ai", domain="ralliant.com", max_pages=10),
         # Phenom (serves direct *.myworkdayjobs.com apply links — zero Workday 429s!)
@@ -1263,8 +1445,24 @@ def get_enterprise_portals(*, cfg: "PersonalConfig | None" = None) -> list[dict[
 
 
 def sync_enterprise_portal(session: Session, portal: dict[str, Any], profile: Profile | None) -> dict[str, Any]:
+    if portal.get("enabled", True) is False:
+        reason = str(portal.get("disabled_reason") or "disabled")
+        return {
+            "portal": portal["key"],
+            "company_name": portal["company_name"],
+            "fetched": 0,
+            "added": 0,
+            "merged": 0,
+            "filtered_out": 0,
+            "expired": 0,
+            "skipped": True,
+            "disabled_reason": reason,
+            "error": None,
+        }
     if portal.get("key") == "eightfold_pcsx":
-        time.sleep(random.uniform(2.5, 4.5))  # polite jittered pacing across shared Eightfold PCSX infra
+        j_min = float(portal.get("jitter_min_ms") or 2500) / 1000.0
+        j_max = float(portal.get("jitter_max_ms") or 4500) / 1000.0
+        time.sleep(random.uniform(j_min, max(j_min, j_max)))  # polite jittered pacing across shared Eightfold PCSX infra
     pcfg = get_personal_config(session)
     base_fetcher = portal["fetcher"]
     cfg_fetcher = portal.get("_cfg_fetcher")
@@ -1292,6 +1490,7 @@ def fetch_enterprise_portal_batch(
     cfg: "PersonalConfig | None" = None,
     sitemap_cache: dict[str, dict[str, str]] | None = None,
     known_urls: set[str] | None = None,
+    known_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Pure-network fetch for ONE enterprise portal (ZERO DB session access — safe in worker threads!)."""
     t0 = time.monotonic()
@@ -1316,6 +1515,10 @@ def fetch_enterprise_portal_batch(
         "cooldown_code": None,
         "cooldown_hours": 6,
     }
+    if portal.get("enabled", True) is False:
+        batch["status"] = "not_modified"
+        batch["error"] = f"disabled: {portal.get('disabled_reason') or 'portal disabled'}"
+        return batch
     cd_msg = cooldown_map.get(host.lower())
     if cd_msg:
         batch["status"] = "cooldown"
@@ -1323,7 +1526,9 @@ def fetch_enterprise_portal_batch(
         return batch
 
     if portal_key == "eightfold_pcsx":
-        time.sleep(random.uniform(2.5, 4.5))  # preserve strict Eightfold PCSX per-host jitter
+        j_min = float(portal.get("jitter_min_ms") or 2500) / 1000.0
+        j_max = float(portal.get("jitter_max_ms") or 4500) / 1000.0
+        time.sleep(random.uniform(j_min, max(j_min, j_max)))  # preserve strict Eightfold PCSX per-host jitter
 
     base_fetcher = portal["fetcher"]
     cfg_fetcher = portal.get("_cfg_fetcher")
@@ -1339,6 +1544,45 @@ def fetch_enterprise_portal_batch(
             cache_out=cache_out,
             status_out=status_out,
         )
+    elif base_fetcher is portal.get("_default_fetcher") and portal_key in ("eightfold_pcsx", "phenom_official", "oracle_cloud"):
+        if portal_key == "eightfold_pcsx":
+            max_det = 6 if company_name == "Microsoft" else (16 if company_name in ("PayPal", "Morgan Stanley") else 14)
+            wrapped = lambda col=None: _fetch_eightfold_pcsx(  # noqa: E731
+                company_name,
+                str(portal.get("url") or f"https://{host}"),
+                str(portal.get("domain") or ""),
+                query=portal.get("query"),
+                num=max(100, int(portal.get("max_pages") or 10) * 10),
+                max_pages=int(portal.get("max_pages") or 10),
+                max_details=max_det,
+                known_urls=known_urls,
+                known_ids=known_ids,
+                collector=col,
+                cfg=cfg,
+            )
+        elif portal_key == "phenom_official":
+            is_india = str(portal.get("domain") or "").lower() == "country:india"
+            wrapped = lambda col=None: _fetch_phenom(  # noqa: E731
+                company_name,
+                str(portal.get("url") or f"https://{host}"),
+                cities=None if is_india else ["Bangalore", "Bengaluru"],
+                country_india=is_india,
+                known_urls=known_urls,
+                known_ids=known_ids,
+                collector=col,
+                cfg=cfg,
+            )
+        else:
+            wrapped = lambda col=None: _fetch_oracle_cloud(  # noqa: E731
+                company_name,
+                host,
+                str(portal.get("slug") or ""),
+                "Software",
+                known_urls=known_urls,
+                known_ids=known_ids,
+                collector=col,
+                cfg=cfg,
+            )
     elif base_fetcher is portal.get("_default_fetcher") and callable(cfg_fetcher):
         wrapped = lambda col=None: cfg_fetcher(col, cfg)  # noqa: E731
     else:
@@ -1356,8 +1600,23 @@ def fetch_enterprise_portal_batch(
             batch["status"] = "not_modified"
         if cache_out.get("url"):
             batch["new_sitemap_meta"] = cache_out
+    except OracleRedirectError as exc:
+        batch["status"] = "error"
+        batch["error_type"] = "redirect_302"
+        batch["error"] = f"{company_name} portal returned HTTP {exc.status_code} (redirect_302 -> {exc.location})."
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
+        if 300 <= code < 400:
+            safe_loc = _sanitize_redirect_location(exc.response.headers.get("location"))
+            logger.warning(
+                "Enterprise portal redirect",
+                extra={"source": portal_key, "company": company_name, "host": host, "status_code": code, "location": safe_loc},
+            )
+            batch["status"] = "error"
+            batch["error_type"] = "redirect_302"
+            batch["error"] = f"{company_name} portal returned HTTP {code} (redirect_302 -> {safe_loc})."
+            batch["duration_ms"] = int((time.monotonic() - t0) * 1000)
+            return batch
         if code in (429, 403):
             ra_raw = (exc.response.headers.get("retry-after") or "").strip()
             cd_hours = 6

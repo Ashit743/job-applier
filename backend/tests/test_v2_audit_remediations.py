@@ -382,6 +382,7 @@ def test_u20_bulk_apply_u05_analytics_funnel_and_u24_gmail_guard(monkeypatch: py
         assert an["funnel"] == {
             "discovered": 2,
             "shortlisted": 1,
+            "referral_requested": 0,
             "applied": 2,
             "callback": 1,
             "interview": 1,

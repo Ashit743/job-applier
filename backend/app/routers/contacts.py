@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 
 from ..database import get_session
-from ..models import Contact
+from ..models import Company, Contact, Job
 from ..schemas import ContactCreate, ContactRead, ContactUpdate
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
@@ -16,15 +16,28 @@ def list_contacts(session: Session = Depends(get_session)) -> list[ContactRead]:
 
 @router.post("", response_model=ContactRead, status_code=201)
 def create_contact(payload: ContactCreate, session: Session = Depends(get_session)) -> ContactRead:
+    company_name = payload.company_name.strip()
+    if payload.company_id is not None and not company_name:
+        company = session.get(Company, payload.company_id)
+        if company is not None:
+            company_name = company.name
+    if payload.job_id is not None and not company_name:
+        job = session.get(Job, payload.job_id)
+        if job is not None:
+            company_name = job.company_name
+    rel_type = payload.relationship_type.strip() or "recruiter"
+    name = payload.name.strip()
+    if not name:
+        name = "LinkedIn Contact" if (payload.linkedin_url.strip() or rel_type == "referral") else ""
     contact = Contact(
         company_id=payload.company_id,
-        company_name=payload.company_name.strip(),
+        company_name=company_name,
         job_id=payload.job_id,
-        name=payload.name.strip(),
+        name=name,
         role=payload.role.strip(),
         email=payload.email.strip(),
         linkedin_url=payload.linkedin_url.strip(),
-        relationship_type=payload.relationship_type.strip() or "recruiter",
+        relationship_type=rel_type,
         notes=payload.notes.strip(),
         last_contacted_at=payload.last_contacted_at,
     )

@@ -127,6 +127,7 @@ interface SyncContextValue {
   setOptions: React.Dispatch<React.SetStateAction<SyncOptions>>;
   setIncludeQueries: (include: boolean) => void;
   syncFreeModeFromConfig: (freeMode: boolean) => void;
+  sseConnected: boolean;
   refreshTick: number;
   pollNow: () => Promise<BackendTaskStatus | null>;
   startSync: (geminiConfigured: boolean) => Promise<void>;
@@ -765,6 +766,7 @@ export function SyncProvider({
       setOptions,
       setIncludeQueries,
       syncFreeModeFromConfig,
+      sseConnected,
       refreshTick,
       pollNow,
       startSync,
@@ -795,6 +797,7 @@ export function SyncProvider({
       options,
       setIncludeQueries,
       syncFreeModeFromConfig,
+      sseConnected,
       refreshTick,
       pollNow,
       startSync,

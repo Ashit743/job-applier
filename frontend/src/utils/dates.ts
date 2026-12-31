@@ -6,6 +6,11 @@ const SHORT_DATE_FMT = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
 });
 
+const SHORT_DATE_NO_YEAR_FMT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+});
+
 const TIME_FMT = new Intl.DateTimeFormat('en-US', {
   hour: 'numeric',
   minute: '2-digit',
@@ -24,6 +29,26 @@ export function formatShortDate(raw?: string | null): string {
   const d = parseValidDate(raw);
   if (!d) return '';
   return SHORT_DATE_FMT.format(d);
+}
+
+export function formatCompactDate(raw?: string | null): string {
+  const d = parseValidDate(raw);
+  if (!d) return '';
+  return d.getFullYear() === new Date().getFullYear()
+    ? SHORT_DATE_NO_YEAR_FMT.format(d)
+    : SHORT_DATE_FMT.format(d);
+}
+
+export function getIstDateInputPlusDays(days: number): string {
+  const target = new Date(Date.now() + IST_OFFSET_MS + days * 86_400_000);
+  const yyyy = target.getUTCFullYear();
+  const mm = String(target.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(target.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function getIstFollowUpIsoPlusDays(days: number): string {
+  return `${getIstDateInputPlusDays(days)}T09:00:00+05:30`;
 }
 
 export function formatAge(raw?: string | null): string {

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, select
 
 from ..database import get_session
-from ..models import AnswerBankItem, Application, Job, Profile, ResumeVariant, SyncRun, VALID_ATS_TYPES, VALID_JOB_STATUSES
+from ..models import AnswerBankItem, Application, Job, Profile, ResumeVariant, SyncRun, TimelineEvent, VALID_ATS_TYPES, VALID_JOB_STATUSES
 from ..schemas import AnswerBankRead, AutofillPayload
 from ..serializers import job_to_read, profile_to_read, resume_to_read
 from ..services.tailoring import get_llm_status
@@ -159,6 +159,7 @@ def get_analytics(session: Session = Depends(get_session)) -> dict[str, Any]:
     funnel = {
         "discovered": status_counts.get("discovered", 0),
         "shortlisted": status_counts.get("shortlisted", 0) + status_counts.get("tailored", 0),
+        "referral_requested": status_counts.get("referral_requested", 0),
         "applied": applied_count,
         "callback": callback_count,
         "interview": interview_count,
@@ -244,6 +245,41 @@ def get_analytics(session: Session = Depends(get_session)) -> dict[str, Any]:
     # Empirical outcome telemetry (compounding callback analytics once applications are logged)
     jobs_by_id = {j.id: j for j in jobs if j.id is not None}
     apps = session.exec(select(Application)).all()
+    app_by_job_id = {a.job_id: a for a in apps}
+    ref_event_job_ids = {
+        ev_job_id
+        for ev_job_id in session.exec(
+            select(TimelineEvent.job_id).where(TimelineEvent.event_type == "referral_requested")
+        ).all()
+        if ev_job_id is not None
+    }
+    asked_job_ids = {
+        j.id
+        for j in jobs
+        if j.id is not None and (j.status == "referral_requested" or j.id in ref_event_job_ids)
+    }
+    still_waiting = sum(1 for j in jobs if j.status == "referral_requested")
+    overdue_ref_followups = sum(
+        1
+        for j in jobs
+        if j.status == "referral_requested" and j.follow_up_at is not None and _to_utc(j.follow_up_at) < now
+    )
+    got_referral_applied = 0
+    no_reply_direct_applied = 0
+    for j in jobs:
+        if j.id is not None and j.id in ref_event_job_ids and j.status in APPLIED_OR_BEYOND:
+            app_row = app_by_job_id.get(j.id)
+            if app_row is not None and bool(app_row.had_referral):
+                got_referral_applied += 1
+            else:
+                no_reply_direct_applied += 1
+    referral_funnel = {
+        "asked_total": len(asked_job_ids),
+        "still_waiting": still_waiting,
+        "overdue_followups": overdue_ref_followups,
+        "got_referral_applied": got_referral_applied,
+        "no_reply_direct_applied": no_reply_direct_applied,
+    }
     by_resume: dict[str, dict[str, int]] = {}
     unassigned_resume_apps: dict[str, int] = {"applied": 0, "responded": 0, "rejected": 0}
     by_window: dict[str, dict[str, int]] = {
@@ -374,6 +410,7 @@ def get_analytics(session: Session = Depends(get_session)) -> dict[str, Any]:
         "applied_7d": applied_7d,
         "active_interviews": active_interviews,
         "funnel": funnel,
+        "referral_funnel": referral_funnel,
         "responded_count": responded_count,
         "callback_count": callback_count,
         "rejected_count": rejected_count,

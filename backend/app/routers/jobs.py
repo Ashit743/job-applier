@@ -152,6 +152,13 @@ def _to_utc_dt(dt):
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _default_referral_followup_ist(now_utc: datetime) -> datetime:
+    """Default follow-up for referral_requested: +3 calendar days at 10:00 AM IST, stored in UTC."""
+    ist_now = _to_utc_dt(now_utc).astimezone(_IST_TZ)
+    target_ist = (ist_now + timedelta(days=3)).replace(hour=10, minute=0, second=0, microsecond=0)
+    return target_ist.astimezone(timezone.utc)
+
+
 def _get_default_resume_variant(session: Session) -> Optional[ResumeVariant]:
     return session.exec(
         select(ResumeVariant)
@@ -553,7 +560,11 @@ def create_job(payload: JobCreate, session: Session = Depends(get_session)) -> J
         first_seen_at=now,
         tags_csv=payload.tags_csv.strip(),
         notes=payload.notes.strip(),
-        follow_up_at=payload.follow_up_at,
+        follow_up_at=(
+            payload.follow_up_at
+            if payload.follow_up_at is not None
+            else (_default_referral_followup_ist(now) if payload.status == "referral_requested" else None)
+        ),
         applied_at=now if payload.status == "applied" else None,
         discovered_at=now,
         updated_at=now,
@@ -567,6 +578,14 @@ def create_job(payload: JobCreate, session: Session = Depends(get_session)) -> J
             summary=f"Added via {job.source} ({job.ats_type}).",
         )
     )
+    if job.status == "referral_requested":
+        session.add(
+            TimelineEvent(
+                job_id=job.id,  # type: ignore[arg-type]
+                event_type="referral_requested",
+                summary="Asked for referral.",
+            )
+        )
     session.commit()
     session.refresh(job)
     return job_to_read(job, cfg=pcfg)
@@ -599,6 +618,10 @@ def bulk_update_status(
         job.updated_at = now
         if payload.status == "applied" and not job.applied_at:
             job.applied_at = now
+        elif payload.status == "referral_requested" and (
+            job.follow_up_at is None or _to_utc_dt(job.follow_up_at) <= now
+        ):
+            job.follow_up_at = _default_referral_followup_ist(now)
         if payload.status == "skipped":
             if payload.skip_reason is not None:
                 job.skip_reason = payload.skip_reason
@@ -613,13 +636,22 @@ def bulk_update_status(
             now=now,
             default_resume=default_rv,
         )
-        session.add(
-            TimelineEvent(
-                job_id=job.id,  # type: ignore[arg-type]
-                event_type="status_change",
-                summary=f"Status changed from '{prev}' to '{payload.status}'.",
+        if payload.status == "referral_requested":
+            session.add(
+                TimelineEvent(
+                    job_id=job.id,  # type: ignore[arg-type]
+                    event_type="referral_requested",
+                    summary=f"Asked for referral (from '{prev}').",
+                )
             )
-        )
+        else:
+            session.add(
+                TimelineEvent(
+                    job_id=job.id,  # type: ignore[arg-type]
+                    event_type="status_change",
+                    summary=f"Status changed from '{prev}' to '{payload.status}'.",
+                )
+            )
         updated += 1
     session.commit()
     return {"updated": updated}
@@ -729,6 +761,21 @@ def rescore_all_jobs(session: Session = Depends(get_session)) -> dict[str, objec
     """Fast local $0 rescore of all active jobs using Scoring v6 without deleting, deactivating, or calling Gemini."""
     with DB_WRITE_LOCK:
         profile = session.get(Profile, 1)
+        warnings: list[str] = []
+        if profile is None:
+            warnings.append("Profile row (id=1) is missing — rescore ran with default/empty profile.")
+        else:
+            if profile.years_experience is None:
+                warnings.append("Profile years_experience is unset — YoE gating and match scores may be distorted.")
+            try:
+                parsed_skills = json.loads(profile.skills_json or "[]")
+                skills_list = [str(s).strip() for s in parsed_skills if str(s).strip()] if isinstance(parsed_skills, list) else []
+            except (json.JSONDecodeError, TypeError):
+                skills_list = []
+            if len(skills_list) < 2:
+                warnings.append(
+                    f"Profile has only {len(skills_list)} skill(s) configured (expected >= 2) — match scores may be distorted."
+                )
         pcfg = get_personal_config(session)
         jobs = session.exec(select(Job).where(Job.is_active == True)).all()  # noqa: E712
 
@@ -795,6 +842,7 @@ def rescore_all_jobs(session: Session = Depends(get_session)) -> dict[str, objec
         "avg_acc_before": round(sum(before_acc) / count, 2) if count else 0.0,
         "avg_acc_after": round(sum(after_acc) / count, 2) if count else 0.0,
         "score_version": "v6",
+        "warnings": warnings,
     }
 
 
@@ -915,7 +963,7 @@ def update_job(job_id: int, payload: JobUpdate, session: Session = Depends(get_s
         job.status = payload.status
         if payload.status == "applied" and not job.applied_at:
             job.applied_at = utcnow()
-        elif payload.status in {"discovered", "shortlisted", "tailored", "skipped"} and payload.applied_at is None:
+        elif payload.status in {"discovered", "shortlisted", "tailored", "referral_requested", "skipped"} and payload.applied_at is None:
             job.applied_at = None
     if payload.status is not None and payload.status != "skipped" and payload.status != prev_status:
         job.skip_reason = ""
@@ -923,6 +971,13 @@ def update_job(job_id: int, payload: JobUpdate, session: Session = Depends(get_s
         job.skip_reason = payload.skip_reason
 
     now = utcnow()
+    if (
+        payload.status == "referral_requested"
+        and prev_status != "referral_requested"
+        and payload.follow_up_at is None
+        and (job.follow_up_at is None or _to_utc_dt(job.follow_up_at) <= now)
+    ):
+        job.follow_up_at = _default_referral_followup_ist(now)
     default_rv = _get_default_resume_variant(session) if payload.status == "applied" else None
     _sync_application_lifecycle(
         session,
@@ -980,13 +1035,22 @@ def update_job(job_id: int, payload: JobUpdate, session: Session = Depends(get_s
     job.updated_at = utcnow()
     session.add(job)
     if job.status != prev_status:
-        session.add(
-            TimelineEvent(
-                job_id=job.id,  # type: ignore[arg-type]
-                event_type="status_change",
-                summary=f"Status changed from '{prev_status}' to '{job.status}'.",
+        if job.status == "referral_requested":
+            session.add(
+                TimelineEvent(
+                    job_id=job.id,  # type: ignore[arg-type]
+                    event_type="referral_requested",
+                    summary=f"Asked for referral (from '{prev_status}').",
+                )
             )
-        )
+        else:
+            session.add(
+                TimelineEvent(
+                    job_id=job.id,  # type: ignore[arg-type]
+                    event_type="status_change",
+                    summary=f"Status changed from '{prev_status}' to '{job.status}'.",
+                )
+            )
     session.commit()
     session.refresh(job)
     result = job_to_read(job, cfg=pcfg)

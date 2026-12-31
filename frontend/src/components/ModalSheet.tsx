@@ -88,6 +88,9 @@ export function ModalSheet({
       if (!dialog || !isTopMostDialog(dialog)) return;
 
       if (e.key === 'Escape') {
+        if (dialog.querySelector('[data-inline-confirm-open="true"]')) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();

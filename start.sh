@@ -6,6 +6,77 @@ BACKEND_DIR="$ROOT/backend"
 FRONTEND_DIR="$ROOT/frontend"
 VENV_PY="$BACKEND_DIR/.venv/bin/python"
 
+CLI_MODE=""
+NO_BROWSER=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./start.sh [--mode go_http|kafka|python] [--no-browser]
+
+Modes:
+  go_http  (default) Go Fetcher + FastAPI + Vite (no Docker required)
+  kafka    Go Fetcher + Redpanda/Kafka + Console + FastAPI (no --reload) + Vite
+  python   FastAPI in-process Python fetcher + Vite (tests/parity mode)
+
+An explicit --mode overrides FETCH_BACKEND in the environment.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode)
+      if [ $# -lt 2 ]; then
+        echo "ERROR: --mode requires a value (go_http, kafka, or python)." >&2
+        exit 1
+      fi
+      CLI_MODE="$2"
+      shift 2
+      ;;
+    --mode=*)
+      CLI_MODE="${1#--mode=}"
+      shift
+      ;;
+    --no-browser)
+      NO_BROWSER=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Precedence: explicit --mode > explicit FETCH_BACKEND > default go_http
+if [ -n "$CLI_MODE" ]; then
+  RAW_MODE="$(printf '%s' "$CLI_MODE" | tr '[:upper:]' '[:lower:]')"
+elif [ -n "${FETCH_BACKEND:-}" ]; then
+  RAW_MODE="$(printf '%s' "$FETCH_BACKEND" | tr '[:upper:]' '[:lower:]')"
+else
+  RAW_MODE="go_http"
+fi
+
+case "$RAW_MODE" in
+  go_http)
+    FETCH_BACKEND="go_http"
+    ;;
+  kafka|go_kafka)
+    FETCH_BACKEND="go_kafka"
+    ;;
+  python)
+    FETCH_BACKEND="python"
+    ;;
+  *)
+    echo "ERROR: Unsupported mode / FETCH_BACKEND='$RAW_MODE'. Expected go_http (default), kafka (maps to go_kafka), or python." >&2
+    exit 1
+    ;;
+esac
+
 # Prefer Python 3.12+, fall back to python3
 SYS_PY=""
 if command -v python3.12 >/dev/null 2>&1; then
@@ -34,7 +105,6 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
   (cd "$FRONTEND_DIR" && npm install)
 fi
 
-FETCH_BACKEND="$(printf '%s' "${FETCH_BACKEND:-go_kafka}" | tr '[:upper:]' '[:lower:]')"
 GO_FETCHER_URL="${GO_FETCHER_URL:-http://127.0.0.1:8090}"
 KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:19092}"
 KAFKA_GROUP_ID="${KAFKA_GROUP_ID:-fetcher-go-workers}"
@@ -45,11 +115,6 @@ GO_PID=""
 GO_LOG="$ROOT/.fetcher.log"
 BE_LOG="$ROOT/.backend.log"
 FE_LOG="$ROOT/.frontend.log"
-
-if [ "$FETCH_BACKEND" != "go_kafka" ]; then
-  echo "ERROR: RoleSignal runs the full go_kafka stack only (no standalone python/go_http fallback). Got FETCH_BACKEND='$FETCH_BACKEND'." >&2
-  exit 1
-fi
 
 if [ "$FETCH_BACKEND" = "go_http" ] || [ "$FETCH_BACKEND" = "go_kafka" ]; then
   if [ ! -x "$FETCHER_BIN" ]; then
@@ -84,10 +149,10 @@ PY
         exit 1
       fi
       if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
-        echo "ERROR: Docker daemon is not running. Start Docker Desktop, then re-run ./start.sh." >&2
+        echo "ERROR: Docker daemon is not running. Start Docker Desktop for --mode kafka, or run ./start.sh (default go_http, no Docker required)." >&2
         exit 1
       fi
-      echo "0a/4 Starting Redpanda + Console via Docker Compose ..."
+      echo "Starting Redpanda + Console via Docker Compose ..."
       (cd "$ROOT" && docker compose --profile events up -d)
       KAFKA_OK=0
       for _ in $(seq 1 30); do
@@ -105,11 +170,11 @@ PY
     fi
   fi
 
-  echo "0/3 Starting Go Fetcher Worker ($FETCH_BACKEND) on $GO_FETCHER_URL ..."
+  echo "Starting Go Fetcher Worker ($FETCH_BACKEND) on $GO_FETCHER_URL ..."
   if [ "$FETCH_BACKEND" = "go_kafka" ]; then
-    (cd "$FETCHER_DIR" && KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_GROUP_ID="$KAFKA_GROUP_ID" "$FETCHER_BIN") >"$GO_LOG" 2>&1 &
+    (cd "$FETCHER_DIR" && FETCH_BACKEND="go_kafka" KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_GROUP_ID="$KAFKA_GROUP_ID" "$FETCHER_BIN") >"$GO_LOG" 2>&1 &
   else
-    (cd "$FETCHER_DIR" && env -u KAFKA_BROKERS "$FETCHER_BIN") >"$GO_LOG" 2>&1 &
+    (cd "$FETCHER_DIR" && env -u KAFKA_BROKERS FETCH_BACKEND="go_http" "$FETCHER_BIN") >"$GO_LOG" 2>&1 &
   fi
   GO_PID=$!
   echo "$GO_PID" >"$ROOT/.fetcher.pid"
@@ -129,21 +194,23 @@ PY
     sleep 1
   done
   if [ "$GO_OK" -ne 1 ]; then
-    echo "ERROR: Go Fetcher Worker failed to respond ready on ${GO_FETCHER_URL%/}${GO_PROBE} within 15s. Log tail:" >&2
+    echo "ERROR: Go Fetcher Worker failed to respond on ${GO_FETCHER_URL%/}${GO_PROBE} within 15s. Log tail:" >&2
     tail -n 30 "$GO_LOG" >&2 || true
     kill "$GO_PID" 2>/dev/null || true
     rm -f "$ROOT/.fetcher.pid"
     exit 1
   fi
-  echo "    Go Fetcher is UP!"
+  echo "    Go Fetcher is UP! ($GO_PROBE)"
 fi
 
-echo "1/3 Starting FastAPI backend (FETCH_BACKEND=$FETCH_BACKEND) on http://127.0.0.1:8000 ..."
+echo "Starting FastAPI backend (FETCH_BACKEND=$FETCH_BACKEND) on http://127.0.0.1:8000 ..."
 if [ "$FETCH_BACKEND" = "go_kafka" ]; then
   # Omit --reload in go_kafka mode so watcher restarts cannot spawn duplicate Kafka consumers.
-  (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_PY_GROUP_ID="$KAFKA_PY_GROUP_ID" "$VENV_PY" -m uvicorn app.main:app --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+  (cd "$BACKEND_DIR" && FETCH_BACKEND="go_kafka" GO_FETCHER_URL="$GO_FETCHER_URL" KAFKA_BROKERS="$KAFKA_BROKERS" KAFKA_PY_GROUP_ID="$KAFKA_PY_GROUP_ID" "$VENV_PY" -m uvicorn app.main:app --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+elif [ "$FETCH_BACKEND" = "go_http" ]; then
+  (cd "$BACKEND_DIR" && env -u KAFKA_BROKERS FETCH_BACKEND="go_http" GO_FETCHER_URL="$GO_FETCHER_URL" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
 else
-  (cd "$BACKEND_DIR" && FETCH_BACKEND="$FETCH_BACKEND" GO_FETCHER_URL="$GO_FETCHER_URL" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
+  (cd "$BACKEND_DIR" && env -u KAFKA_BROKERS FETCH_BACKEND="python" "$VENV_PY" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) >"$BE_LOG" 2>&1 &
 fi
 BE_PID=$!
 echo "$BE_PID" >"$ROOT/.backend.pid"
@@ -165,9 +232,9 @@ if [ "$BACKEND_OK" -ne 1 ]; then
   rm -f "$ROOT/.backend.pid" "$ROOT/.fetcher.pid"
   exit 1
 fi
-echo "    Backend is UP!"
+echo "    Backend is UP! (FETCH_BACKEND=$FETCH_BACKEND)"
 
-echo "2/3 Starting Vite frontend on http://127.0.0.1:5173 ..."
+echo "Starting Vite frontend on http://127.0.0.1:5173 ..."
 (cd "$FRONTEND_DIR" && npm run dev) >"$FE_LOG" 2>&1 &
 FE_PID=$!
 echo "$FE_PID" >"$ROOT/.frontend.pid"
@@ -182,11 +249,15 @@ for _ in $(seq 1 25); do
 done
 
 if [ "$FRONTEND_OK" -eq 1 ]; then
-  echo "3/3 Opening http://127.0.0.1:5173 ..."
-  if command -v open >/dev/null 2>&1; then
-    open "http://127.0.0.1:5173"
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "http://127.0.0.1:5173"
+  if [ "$NO_BROWSER" -ne 1 ]; then
+    echo "Opening http://127.0.0.1:5173 ..."
+    if command -v open >/dev/null 2>&1; then
+      open "http://127.0.0.1:5173"
+    elif command -v xdg-open >/dev/null 2>&1; then
+      xdg-open "http://127.0.0.1:5173"
+    fi
+  else
+    echo "Frontend ready at http://127.0.0.1:5173"
   fi
 else
   echo "Frontend is still starting; open http://127.0.0.1:5173 shortly (log: $FE_LOG)."
@@ -200,5 +271,5 @@ cleanup() {
 }
 trap cleanup INT TERM
 
-echo "RoleSignal is running! Press Ctrl+C here (or run ./stop.sh) to stop."
+echo "RoleSignal ($FETCH_BACKEND) is running! Press Ctrl+C here (or run ./stop.sh) to stop."
 wait

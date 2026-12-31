@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   Activity,
   Ban,
@@ -123,6 +123,14 @@ const SECTION_META: Record<SettingsSection, { label: string; description: string
   },
 };
 
+function readSourcesSubTabFromHash(): 'search' | 'health' {
+  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  const [head, sec, sub] = raw.split('?')[0].split('/');
+  if (head === 'settings' && sec === 'sources' && sub === 'health') return 'health';
+  if (head === 'companies' && sec === 'health') return 'health';
+  return 'search';
+}
+
 export function SettingsPage({
   section,
   onSectionChange,
@@ -134,14 +142,28 @@ export function SettingsPage({
   notify,
 }: Props) {
   const idPrefix = useId();
-  const [sourcesSubTab, setSourcesSubTab] = useState<'search' | 'health'>('search');
+  const [sourcesSubTab, setSourcesSubTab] = useState<'search' | 'health'>(() => readSourcesSubTabFromHash());
   const activeMeta = SECTION_META[section];
+
+  useEffect(() => {
+    const onHash = () => setSourcesSubTab(readSourcesSubTabFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const handleSourcesSubTabChange = (next: 'search' | 'health') => {
+    setSourcesSubTab(next);
+    const desired = next === 'health' ? '#/settings/sources/health' : '#/settings/sources';
+    if (window.location.hash !== desired) {
+      window.history.replaceState(null, '', desired);
+    }
+  };
 
   const handleCompaniesSubTabChange = (next: 'companies' | 'search' | 'health') => {
     if (next === 'companies') {
       onSectionChange('watchlist');
     } else {
-      setSourcesSubTab(next);
+      handleSourcesSubTabChange(next);
       if (section !== 'sources') onSectionChange('sources');
     }
   };
@@ -209,7 +231,7 @@ export function SettingsPage({
               idPrefix={`${idPrefix}-sources`}
               ariaLabel="Sources and sync views"
               activeId={sourcesSubTab}
-              onChange={setSourcesSubTab}
+              onChange={handleSourcesSubTabChange}
               style={{ marginBottom: 0 }}
               items={[
                 {

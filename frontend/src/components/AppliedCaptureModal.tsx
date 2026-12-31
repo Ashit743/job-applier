@@ -1,29 +1,33 @@
 import React, { useId, useRef, useState } from 'react';
+import { UserPlus, X } from 'lucide-react';
 import { api } from '../api';
 import type { Job, ResumeVariant } from '../types';
-import { IST_OFFSET_MS, toIstFollowUpIso } from '../utils/dates';
+import { getIstDateInputPlusDays, IST_OFFSET_MS, toIstFollowUpIso } from '../utils/dates';
+import { safeHttpUrl } from '../utils/urls';
 import { ModalSheet } from './ModalSheet';
 
-const CHANNELS = ['Direct ATS', 'Referral', 'LinkedIn', 'Naukri', 'Indeed', 'Instahyre', 'Other'] as const;
-type Channel = (typeof CHANNELS)[number];
+export const APPLICATION_CHANNELS = [
+  'Direct ATS',
+  'Referral',
+  'LinkedIn',
+  'Naukri',
+  'Indeed',
+  'Instahyre',
+  'Other',
+] as const;
+export type ApplicationChannel = (typeof APPLICATION_CHANNELS)[number];
 
-function getNowIst(): Date {
-  return new Date(Date.now() + IST_OFFSET_MS);
+export interface AppliedCaptureDefaults {
+  initialHadReferral?: boolean;
+  initialChannel?: ApplicationChannel;
+  initialNotes?: string;
 }
 
 function getCurrentIstHour(): number {
-  return getNowIst().getUTCHours();
+  return new Date(Date.now() + IST_OFFSET_MS).getUTCHours();
 }
 
-function getFollowUpDatePlusDays(days: number): string {
-  const target = new Date(getNowIst().getTime() + days * 24 * 60 * 60 * 1000);
-  const yyyy = target.getUTCFullYear();
-  const mm = String(target.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(target.getUTCDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function detectInitialChannel(job: Job): Channel {
+function detectInitialChannel(job: Job): ApplicationChannel {
   const combined = [job.sub_source, job.ats_type, job.source, job.primary_apply_kind]
     .filter(Boolean)
     .join(' ')
@@ -53,48 +57,64 @@ function detectInitialChannel(job: Job): Channel {
   return 'Other';
 }
 
-function formatNotesWithChannel(rawNotes: string, channel: Channel): string {
-  const trimmed = rawNotes.trim();
-  if (/\[Channel:\s*[^\]]+\]/i.test(trimmed)) return trimmed;
-  return trimmed ? `[Channel: ${channel}]\n${trimmed}` : `[Channel: ${channel}]`;
-}
-
 export function AppliedCaptureModal(props: {
   job: Job;
   resumes: ResumeVariant[];
+  initialHadReferral?: boolean;
+  initialChannel?: ApplicationChannel;
+  initialNotes?: string;
   onClose: () => void;
   onSaved: () => void;
   onSkipSave: (job: Job) => Promise<void>;
   notify: (msg: string, isError?: boolean) => void;
 }) {
-  const { job, resumes, onClose, onSaved, onSkipSave, notify } = props;
+  const {
+    job,
+    resumes,
+    initialHadReferral,
+    initialChannel,
+    initialNotes,
+    onClose,
+    onSaved,
+    onSkipSave,
+    notify,
+  } = props;
   const formId = useId();
   const channelLabelId = useId();
 
   const defaultResumeId = resumes.find((r) => r.is_default)?.id ?? resumes[0]?.id ?? null;
-  const detectedChannel = detectInitialChannel(job);
+  const resolvedChannel: ApplicationChannel =
+    initialChannel ?? (initialHadReferral ? 'Referral' : detectInitialChannel(job));
+  const resolvedHadReferral = initialHadReferral ?? resolvedChannel === 'Referral';
 
   const [resumeId, setResumeId] = useState<string>(defaultResumeId !== null ? String(defaultResumeId) : '');
-  const [channel, setChannel] = useState<Channel>(detectedChannel);
-  const [hadReferral, setHadReferral] = useState<boolean>(false);
+  const [channel, setChannel] = useState<ApplicationChannel>(resolvedChannel);
+  const [hadReferral, setHadReferral] = useState<boolean>(resolvedHadReferral);
   const [istHour, setIstHour] = useState<string>(String(getCurrentIstHour()));
-  const [followUpDate, setFollowUpDate] = useState<string>(() => getFollowUpDatePlusDays(5));
+  const [followUpDate, setFollowUpDate] = useState<string>(() => getIstDateInputPlusDays(5));
   const [confirmationId, setConfirmationId] = useState<string>('');
-  const [notes, setNotes] = useState<string>('');
+  const [notes, setNotes] = useState<string>(initialNotes ?? '');
+  const [showRefStub, setShowRefStub] = useState<boolean>(resolvedHadReferral);
+  const [refName, setRefName] = useState<string>('');
+  const [refRole, setRefRole] = useState<string>('');
+  const [refLinkedin, setRefLinkedin] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const [skipping, setSkipping] = useState<boolean>(false);
 
-  const lastNonReferralChannelRef = useRef<Channel>(detectedChannel === 'Referral' ? 'Direct ATS' : detectedChannel);
+  const lastNonReferralChannelRef = useRef<ApplicationChannel>(
+    resolvedChannel === 'Referral' ? 'Direct ATS' : resolvedChannel,
+  );
   const busy = saving || skipping;
 
   const handleClose = () => {
     if (!busy) onClose();
   };
 
-  const handleSelectChannel = (next: Channel) => {
+  const handleSelectChannel = (next: ApplicationChannel) => {
     setChannel(next);
     if (next === 'Referral') {
       setHadReferral(true);
+      setShowRefStub(true);
     } else {
       lastNonReferralChannelRef.current = next;
       setHadReferral(false);
@@ -106,6 +126,7 @@ export function AppliedCaptureModal(props: {
     if (checked) {
       if (channel !== 'Referral') lastNonReferralChannelRef.current = channel;
       setChannel('Referral');
+      setShowRefStub(true);
     } else if (channel === 'Referral') {
       setChannel(lastNonReferralChannelRef.current);
     }
@@ -114,6 +135,11 @@ export function AppliedCaptureModal(props: {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
+    const cleanRefLinkedin = refLinkedin.trim();
+    if (cleanRefLinkedin && !safeHttpUrl(cleanRefLinkedin)) {
+      notify('Referrer LinkedIn URL must start with https:// or http://', true);
+      return;
+    }
     setSaving(true);
     try {
       const parsedHour = istHour.trim() === '' ? null : Number(istHour);
@@ -130,10 +156,31 @@ export function AppliedCaptureModal(props: {
         applied_at: new Date().toISOString(),
         applied_hour_ist: validHour,
         had_referral: hadReferral,
+        channel,
         follow_up_at: toIstFollowUpIso(followUpDate),
-        notes: formatNotesWithChannel(notes, channel),
+        notes: notes.trim(),
         mark_applied: true,
       });
+
+      const cleanRefName = refName.trim();
+      if (cleanRefName || cleanRefLinkedin || refRole.trim()) {
+        try {
+          await api.createContact({
+            company_id: job.company_id ?? undefined,
+            company_name: job.company_name,
+            job_id: job.id,
+            name: cleanRefName || `${job.company_name} Referral`,
+            role: refRole.trim(),
+            linkedin_url: cleanRefLinkedin,
+            relationship_type: 'referral',
+          });
+        } catch {
+          notify(`Application saved, but could not save referrer stub for ${job.company_name}.`, true);
+          onSaved();
+          onClose();
+          return;
+        }
+      }
 
       notify(`Saved application details for ${job.company_name}`);
       onSaved();
@@ -190,7 +237,7 @@ export function AppliedCaptureModal(props: {
         <div className="rd-sheet-field">
           <span id={channelLabelId} className="rd-field-label">Channel</span>
           <div className="rd-channel-pills" role="group" aria-labelledby={channelLabelId}>
-            {CHANNELS.map((c) => (
+            {APPLICATION_CHANNELS.map((c) => (
               <button
                 key={c}
                 type="button"
@@ -209,6 +256,7 @@ export function AppliedCaptureModal(props: {
           <label htmlFor="rd-apply-resume">Resume used</label>
           <select
             id="rd-apply-resume"
+            data-autofocus
             value={resumeId}
             onChange={(e) => setResumeId(e.target.value)}
             disabled={busy}
@@ -250,22 +298,78 @@ export function AppliedCaptureModal(props: {
           </div>
         </div>
 
-        <label className="rd-sheet-check" htmlFor="rd-apply-referral">
-          <input
-            id="rd-apply-referral"
-            type="checkbox"
-            checked={hadReferral}
-            onChange={(e) => handleToggleReferral(e.target.checked)}
-            disabled={busy}
-          />
-          <span>Submitted with a referral</span>
-        </label>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <label className="rd-sheet-check" htmlFor="rd-apply-referral">
+            <input
+              id="rd-apply-referral"
+              type="checkbox"
+              checked={hadReferral}
+              onChange={(e) => handleToggleReferral(e.target.checked)}
+              disabled={busy}
+            />
+            <span>Submitted with a referral</span>
+          </label>
+          {!hadReferral && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ minHeight: 28, fontSize: 12 }}
+              onClick={() => setShowRefStub((v) => !v)}
+              disabled={busy}
+            >
+              {showRefStub ? <X size={12} aria-hidden="true" /> : <UserPlus size={12} aria-hidden="true" />}
+              {showRefStub ? 'Hide Referrer' : '+ Add Referrer'}
+            </button>
+          )}
+        </div>
+
+        {(hadReferral || showRefStub) && (
+          <div className="rd-inset" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="muted" style={{ fontSize: 12, fontWeight: 600 }}>
+              Referrer Quick-Stub (optional)
+            </div>
+            <div className="rd-sheet-grid">
+              <div className="rd-sheet-field">
+                <label htmlFor="rd-apply-ref-name">Referrer Name</label>
+                <input
+                  id="rd-apply-ref-name"
+                  type="text"
+                  placeholder="Optional name"
+                  value={refName}
+                  onChange={(e) => setRefName(e.target.value)}
+                  disabled={busy}
+                />
+              </div>
+              <div className="rd-sheet-field">
+                <label htmlFor="rd-apply-ref-role">Referrer Role</label>
+                <input
+                  id="rd-apply-ref-role"
+                  type="text"
+                  placeholder="e.g. SDE-3 / EM"
+                  value={refRole}
+                  onChange={(e) => setRefRole(e.target.value)}
+                  disabled={busy}
+                />
+              </div>
+            </div>
+            <div className="rd-sheet-field">
+              <label htmlFor="rd-apply-ref-linkedin">Referrer LinkedIn URL</label>
+              <input
+                id="rd-apply-ref-linkedin"
+                type="url"
+                placeholder="https://linkedin.com/in/..."
+                value={refLinkedin}
+                onChange={(e) => setRefLinkedin(e.target.value)}
+                disabled={busy}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="rd-sheet-field">
           <label htmlFor="rd-apply-confirm">Confirmation ID (optional)</label>
           <input
             id="rd-apply-confirm"
-            data-autofocus
             type="text"
             placeholder="e.g. REQ-49201 or portal receipt ID"
             value={confirmationId}
@@ -279,7 +383,7 @@ export function AppliedCaptureModal(props: {
           <textarea
             id="rd-apply-notes"
             rows={2}
-            placeholder="Referrer name, tailoring tweak, or portal quirk…"
+            placeholder="Tailoring tweak, referrer context, or portal quirk…"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             disabled={busy}

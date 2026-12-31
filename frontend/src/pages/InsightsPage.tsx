@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react';
 import type { AnalyticsData, FunnelCounts } from '../types';
 import type { QuickFilter } from '../utils/jobFilters';
 
@@ -5,6 +6,9 @@ export type InsightsQuickFilter = QuickFilter;
 
 interface Props {
   analytics: AnalyticsData | null;
+  online?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onNavigatePipeline: (pill?: InsightsQuickFilter) => void;
   onNavigateApplications: () => void;
 }
@@ -46,6 +50,7 @@ const LABEL_MAP: Record<string, string> = {
   discovered: 'Discovered',
   shortlisted: 'Shortlisted',
   tailored: 'Tailored',
+  referral_requested: 'Asked for Referral',
   applied: 'Applied',
   assessment: 'Assessment',
   screening: 'Screening',
@@ -80,6 +85,7 @@ const STATUS_ORDER: string[] = [
   'discovered',
   'shortlisted',
   'tailored',
+  'referral_requested',
   'applied',
   'assessment',
   'screening',
@@ -259,14 +265,30 @@ function OutcomeBucketGroup({ heading, buckets, labelMap, minN = OUTCOME_MIN_N }
 
 export function InsightsPage({
   analytics,
+  online = true,
+  error = null,
+  onRetry,
   onNavigatePipeline,
   onNavigateApplications,
 }: Props) {
   if (!analytics) {
+    const failed = !online || Boolean(error);
     return (
       <div className="rd-insights">
         <div className="rd-card">
-          <div className="rd-empty">Loading insights…</div>
+          <div className="rd-empty" style={{ gap: 10 }}>
+            <div style={{ fontWeight: 600, color: failed ? 'var(--danger)' : undefined }}>
+              {failed ? 'Insights unavailable' : 'Loading insights…'}
+            </div>
+            <div className="muted" style={{ fontSize: 12.5 }}>
+              {error || (!online ? 'Could not reach the local backend API on port 8000.' : 'Aggregating pipeline metrics and source scorecards.')}
+            </div>
+            {failed && onRetry && (
+              <button type="button" className="btn btn-primary btn-sm" style={{ minHeight: 28 }} onClick={onRetry}>
+                <RefreshCw size={13} aria-hidden="true" /> Retry
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -322,6 +344,13 @@ export function InsightsPage({
   const hasTierBreakdown = typeof dh?.teaser_jd_count === 'number' || typeof dh?.short_jd_count === 'number';
   const sourceTotal = Object.values(analytics.by_source ?? {}).reduce((a, b) => a + b, 0);
   const scorecardEntries = Object.entries(analytics.source_scorecard ?? {});
+  const referralFunnel = analytics.referral_funnel ?? {
+    asked_total: analytics.referral_requested ?? (analytics.by_status.referral_requested ?? 0),
+    still_waiting: analytics.by_status.referral_requested ?? 0,
+    overdue_followups: 0,
+    got_referral_applied: analytics.outcome_insights?.by_referral?.with_referral?.applied ?? 0,
+    no_reply_direct_applied: 0,
+  };
 
   return (
     <div className="rd-insights">
@@ -422,6 +451,57 @@ export function InsightsPage({
               </div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Compact Referral Stage Funnel */}
+      <div className="rd-card">
+        <div className="rd-card-header">
+          <h3 className="rd-section-title" style={{ margin: 0 }}>Referral Stage Funnel</h3>
+          <button
+            type="button"
+            className="btn-link tabular"
+            style={{ fontSize: 12, textDecoration: 'none' }}
+            onClick={() => onNavigatePipeline('referral_requested')}
+          >
+            View asked roles →
+          </button>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+            gap: 8,
+          }}
+          role="list"
+          aria-label="Referral stage funnel"
+        >
+          <div className="rd-funnel-step" role="listitem">
+            <span className="rd-muted" style={{ fontSize: 11.5 }}>Asked Total</span>
+            <strong className="tabular" style={{ fontSize: 18 }}>{referralFunnel.asked_total}</strong>
+          </div>
+          <div className="rd-funnel-step" role="listitem">
+            <span className="rd-muted" style={{ fontSize: 11.5 }}>Still Waiting</span>
+            <strong className="tabular" style={{ fontSize: 18, color: referralFunnel.still_waiting > 0 ? 'var(--status-referral-requested-fg)' : undefined }}>
+              {referralFunnel.still_waiting}
+            </strong>
+          </div>
+          <div className="rd-funnel-step" role="listitem">
+            <span className="rd-muted" style={{ fontSize: 11.5 }}>Overdue</span>
+            <strong className="tabular" style={{ fontSize: 18, color: referralFunnel.overdue_followups > 0 ? 'var(--danger)' : undefined }}>
+              {referralFunnel.overdue_followups}
+            </strong>
+          </div>
+          <div className="rd-funnel-step" role="listitem">
+            <span className="rd-muted" style={{ fontSize: 11.5 }}>Got Referral → Applied</span>
+            <strong className="tabular" style={{ fontSize: 18, color: referralFunnel.got_referral_applied > 0 ? 'var(--success)' : undefined }}>
+              {referralFunnel.got_referral_applied}
+            </strong>
+          </div>
+          <div className="rd-funnel-step" role="listitem">
+            <span className="rd-muted" style={{ fontSize: 11.5 }}>No Reply → Direct Applied</span>
+            <strong className="tabular" style={{ fontSize: 18 }}>{referralFunnel.no_reply_direct_applied}</strong>
+          </div>
         </div>
       </div>
 

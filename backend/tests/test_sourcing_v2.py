@@ -384,7 +384,7 @@ def test_scoring_v5_deterministic_invariants() -> None:
         score_job,
     )
 
-    assert SCORING_VERSION == "5.0"
+    assert SCORING_VERSION == "6.0"
 
     # Hard-rejected competing backend language roles (never re-enter DB on ATS sync!)
     assert is_hard_mismatch_jd("Senior Fullstack Engineer (Java + React.js)", "We build scalable systems.")[0] is True
@@ -926,8 +926,11 @@ def test_sprint1_title_keywords_review_location_retries_and_telemetry() -> None:
     assert evaluate_location_match("India - Remote", "Collaborate with our Bengaluru engineering hub.") == (True, "review")
     assert evaluate_location_match("Karnataka, India", "Hybrid out of Bangalore.") == (True, "review")
     assert evaluate_location_match("Remote - India - Remote", "Team based in BLR.") == (True, "review")
-    assert is_review_location("India - Remote", "Remote across EMEA and India.") is False
-    assert evaluate_location_match("India - Remote", "Remote across India.") == (False, "rejected")
+    from app.services.app_config import PersonalConfig
+    assert is_review_location("India - Remote", "Remote across EMEA and India.") is True
+    assert is_review_location("India - Remote", "Remote across EMEA and India.", cfg=PersonalConfig(allow_remote_india=False)) is False
+    assert evaluate_location_match("India - Remote", "Remote across India.") == (True, "review")
+    assert evaluate_location_match("India - Remote", "Remote across India.", cfg=PersonalConfig(allow_remote_india=False)) == (False, "rejected")
     assert evaluate_location_match("Hyderabad, India", "Works closely with Bengaluru team.") == (False, "rejected")
     assert evaluate_location_match("Pune, Remote - India", "Bengaluru office optional.") == (False, "rejected")
 
@@ -966,18 +969,23 @@ def test_sprint1_title_keywords_review_location_retries_and_telemetry() -> None:
     # 4. Bronze rejection telemetry persistence, API aggregation, review location enrichment & TTL prune
     with TestClient(app) as client:
         with Session(engine) as session:
-            prof = session.get(Profile, 1)
-            if prof:
-                sc_rev, det_rev = score_job(
-                    prof,
-                    company_name="ReviewLocCo",
-                    title="Backend Engineer (Python)",
-                    location="India - Remote",
-                    jd_raw="Build APIs in Python and FastAPI. Engineering team hub is Bengaluru.",
-                    company_type="established_product",
-                )
-                assert sc_rev > 0
-                assert any("review" in r.lower() for r in det_rev["reasons"])
+            prof = Profile(
+                id=1,
+                years_experience=4,
+                target_roles_json=json.dumps(["Backend Engineer"]),
+                skills_json=json.dumps(["Python", "FastAPI"]),
+                preferred_locations_json=json.dumps(["Bengaluru"]),
+            )
+            sc_rev, det_rev = score_job(
+                prof,
+                company_name="ReviewLocCo",
+                title="Backend Engineer (Python)",
+                location="India - Remote",
+                jd_raw="Build APIs in Python and FastAPI. Engineering team hub is Bengaluru.",
+                company_type="established_product",
+            )
+            assert sc_rev > 0
+            assert any("review" in r.lower() for r in det_rev["reasons"])
 
             col = RejectionCollector("greenhouse", "TelemetryCo")
             for i in range(8):
@@ -1082,7 +1090,7 @@ def test_sprint2_and_sprint3_hardening_features() -> None:
     edited_jd = "Updated header line. " + base_jd
     assert jd_jaccard_similarity(base_jd, edited_jd, n=5) >= 0.88
     assert jd_jaccard_similarity(base_jd, "completely unrelated accounting tax audit finance compliance " * 20, n=5) < 0.2
-    assert len(_SQLITE_INDEXES) == 8
+    assert len(_SQLITE_INDEXES) == 14
 
     with TestClient(app) as client:
         with Session(engine) as session:

@@ -11,17 +11,31 @@ var (
 	blrNameRe = regexp.MustCompile(`(?i)(bengaluru|bangalore|\bblr\b)`)
 	neighborhoodRe = regexp.MustCompile(`(?i)\b(electronic city|whitefield|marathahalli|bellandur|manyata|koramangala|hsr layout|hsr|indiranagar|jayanagar|jp nagar|hebbal|yelahanka|kr puram|mahadevapura|sarjapur|brookefield|kadubeesanahalli|cv raman nagar|domlur|btm layout|banashankari)\b`)
 	nonBlrCityRe = regexp.MustCompile(`(?i)\b(hyderabad|hyd|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|delhi|new delhi|ncr|kolkata|calcutta|ahmedabad|jaipur|kochi|cochin|thiruvananthapuram|trivandrum|indore|coimbatore|nagpur|chandigarh|bhopal|lucknow)\b`)
+	foreignWhitefieldRe = regexp.MustCompile(`(?i)\b(?:uk|united kingdom|england|scotland|manchester|bury|london|usa|united states|us|new hampshire|nh|maine|me|oklahoma|ok|canada|australia)\b`)
+	indiaContextRe = regexp.MustCompile(`(?i)\b(?:india|karnataka|bengaluru|bangalore|blr)\b`)
+	indiaWordRe = regexp.MustCompile(`(?i)(?:^|[^a-z])india(?:[^a-z]|$)`)
 	reviewRe = regexp.MustCompile(`(?i)(?:^\s*india\s*$|\bkarnataka\b|\bindia\s*[-–/(),]?\s*remote\b|\bremote\s*[-–/(),]?\s*india\b|\bindia\s*\(\s*remote\s*\)|\bremote\s*\(\s*india\s*\))`)
 	remoteIndiaRe = regexp.MustCompile(`(?i)(?:\bindia\s*[-–/(),]?\s*remote\b|\bremote\s*[-–/(),]?\s*india\b|\bindia\s*\(\s*remote\s*\)|\bremote\s*\(\s*india\s*\))`)
 )
 
-// LooksBengaluru reports a Bengaluru / Bangalore / BLR or known BLR neighborhood label.
+// LooksBengaluru reports a Bengaluru / Bangalore / BLR or known BLR neighborhood label,
+// excluding foreign Whitefield matches (UK/US/CA/AU) lacking India context.
 func LooksBengaluru(s string) bool {
 	low := strings.ToLower(strings.TrimSpace(s))
 	if low == "" {
 		return false
 	}
-	return blrNameRe.MatchString(low) || neighborhoodRe.MatchString(low)
+	if blrNameRe.MatchString(low) {
+		return true
+	}
+	m := neighborhoodRe.FindStringSubmatch(low)
+	if len(m) == 0 {
+		return false
+	}
+	if m[1] == "whitefield" && foreignWhitefieldRe.MatchString(low) && !indiaContextRe.MatchString(low) {
+		return false
+	}
+	return true
 }
 
 // PendingReview is true for India / Karnataka / India-Remote labels without a non-BLR city.
@@ -64,7 +78,7 @@ func InferFromURL(u string) string {
 	if nonBlrCityRe.MatchString(low) {
 		return ""
 	}
-	if strings.Contains(low, "india") {
+	if indiaWordRe.MatchString(low) {
 		return "India"
 	}
 	return ""

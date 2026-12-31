@@ -6,6 +6,7 @@ $ErrorActionPreference = "SilentlyContinue"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Stop-ProcessGracefully([int]$targetPid) {
+    if ($targetPid -le 0) { return }
     $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
     if (-not $proc) { return }
     # Try graceful close first so uvicorn runs FastAPI lifespan shutdown (checkpoint_sqlite_wal()).
@@ -50,6 +51,9 @@ if (-not $KeepDocker) {
                     Pop-Location
                 }
             }
+        } else {
+            # Docker daemon is stopped (normal for default go_http mode).
+            $global:LASTEXITCODE = 0
         }
     }
 }

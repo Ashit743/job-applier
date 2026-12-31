@@ -18,9 +18,17 @@ COVERAGE_XRAY_QUERIES: tuple[str, ...] = (
 )
 
 
+_SHORT_BRAND_TOKENS = {"bt", "ge", "hp", "3m"}
+_STOP_COMPANY_TOKENS = {"the", "and", "for", "india", "global", "group", "limited", "pvt", "ltd"}
+
+
 def _query_matches_company(query: str, company_name: str) -> bool:
     blob = (query or "").lower()
-    tokens = [t for t in re_tokens(company_name) if len(t) >= 3 and t not in {"the", "and", "for", "india", "global", "group", "limited", "pvt", "ltd"}]
+    tokens = [
+        t
+        for t in re_tokens(company_name)
+        if (len(t) >= 3 or t in _SHORT_BRAND_TOKENS) and t not in _STOP_COMPANY_TOKENS
+    ]
     if not tokens:
         return False
     return any(re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", blob) for tok in tokens)

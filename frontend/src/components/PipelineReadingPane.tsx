@@ -1,21 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Check,
-  ExternalLink,
+  Clock,
   FileText,
   PanelRightOpen,
   RefreshCw,
+  Send,
   Star,
-  UserPlus,
-  Users,
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useApplyReturnPrompt } from '../hooks/useApplyReturnPrompt';
 import type { Contact, Job, JobDetail, JobStatus, ResumeVariant } from '../types';
-import { safeHttpUrl, safeMailtoHref, buildReferralSearchUrl } from '../utils/urls';
-import { formatShortDate, formatAge } from '../utils/dates';
+import { safeHttpUrl, buildReferralSearchUrl } from '../utils/urls';
+import { formatShortDate, formatAge, getIstFollowUpIsoPlusDays } from '../utils/dates';
 import { getScoreBadgeStyle, getStatusMeta, normalizeJdToParagraphs } from '../utils/jobMeta';
+import { buildReferralDmTemplate, copyTextToClipboard, openReferralSearch } from '../utils/referral';
+import type { AppliedCaptureDefaults } from './AppliedCaptureModal';
+import { CompanyReferrersPanel } from './CompanyReferrersPanel';
 import { AtsBadge } from './StatusBadge';
 import { JobDecisionStrip, getJobJdLength } from './job/JobDecisionStrip';
 import { ThinJdCallout } from './job/ThinJdCallout';
@@ -78,23 +82,29 @@ function formatFreshness(job: Job): string {
 export function PipelineReadingPane({
   jobId,
   summaryJob = null,
+  detailVersion = 0,
+  inertBackground = false,
   resumes,
   contacts,
   onOpenFullDrawer,
   onRequestMarkApplied,
   onQuickStatus,
   onAdvanceNext,
+  onBackToQueue,
   onChanged,
   notify,
 }: {
   jobId: number | null;
   summaryJob?: Job | null;
+  detailVersion?: number;
+  inertBackground?: boolean;
   resumes: ResumeVariant[];
   contacts: Contact[];
   onOpenFullDrawer: (id: number) => void;
-  onRequestMarkApplied: (job: Job) => void;
+  onRequestMarkApplied: (job: Job, defaults?: AppliedCaptureDefaults) => void;
   onQuickStatus: (job: Job, status: JobStatus) => Promise<void>;
   onAdvanceNext: () => void;
+  onBackToQueue?: () => void;
   onChanged: () => void;
   notify: (msg: string, isError?: boolean) => void;
 }) {
@@ -102,16 +112,21 @@ export function PipelineReadingPane({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+  const [expandRefForm, setExpandRefForm] = useState(false);
 
-  const [showAddRef, setShowAddRef] = useState(false);
-  const [refName, setRefName] = useState('');
-  const [refRole, setRefRole] = useState('');
-  const [refLinkedin, setRefLinkedin] = useState('');
-  const [savingRef, setSavingRef] = useState(false);
-
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
   const latestJobIdRef = useRef<number | null>(jobId);
   latestJobIdRef.current = jobId;
+
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    (el as HTMLDivElement & { inert?: boolean }).inert = Boolean(inertBackground);
+    return () => {
+      (el as HTMLDivElement & { inert?: boolean }).inert = false;
+    };
+  }, [inertBackground, jobId, loading]);
 
   const fetchDetail = useCallback(async (targetId: number) => {
     const seq = ++requestSeqRef.current;
@@ -132,10 +147,7 @@ export function PipelineReadingPane({
   }, [notify]);
 
   useEffect(() => {
-    setShowAddRef(false);
-    setRefName('');
-    setRefRole('');
-    setRefLinkedin('');
+    setExpandRefForm(false);
     setLoadError(null);
     if (jobId === null) {
       requestSeqRef.current += 1;
@@ -144,12 +156,16 @@ export function PipelineReadingPane({
       return;
     }
     void fetchDetail(jobId);
-  }, [jobId, fetchDetail]);
+  }, [jobId, detailVersion, fetchDetail]);
 
   // Never display stale JD/intelligence from a previously selected job during rapid J/K triage.
   const activeDetail = jobId !== null && detail && detail.id === jobId ? detail : null;
   const headerJob: Job | null =
     activeDetail ?? (jobId !== null && summaryJob && summaryJob.id === jobId ? summaryJob : null);
+
+  const applyPrompt = useApplyReturnPrompt({
+    jobs: headerJob ? [headerJob] : [],
+  });
 
   const rawJdText = activeDetail?.jd_raw || '';
   const rawJdLen = activeDetail ? getJobJdLength(activeDetail) : 0;
@@ -190,7 +206,7 @@ export function PipelineReadingPane({
   if (jobId === null) {
     return (
       <div className="rd-empty">
-        <FileText size={26} style={{ opacity: 0.45, marginBottom: 8 }} />
+        <FileText size={26} style={{ opacity: 0.45, marginBottom: 8 }} aria-hidden="true" />
         <div>Select a role from the queue to inspect the full JD, match reasoning, and referrers.</div>
       </div>
     );
@@ -199,10 +215,8 @@ export function PipelineReadingPane({
   const chance = headerJob ? (headerJob.match_details?.acceptance_score ?? headerJob.match_score) : 0;
   const chanceStyle = getScoreBadgeStyle(chance, headerJob?.match_details?.blocked);
   const applyUrl = headerJob ? safeHttpUrl(headerJob.apply_url || headerJob.canonical_url) : null;
-  const referralUrl = headerJob
-    ? safeHttpUrl(buildReferralSearchUrl(headerJob.company_name, headerJob.enrichment?.referral_search_url))
-    : null;
   const isShortlisted = headerJob?.status === 'shortlisted' || headerJob?.status === 'tailored';
+  const isReferralRequested = headerJob?.status === 'referral_requested';
   const isApplied = headerJob?.status === 'applied';
   const statusMeta = headerJob ? getStatusMeta(headerJob.status) : null;
 
@@ -233,6 +247,50 @@ export function PipelineReadingPane({
     }
   };
 
+  const handleAskReferral = async () => {
+    const target = activeDetail ?? headerJob;
+    if (!target || statusBusy) return;
+    openReferralSearch(target);
+    const copied = await copyTextToClipboard(buildReferralDmTemplate(target));
+    setStatusBusy(true);
+    try {
+      await api.updateJob(target.id, { status: 'referral_requested' });
+      setExpandRefForm(true);
+      notify(
+        copied
+          ? `Moved to Asked for Referral (+3d follow-up). DM template copied — add a referrer stub below.`
+          : `Moved to Asked for Referral (+3d follow-up). Add a referrer stub below.`,
+      );
+      if (latestJobIdRef.current === target.id) await fetchDetail(target.id);
+      onChanged();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update status to Asked for Referral', true);
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  const handleNudgeReferral = async () => {
+    const target = activeDetail ?? headerJob;
+    if (!target || statusBusy) return;
+    setStatusBusy(true);
+    try {
+      await api.updateJob(target.id, { follow_up_at: getIstFollowUpIsoPlusDays(2) });
+      try {
+        await api.addTimelineEvent(target.id, 'follow_up', 'Nudged referral follow-up by +2d');
+      } catch {
+        // non-blocking
+      }
+      notify(`Snoozed referral follow-up for ${target.company_name} by +2d.`);
+      if (latestJobIdRef.current === target.id) await fetchDetail(target.id);
+      onChanged();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to nudge follow-up', true);
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
   const handleSkip = async () => {
     const target = activeDetail ?? headerJob;
     if (!target || statusBusy) return;
@@ -247,47 +305,6 @@ export function PipelineReadingPane({
     }
   };
 
-  const handleAddReferrer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = activeDetail ?? headerJob;
-    if (!target || savingRef) return;
-    const cleanName = refName.trim();
-    if (!cleanName) {
-      notify('Enter a referrer name.', true);
-      return;
-    }
-    const cleanLinkedin = refLinkedin.trim();
-    if (cleanLinkedin && !safeHttpUrl(cleanLinkedin)) {
-      notify('LinkedIn URL must start with https:// or http://', true);
-      return;
-    }
-    setSavingRef(true);
-    try {
-      await api.createContact({
-        company_id: target.company_id,
-        company_name: target.company_name,
-        job_id: target.id,
-        name: cleanName,
-        role: refRole.trim(),
-        linkedin_url: cleanLinkedin,
-        relationship_type: 'referral',
-      });
-      if (latestJobIdRef.current === target.id) {
-        setRefName('');
-        setRefRole('');
-        setRefLinkedin('');
-        setShowAddRef(false);
-        await fetchDetail(target.id);
-      }
-      notify(`Added referrer ${cleanName} at ${target.company_name}.`);
-      onChanged();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to add referrer', true);
-    } finally {
-      setSavingRef(false);
-    }
-  };
-
   const postedRef = headerJob?.date_posted || headerJob?.discovered_at;
   const postedLabel = headerJob ? formatShortDate(postedRef) : '';
   const ageLabel = headerJob ? formatAge(postedRef) : '';
@@ -297,9 +314,25 @@ export function PipelineReadingPane({
       : '';
 
   return (
-    <>
+    <div
+      ref={paneRef}
+      aria-hidden={inertBackground || undefined}
+      style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}
+    >
       {/* Non-sticky title header */}
       <div className="rd-reader-head" style={{ flexShrink: 0 }}>
+        {onBackToQueue && (
+          <div style={{ marginBottom: 6 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm rd-split-back-btn"
+              style={{ minHeight: 28, padding: '0 8px' }}
+              onClick={onBackToQueue}
+            >
+              <ArrowLeft size={14} aria-hidden="true" /> Back to queue
+            </button>
+          </div>
+        )}
         {headerJob ? (
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16 }}>
             <div style={{ minWidth: 0, flex: 1 }}>
@@ -368,7 +401,7 @@ export function PipelineReadingPane({
         )}
       </div>
 
-      {/* Sticky Action Bar — hoisted directly as sibling inside scrollable .rd-split-detail */}
+      {/* Sticky Action Bar */}
       {headerJob && (
         <div className="rd-reader-actions" style={{ flexShrink: 0 }} role="toolbar" aria-label="Role actions">
           {applyUrl ? (
@@ -378,8 +411,9 @@ export function PipelineReadingPane({
               rel="noopener noreferrer"
               className="btn btn-primary btn-sm"
               style={{ minHeight: 28 }}
+              onClick={() => applyPrompt.trackExternalApply(activeDetail ?? headerJob)}
             >
-              Apply <ArrowUpRight size={13} />
+              Apply <ArrowUpRight size={13} aria-hidden="true" />
             </a>
           ) : (
             <button
@@ -389,7 +423,7 @@ export function PipelineReadingPane({
               disabled
               title="No valid http(s) apply link saved"
             >
-              Apply <ArrowUpRight size={13} />
+              Apply <ArrowUpRight size={13} aria-hidden="true" />
             </button>
           )}
           <button
@@ -408,14 +442,34 @@ export function PipelineReadingPane({
             }}
             onClick={() => onRequestMarkApplied(activeDetail ?? headerJob)}
           >
-            <Check size={13} /> Applied
+            <Check size={13} aria-hidden="true" /> Applied
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={statusBusy}
+            onClick={() => void handleAskReferral()}
+            title="Open LinkedIn search, copy DM template, and move to Asked for Referral (+3d follow-up)"
+            style={{
+              minHeight: 28,
+              ...(isReferralRequested
+                ? {
+                    background: 'var(--status-referral-requested-bg)',
+                    color: 'var(--status-referral-requested-fg)',
+                    borderColor: 'transparent',
+                    fontWeight: 600,
+                  }
+                : {}),
+            }}
+          >
+            <Send size={12} aria-hidden="true" /> {isReferralRequested ? 'Asked Referral' : 'Ask Referral'}
           </button>
           <button
             type="button"
             className="btn btn-sm"
             disabled={statusBusy}
             aria-pressed={isShortlisted}
-            onClick={handleShortlist}
+            onClick={() => void handleShortlist()}
             style={{
               minHeight: 28,
               ...(isShortlisted
@@ -428,7 +482,7 @@ export function PipelineReadingPane({
                 : {}),
             }}
           >
-            <Star size={13} fill={isShortlisted ? 'currentColor' : 'none'} />
+            <Star size={13} fill={isShortlisted ? 'currentColor' : 'none'} aria-hidden="true" />
             {isShortlisted ? 'Shortlisted' : 'Shortlist'}
           </button>
           <button
@@ -436,24 +490,11 @@ export function PipelineReadingPane({
             className="btn btn-sm"
             style={{ minHeight: 28 }}
             disabled={statusBusy}
-            onClick={handleSkip}
+            onClick={() => void handleSkip()}
             title="Skip this role (X)"
           >
-            <X size={13} /> Skip
+            <X size={13} aria-hidden="true" /> Skip
           </button>
-          {referralUrl && (
-            <a
-              href={referralUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-sm"
-              style={{ minHeight: 28 }}
-              title="Search LinkedIn People in Bengaluru at this company (R)"
-              aria-label={`Find referrals at ${headerJob.company_name}`}
-            >
-              Referral <ArrowUpRight size={13} />
-            </a>
-          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -461,8 +502,123 @@ export function PipelineReadingPane({
             onClick={() => onOpenFullDrawer(headerJob.id)}
             title="Open full job drawer (Tailor, Snapshot, Timeline)"
           >
-            <PanelRightOpen size={13} /> Drawer
+            <PanelRightOpen size={13} aria-hidden="true" /> Drawer
           </button>
+        </div>
+      )}
+
+      {/* Gentle post-Apply return prompt */}
+      {applyPrompt.promptJob && headerJob && applyPrompt.promptJob.id === headerJob.id && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            margin: '10px 20px 0',
+            padding: '8px 12px',
+            borderRadius: 10,
+            border: '1px solid var(--primary)',
+            background: 'var(--primary-soft)',
+            color: 'var(--primary-soft-text)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            fontSize: 12.5,
+          }}
+        >
+          <span>
+            Did you submit your application to <strong>{headerJob.company_name}</strong>?
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ minHeight: 28 }}
+              onClick={() => {
+                const target = applyPrompt.promptJob!;
+                applyPrompt.dismissPrompt();
+                onRequestMarkApplied(target);
+              }}
+            >
+              Log Application
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ minHeight: 28, color: 'var(--primary-soft-text)' }}
+              onClick={applyPrompt.dismissPrompt}
+            >
+              Not yet
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated referral_requested follow-up actions */}
+      {headerJob && isReferralRequested && (
+        <div
+          role="region"
+          aria-label="Referral follow-up actions"
+          style={{
+            margin: '10px 20px 0',
+            padding: '9px 12px',
+            borderRadius: 10,
+            background: 'var(--status-referral-requested-bg)',
+            color: 'var(--status-referral-requested-fg)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            fontSize: 12.5,
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>
+            Waiting on referral
+            {headerJob.follow_up_at ? ` · Follow up ${formatShortDate(headerJob.follow_up_at)}` : ''}
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ minHeight: 28 }}
+              disabled={statusBusy}
+              onClick={() =>
+                onRequestMarkApplied(activeDetail ?? headerJob, {
+                  initialHadReferral: true,
+                  initialChannel: 'Referral',
+                })
+              }
+            >
+              Got Referral → Applied
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ minHeight: 28 }}
+              disabled={statusBusy}
+              onClick={() => {
+                if (applyUrl) window.open(applyUrl, '_blank', 'noopener,noreferrer');
+                onRequestMarkApplied(activeDetail ?? headerJob, {
+                  initialHadReferral: false,
+                  initialChannel: 'Direct ATS',
+                  initialNotes: 'Applied direct after no referral reply',
+                });
+              }}
+            >
+              No Reply → Apply Anyway
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ minHeight: 28 }}
+              disabled={statusBusy}
+              onClick={() => void handleNudgeReferral()}
+            >
+              <Clock size={12} aria-hidden="true" /> Nudge (+2d)
+            </button>
+          </div>
         </div>
       )}
 
@@ -490,7 +646,7 @@ export function PipelineReadingPane({
               style={{ minHeight: 28 }}
               onClick={() => jobId !== null && void fetchDetail(jobId)}
             >
-              <RefreshCw size={12} /> Retry
+              <RefreshCw size={12} aria-hidden="true" /> Retry
             </button>
           </div>
         ) : !activeDetail && loading ? (
@@ -516,136 +672,15 @@ export function PipelineReadingPane({
               />
             )}
 
-            {/* Referrers card */}
-            <section
-              className="rd-referrer-card"
-              aria-label={`Referrers at ${activeDetail.company_name}`}
-              style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: 'var(--text)',
-                  }}
-                >
-                  <Users size={13} />
-                  <span>Referrers at {activeDetail.company_name}</span>
-                  {companyReferrers.length > 0 && (
-                    <span className="muted tabular" style={{ fontWeight: 500 }}>
-                      ({companyReferrers.length})
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ minHeight: 28, fontSize: 11.5, padding: '0 8px' }}
-                  aria-expanded={showAddRef}
-                  onClick={() => setShowAddRef((v) => !v)}
-                >
-                  <UserPlus size={12} /> {showAddRef ? 'Close' : '+ Quick Add Referrer'}
-                </button>
-              </div>
-
-              {companyReferrers.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {companyReferrers.map((c) => {
-                    const li = safeHttpUrl(c.linkedin_url);
-                    const mail = safeMailtoHref(c.email);
-                    return (
-                      <div
-                        key={c.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          fontSize: 12.5,
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <span>
-                          <strong style={{ fontWeight: 500 }}>{c.name}</strong>
-                          {c.role && <span className="muted"> · {c.role}</span>}
-                        </span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                          {li && (
-                            <a
-                              href={li}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
-                            >
-                              LinkedIn <ExternalLink size={11} />
-                            </a>
-                          )}
-                          {mail && <a href={mail}>{c.email}</a>}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {showAddRef && (
-                <form
-                  onSubmit={handleAddReferrer}
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: 6,
-                    alignItems: 'center',
-                  }}
-                >
-                  <input
-                    type="text"
-                    placeholder="Name *"
-                    value={refName}
-                    onChange={(e) => setRefName(e.target.value)}
-                    aria-label="Referrer name"
-                    style={{ flex: '1 1 130px', minWidth: 110, height: 32, fontSize: 12 }}
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="Role (e.g. SDE-3)"
-                    value={refRole}
-                    onChange={(e) => setRefRole(e.target.value)}
-                    aria-label="Referrer role"
-                    style={{ flex: '1 1 130px', minWidth: 110, height: 32, fontSize: 12 }}
-                  />
-                  <input
-                    type="url"
-                    placeholder="LinkedIn URL"
-                    value={refLinkedin}
-                    onChange={(e) => setRefLinkedin(e.target.value)}
-                    aria-label="Referrer LinkedIn URL"
-                    style={{ flex: '1.4 1 160px', minWidth: 130, height: 32, fontSize: 12 }}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary btn-sm"
-                    disabled={savingRef}
-                    style={{ minHeight: 32, flexShrink: 0 }}
-                  >
-                    {savingRef ? 'Saving…' : 'Save'}
-                  </button>
-                </form>
-              )}
-            </section>
+            <CompanyReferrersPanel
+              key={`${activeDetail.id}-${expandRefForm ? 'open' : 'closed'}`}
+              job={activeDetail}
+              contacts={companyReferrers}
+              defaultShowForm={expandRefForm}
+              allowQuickStub
+              onSaved={handleDetailUpdated}
+              notify={notify}
+            />
 
             {/* Clean Reader JD */}
             <article className="rd-reader-jd" aria-label="Job description">
@@ -664,6 +699,6 @@ export function PipelineReadingPane({
           </>
         ) : null}
       </div>
-    </>
+    </div>
   );
 }

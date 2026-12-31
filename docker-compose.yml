@@ -1,6 +1,6 @@
-# Optional event-driven local stack for Phase 2 (Kafka-compatible Redpanda + Console).
-# Start with:  docker compose --profile events up -d
-# Stop with:   docker compose --profile events down
+# Optional event-driven local stack (activated with start.ps1 -Mode kafka / start.sh --mode kafka).
+# Manual start:  docker compose --profile events up -d
+# Stop with:     docker compose --profile events down   (or .\stop.ps1 / ./stop.sh)
 # Note: Windows Docker Desktop should use ~/.wslconfig memory=4GB.
 
 services:

@@ -270,8 +270,8 @@ export function CompanyWatchlistTab({
         <input
           type="search"
           aria-label="Search target companies"
-          style={{ flex: '1 1 130px', minWidth: 130, maxWidth: 240 }}
-          placeholder="Search companies…"
+          style={{ flex: '1 1 180px', minWidth: 160, maxWidth: 260 }}
+          placeholder="Search name or slug…"
           value={companySearch}
           onChange={(e) => {
             setCompanySearch(e.target.value);
@@ -415,7 +415,7 @@ export function CompanyWatchlistTab({
             <tr>
               <th scope="col">Company</th>
               <th scope="col">ATS</th>
-              <th scope="col">Slug</th>
+              <th scope="col" className="rd-col-hide-md">Slug</th>
               <th scope="col" style={{ width: 52 }}>Jobs</th>
               <th scope="col" style={{ width: 48 }} title="Watchlisted">On</th>
               <th scope="col" style={{ width: 92 }}>Synced</th>
@@ -460,7 +460,7 @@ export function CompanyWatchlistTab({
                           ))}
                         </select>
                       </td>
-                      <td>
+                      <td className="rd-col-hide-md">
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                           <input
                             value={editCoDraft.board_slug || ''}
@@ -582,7 +582,7 @@ export function CompanyWatchlistTab({
                       </div>
                     </td>
                     <td><AtsBadge ats={c.ats_type} mono /></td>
-                    <td>
+                    <td className="rd-col-hide-md">
                       <code
                         title={c.board_slug || ''}
                         style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block', verticalAlign: 'middle' }}

@@ -277,6 +277,19 @@ def get_aggregator_status(session: Session, *, cfg: PersonalConfig | None = None
     ]
 
 
+# 8 clean, non-overlapping Workday/GCC Google X-Ray batches (zero overlap with free EP portals).
+DEFAULT_SERPAPI_WORKDAY_QUERIES: tuple[str, ...] = (
+    '(site:visa.wd5.myworkdayjobs.com OR site:postman.wd108.myworkdayjobs.com OR site:thomsonreuters.wd5.myworkdayjobs.com OR site:lseg.wd3.myworkdayjobs.com) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:walmart.wd5.myworkdayjobs.com OR site:salesforce.wd12.myworkdayjobs.com OR site:servicenow.wd1.myworkdayjobs.com OR site:target.wd5.myworkdayjobs.com) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:elevancehealth.wd1.myworkdayjobs.com OR site:mckesson.wd3.myworkdayjobs.com OR site:firstam.wd1.myworkdayjobs.com OR site:veralto.wd1.myworkdayjobs.com) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:browserstack.wd3.myworkdayjobs.com OR site:ghr.wd1.myworkdayjobs.com OR site:expedia.wd108.myworkdayjobs.com OR site:guidewire.wd5.myworkdayjobs.com) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:higher.gs.com OR site:jobs.bt.com OR site:careers.ibm.com OR site:motorolasolutions.com/en_us/about/careers OR site:akamai.com/careers) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:cba.wd3.myworkdayjobs.com OR site:ntrs.wd1.myworkdayjobs.com OR site:aig.wd1.myworkdayjobs.com OR site:spgi.wd5.myworkdayjobs.com OR site:fis.wd5.myworkdayjobs.com) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:maersk.wd3.myworkdayjobs.com OR site:diageo.wd3.myworkdayjobs.com OR site:ag.wd3.myworkdayjobs.com OR site:sabre.wd1.myworkdayjobs.com OR site:manh.wd5.myworkdayjobs.com) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+    '(site:globalfoundries.wd1.myworkdayjobs.com OR site:nxp.wd3.myworkdayjobs.com OR site:fico.wd1.myworkdayjobs.com OR site:3m.wd1.myworkdayjobs.com OR site:careers.juspay.io) ("Bengaluru" OR "Bangalore") ("Software Engineer" OR "Backend" OR "SDE") -principal -staff -intern -manager',
+)
+
+
 def ensure_default_saved_queries(session: Session) -> None:
     if session.exec(select(SavedQuery)).first():
         return
@@ -287,6 +300,10 @@ def ensure_default_saved_queries(session: Session) -> None:
         SavedQuery(provider="serpapi_gjobs", query="Software Development Engineer II Backend", location="Bengaluru, India", max_age_days=14),
         SavedQuery(provider="serpapi_gjobs", query="Software Engineer II Distributed Systems", location="Bengaluru, India", max_age_days=14),
     ]
+    defaults.extend(
+        SavedQuery(provider="serpapi_workday", query=q, location="Bengaluru, India", max_age_days=14, enabled=False)
+        for q in DEFAULT_SERPAPI_WORKDAY_QUERIES
+    )
     session.add_all(defaults)
     session.commit()
 
@@ -706,8 +723,19 @@ def _fetch_serpapi_workday(
         "google.com/about/careers",
         "jobs.ecolab.com",
         "careers.siemens-healthineers.com",
+        "juspay.io",
     )
     host_to_company = (
+        ("postman.wd108", "Postman"),
+        ("thomsonreuters.wd5", "Thomson Reuters"),
+        ("elevancehealth.wd1", "Elevance Health"),
+        ("lseg.wd3", "LSEG"),
+        ("browserstack.wd3", "BrowserStack"),
+        ("firstam.wd1", "First American"),
+        ("ghr.wd1", "GHR"),
+        ("mckesson.wd3", "McKesson"),
+        ("veralto.wd1", "Veralto"),
+        ("juspay.io", "Juspay"),
         ("amazon.jobs", "Amazon"),
         ("jpmc", "JPMorgan Chase"),
         ("oraclecloud.com", "Oracle Cloud GCC"),
@@ -767,7 +795,7 @@ def _fetch_serpapi_workday(
         ("3m.wd1", "3M India"),
         ("epicorsoftware", "Epicor Software"),
     )
-    broad_root_domains = {"ibm.com", "akamai.com", "motorolasolutions.com"}
+    broad_root_domains = {"ibm.com", "akamai.com", "motorolasolutions.com", "juspay.io"}
     postings: list[RawJobPosting] = []
     for item in rows:
         link = (item.get("link") or "").strip()

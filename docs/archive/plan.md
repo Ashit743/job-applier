@@ -1,3 +1,7 @@
+> [!NOTE] Historical snapshot archived on 2026-12-31.
+> Superseded by `README.md`, `docs/ARCHITECTURE_V2.md`, and `.cursor/rules/repo-memory.mdc`.
+> Read-only historical context — do not update this file.
+
 # RoleSignal — Data Engineering Plan (Bronze → Silver → Gold)
 
 **Owner:** Ashit Darurmath  

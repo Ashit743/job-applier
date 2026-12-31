@@ -21,6 +21,9 @@ TargetType = Literal[
 
 BatchStatus = Literal["ok", "not_modified", "cooldown", "rate_limited", "error"]
 HealthStatus = Literal["started", "ok", "skipped", "cooldown", "rate_limited", "error", "completed"]
+WorkMode = Literal["", "remote", "hybrid", "onsite", "unknown"]
+PrimaryApplyKind = Literal["", "direct_ats", "board", "aggregator"]
+LocationConfidence = Literal["", "exact", "review"]
 
 
 class RawPosting(BaseModel):
@@ -32,7 +35,7 @@ class RawPosting(BaseModel):
     company_name: str
     title: str
     location: str = ""
-    work_mode: str = "unknown"
+    work_mode: WorkMode = "unknown"
     apply_url: str
     source_url: str = ""
     salary_text: str = ""
@@ -40,8 +43,8 @@ class RawPosting(BaseModel):
     ats_type: str = ""
     date_posted: Optional[datetime] = None
     valid_through: Optional[datetime] = None
-    primary_apply_kind: str = "direct_ats"
-    location_confidence: str = ""
+    primary_apply_kind: PrimaryApplyKind = "direct_ats"
+    location_confidence: LocationConfidence = ""
 
 
 class FetchTarget(BaseModel):

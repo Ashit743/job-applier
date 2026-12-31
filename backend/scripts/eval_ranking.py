@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Offline Gold-50 ranking evaluation harness (read-only SQLite, $0 cost, zero API calls).
+"""Offline Gold-50 / Gold-120 ranking evaluation harness (read-only SQLite, $0 cost, zero API calls).
 
 Usage (from backend/):
   .venv/Scripts/python.exe scripts/eval_ranking.py --build-fixture tests/eval_gold_50.json
-  .venv/Scripts/python.exe scripts/eval_ranking.py --fixture tests/eval_gold_50.json
-  .venv/Scripts/python.exe scripts/eval_ranking.py --fixture tests/eval_gold_50.json --json
+  .venv/Scripts/python.exe scripts/eval_ranking.py --fixture tests/eval_gold_120.json --canonical-profile
+  .venv/Scripts/python.exe scripts/eval_ranking.py --fixture tests/eval_gold_120.json --canonical-profile --json
 """
 
 from __future__ import annotations
@@ -25,12 +25,9 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.models import Profile  # noqa: E402
 from app.services.company_intel import build_job_enrichment, set_company_intel_catalog  # noqa: E402
-from app.services.scoring import NON_BLR_INDIA_CITIES_RE, is_bengaluru_location, score_job  # noqa: E402
+from app.services.scoring import NON_BLR_INDIA_CITIES_RE, _GLOBAL_NON_BLR_CITIES_RE, is_bengaluru_location, score_job  # noqa: E402
 
-_GLOBAL_NON_BLR_RE = re.compile(
-    r"\b(?:san francisco|new york|nyc|seattle|london|berlin|singapore|dubai|toronto|sydney|tokyo|austin|boston|chicago|los angeles|amsterdam|dublin|zurich|munich|paris)\b",
-    re.I,
-)
+_GLOBAL_NON_BLR_RE = _GLOBAL_NON_BLR_CITIES_RE
 _HARD_MISMATCH_TITLE_RE = re.compile(
     r"(?:\b(?:java|spring\s*boot|springboot|c\+\+|cpp|embedded|firmware|vlsi|asic|ios|android|swift|kotlin|objective-c|flutter|react\s*native|sap|salesforce|abap|mainframe|cobol|php|laravel|ruby\s*on\s*rails|scala|dotnet|\.net|c#|unity|unreal|blockchain|solidity|web3)\b"
     r"|\b(?:sde\s*(?:iii|3)|software\s+(?:development\s+)?engineer\s*(?:iii|3)|staff|principal|distinguished|architect|director|vp|vice\s+president|engineering\s+manager|head\s+of)\b"
@@ -122,8 +119,10 @@ def check_invariants(scored_rows: list[dict[str, Any]]) -> dict[str, int]:
     service_leaks = 0
     yoe_7plus_leaks = 0
     non_blr_leaks = 0
+    ai_reject_leaks = 0
     no_jd_override_leaks = 0
     go_track_leaked_as_match = 0
+    ai_true_match_on_go_primary = 0
 
     for row in scored_rows:
         acc_raw = _extract_field(row, "acceptance_score", 0)
@@ -137,6 +136,7 @@ def check_invariants(scored_rows: list[dict[str, Any]]) -> dict[str, int]:
         jd_raw = str(row.get("jd_raw") or "")
         jd_len_raw = row.get("jd_len")
         jd_len = int(jd_len_raw) if isinstance(jd_len_raw, (int, float)) else len(jd_raw.strip())
+        av = row.get("ai_verdict") if isinstance(row.get("ai_verdict"), dict) else row.get("baseline_ai_verdict")
 
         if company_type == "service" and acc > 25:
             service_leaks += 1
@@ -144,17 +144,24 @@ def check_invariants(scored_rows: list[dict[str, Any]]) -> dict[str, int]:
             yoe_7plus_leaks += 1
         if _is_non_blr_hard_location(location, work_mode) and not blocked and acc > 25:
             non_blr_leaks += 1
+        if isinstance(av, dict) and av.get("is_true_match") is False and acc > 25:
+            ai_reject_leaks += 1
         if jd_len < 300 and acc > 55:
             no_jd_override_leaks += 1
-        if _is_go_primary(row) and not blocked and acc > 50:
-            go_track_leaked_as_match += 1
+        if _is_go_primary(row):
+            if not blocked and acc > 50:
+                go_track_leaked_as_match += 1
+            if isinstance(av, dict) and av.get("is_true_match") is True:
+                ai_true_match_on_go_primary += 1
 
     return {
         "service_leaks": service_leaks,
         "yoe_7plus_leaks": yoe_7plus_leaks,
         "non_blr_leaks": non_blr_leaks,
+        "ai_reject_leaks": ai_reject_leaks,
         "no_jd_override_leaks": no_jd_override_leaks,
         "go_track_leaked_as_match": go_track_leaked_as_match,
+        "ai_true_match_on_go_primary": ai_true_match_on_go_primary,
     }
 
 
@@ -272,57 +279,73 @@ def _load_catalog_readonly(conn: sqlite3.Connection) -> None:
     )
 
 
-def _default_scoring_profile() -> Profile:
-    """Fallback synthetic non-PII profile when no local DB is available."""
+def canonical_test_profile() -> Profile:
+    """Explicit canonical non-PII Bengaluru Backend/Full-Stack SDE II profile (Node.js/TS/Python, 4.5y)."""
     return Profile(
         id=1,
-        years_experience=4.0,
-        preferred_locations_json=json.dumps(["Bengaluru", "Remote"]),
-        target_roles_json=json.dumps(["Software Engineer II", "Backend Engineer", "Full Stack Engineer"]),
-        skills_json=json.dumps(["Node.js", "TypeScript", "JavaScript", "Python", "FastAPI", "Redis", "PostgreSQL", "MongoDB", "Docker", "Kubernetes", "AWS"]),
+        years_experience=4.5,
+        preferred_locations_json=json.dumps(["Bengaluru", "Bangalore"]),
+        target_roles_json=json.dumps([
+            "Software Engineer II",
+            "Backend Engineer",
+            "Senior Backend Engineer",
+            "SDE 2",
+            "Full Stack Engineer",
+        ]),
+        skills_json=json.dumps([
+            "Node.js", "TypeScript", "Fastify", "Express.js", "Python", "FastAPI",
+            "REST API", "Microservices", "Distributed Systems", "Kubernetes", "AWS", "Redis", "Docker",
+        ]),
         blocked_companies_json="[]",
         work_modes_json=json.dumps(["remote", "hybrid", "onsite"]),
         salary_min=2_500_000,
         salary_currency="INR",
-        notice_period="60 days",
+        notice_period="90 days (negotiable to 60 days)",
     )
 
 
-def _load_profile_readonly(db_path: Path) -> tuple[Profile, str]:
-    if not db_path.exists():
-        return _default_scoring_profile(), "synthetic_default"
-    conn = _connect_readonly(db_path)
-    try:
-        _load_catalog_readonly(conn)
-        tables = _load_tables(conn)
-        if "profile" not in tables:
-            return _default_scoring_profile(), "synthetic_default"
-        row = conn.execute(
-            """
-            SELECT years_experience, preferred_locations_json, target_roles_json, skills_json,
-                   blocked_companies_json, work_modes_json, salary_min, salary_currency, notice_period
-            FROM profile WHERE id = 1
-            """
-        ).fetchone()
-        if not row:
-            return _default_scoring_profile(), "synthetic_default"
-        return (
-            Profile(
-                id=1,
-                years_experience=row["years_experience"],
-                preferred_locations_json=row["preferred_locations_json"] or "[]",
-                target_roles_json=row["target_roles_json"] or "[]",
-                skills_json=row["skills_json"] or "[]",
-                blocked_companies_json=row["blocked_companies_json"] or "[]",
-                work_modes_json=row["work_modes_json"] or '["remote", "hybrid"]',
-                salary_min=row["salary_min"],
-                salary_currency=row["salary_currency"] or "INR",
-                notice_period=row["notice_period"] or "",
-            ),
-            "db_readonly_non_pii",
-        )
-    finally:
-        conn.close()
+def _default_scoring_profile() -> Profile:
+    """Fallback synthetic non-PII profile when no local DB is available."""
+    return canonical_test_profile()
+
+
+def _load_profile_readonly(db_path: Path, *, force_canonical: bool = False) -> tuple[Profile, str]:
+    if db_path.exists():
+        conn = _connect_readonly(db_path)
+        try:
+            _load_catalog_readonly(conn)
+            if force_canonical:
+                return canonical_test_profile(), "canonical_node_ts_py_4.5y"
+            tables = _load_tables(conn)
+            if "profile" not in tables:
+                return canonical_test_profile(), "synthetic_default"
+            row = conn.execute(
+                """
+                SELECT years_experience, preferred_locations_json, target_roles_json, skills_json,
+                       blocked_companies_json, work_modes_json, salary_min, salary_currency, notice_period
+                FROM profile WHERE id = 1
+                """
+            ).fetchone()
+            if not row:
+                return canonical_test_profile(), "synthetic_default"
+            return (
+                Profile(
+                    id=1,
+                    years_experience=row["years_experience"],
+                    preferred_locations_json=row["preferred_locations_json"] or "[]",
+                    target_roles_json=row["target_roles_json"] or "[]",
+                    skills_json=row["skills_json"] or "[]",
+                    blocked_companies_json=row["blocked_companies_json"] or "[]",
+                    work_modes_json=row["work_modes_json"] or '["remote", "hybrid"]',
+                    salary_min=row["salary_min"],
+                    salary_currency=row["salary_currency"] or "INR",
+                    notice_period=row["notice_period"] or "",
+                ),
+                "db_readonly_non_pii",
+            )
+        finally:
+            conn.close()
+    return canonical_test_profile(), "canonical_node_ts_py_4.5y" if force_canonical else "synthetic_default"
 
 
 def _safe_json_dict(raw: Any) -> dict[str, Any]:
@@ -457,18 +480,53 @@ def _summarize_ranking(scored_rows: list[dict[str, Any]]) -> dict[str, Any]:
         reverse=True,
     )
     rels = [int(r["rel"]) for r in ordered]
+    per_tier_recall_25: dict[str, float] = {}
+    per_tier_recall_50: dict[str, float] = {}
+    for tier in (3, 2, 1):
+        total_t = sum(1 for r in rels if r == tier)
+        per_tier_recall_25[f"rel_{tier}"] = round(
+            (sum(1 for r in rels[:25] if r == tier) / total_t) if total_t else 0.0, 4
+        )
+        per_tier_recall_50[f"rel_{tier}"] = round(
+            (sum(1 for r in rels[:50] if r == tier) / total_t) if total_t else 0.0, 4
+        )
+    n_total = len(ordered)
+    ties_at_25 = sum(1 for r in ordered if int(round(float(r.get("acceptance_score", 0)))) == 25)
     return {
         "precision_at_10": round(precision_at_k(rels, k=10, min_rel=2), 4),
+        "precision_at_20": round(precision_at_k(rels, k=20, min_rel=2), 4),
         "recall_at_25": round(recall_at_k(rels, k=25, ideal_rel=3), 4),
         "ndcg_at_10": round(ndcg_at_k(rels, k=10), 4),
+        "per_tier_recall_at_25": per_tier_recall_25,
+        "per_tier_recall_at_50": per_tier_recall_50,
+        "tie_rate_at_25": round((ties_at_25 / n_total) if n_total else 0.0, 4),
+        "ties_at_25_count": ties_at_25,
         "invariants": check_invariants(ordered),
     }
 
 
-def evaluate_fixture(fixture_path: Path, db_path: Path) -> dict[str, Any]:
+def _check_healthcare_zero_delta(profile: Profile) -> int:
+    jd = "Requirements:\n- 4+ years Node.js, TypeScript, Redis, AWS, Docker microservices.\n" + ("Detail " * 50)
+    s_a, d_a = score_job(
+        profile, company_name="GenericCo", title="Backend Engineer II", location="Bengaluru",
+        work_mode="hybrid", jd_raw=jd, primary_apply_kind="direct_ats", company_type="established_product",
+    )
+    s_b, d_b = score_job(
+        profile, company_name="Optum", title="Backend Engineer II", location="Bengaluru",
+        work_mode="hybrid", jd_raw=jd, primary_apply_kind="direct_ats", company_type="established_product",
+    )
+    return max(abs(s_a - s_b), abs(int(d_a["acceptance_score"]) - int(d_b["acceptance_score"])))
+
+
+def evaluate_fixture(
+    fixture_path: Path,
+    db_path: Path,
+    *,
+    force_canonical: bool = False,
+) -> dict[str, Any]:
     raw = json.loads(fixture_path.read_text(encoding="utf-8"))
     jobs: list[dict[str, Any]] = raw["jobs"] if isinstance(raw, dict) else raw
-    profile, profile_source = _load_profile_readonly(db_path)
+    profile, profile_source = _load_profile_readonly(db_path, force_canonical=force_canonical)
 
     has_baseline = any("baseline_acceptance_score" in j or "baseline_match_score" in j for j in jobs)
     baseline_rows: list[dict[str, Any]] = []
@@ -489,6 +547,8 @@ def evaluate_fixture(fixture_path: Path, db_path: Path) -> dict[str, Any]:
                 "acceptance_score": j.get("baseline_acceptance_score", 0),
                 "blocked": bool(j.get("baseline_blocked", False)),
                 "min_yoe": j.get("baseline_min_yoe"),
+                "ai_verdict": j.get("baseline_ai_verdict"),
+                "go_primary": j.get("go_primary"),
             })
 
         dp = _parse_iso_dt(j.get("date_posted"))
@@ -534,14 +594,23 @@ def evaluate_fixture(fixture_path: Path, db_path: Path) -> dict[str, Any]:
             "acceptance_score": int(details.get("acceptance_score") or 0),
             "blocked": bool(details.get("blocked", False)),
             "min_yoe": details.get("min_yoe"),
+            "ai_verdict": details.get("ai_verdict"),
+            "go_primary": j.get("go_primary"),
         })
+
+    hc_delta = _check_healthcare_zero_delta(profile)
+    live_sum = _summarize_ranking(live_rows)
+    live_sum["invariants"]["healthcare_max_delta"] = hc_delta
+    base_sum = _summarize_ranking(baseline_rows) if baseline_rows else None
+    if base_sum is not None:
+        base_sum["invariants"]["healthcare_max_delta"] = 0
 
     return {
         "fixture": str(fixture_path),
         "total_jobs": len(jobs),
         "profile_source": profile_source,
-        "baseline": _summarize_ranking(baseline_rows) if baseline_rows else None,
-        "live": _summarize_ranking(live_rows),
+        "baseline": base_sum,
+        "live": live_sum,
     }
 
 
@@ -554,8 +623,10 @@ def _print_report(report: dict[str, Any]) -> None:
     print("-" * 68)
     for key, label in (
         ("precision_at_10", "Precision@10 (rel>=2)"),
+        ("precision_at_20", "Precision@20 (rel>=2)"),
         ("recall_at_25", "Recall@25 (rel==3)"),
         ("ndcg_at_10", "NDCG@10"),
+        ("tie_rate_at_25", "Tie-rate at acc==25"),
     ):
         lv = float(live[key])
         if base is not None:
@@ -563,14 +634,22 @@ def _print_report(report: dict[str, Any]) -> None:
             print(f"{label:<30} {bv:>12.4f} {lv:>12.4f} {lv - bv:>+10.4f}")
         else:
             print(f"{label:<30} {'n/a':>12} {lv:>12.4f} {'n/a':>10}")
+    print("Per-tier recall @25 / @50:")
+    for tier in ("rel_3", "rel_2", "rel_1"):
+        l25 = float(live["per_tier_recall_at_25"][tier])
+        l50 = float(live["per_tier_recall_at_50"][tier])
+        print(f"  {tier:<28} @25={l25:.4f}  @50={l50:.4f}")
     print("-" * 68)
     print("Zero-Leak Invariants:")
     for inv_key in (
         "service_leaks",
         "yoe_7plus_leaks",
         "non_blr_leaks",
+        "ai_reject_leaks",
         "no_jd_override_leaks",
         "go_track_leaked_as_match",
+        "ai_true_match_on_go_primary",
+        "healthcare_max_delta",
     ):
         lv = int(live["invariants"][inv_key])
         if base is not None:
@@ -581,8 +660,9 @@ def _print_report(report: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline Gold-50 ranking evaluation harness (read-only, $0 cost).")
+    parser = argparse.ArgumentParser(description="Offline Gold-50/120 ranking evaluation harness (read-only, $0 cost).")
     parser.add_argument("--db", type=Path, default=BACKEND_DIR / "data" / "job_applier.db", help="Path to SQLite DB (opened read-only).")
+    parser.add_argument("--canonical-profile", action="store_true", help="Use explicit canonical Node.js/TS/Python 4.5y profile instead of DB profile.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--build-fixture", type=Path, help="Export stratified 50-job JSON fixture to this path.")
     mode.add_argument("--fixture", type=Path, help="Evaluate baseline vs live scoring against this fixture.")
@@ -598,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Grade distribution: {result['grade_distribution']}")
         return 0
 
-    report = evaluate_fixture(args.fixture, args.db)
+    report = evaluate_fixture(args.fixture, args.db, force_canonical=args.canonical_profile)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
