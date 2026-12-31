@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -24,14 +25,80 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
-// PhenomBases maps lowercase company names to official Phenom widget bases (for enricher reuse).
+// PhenomBases maps lowercase company names to all 23 official Phenom widget bases (for enricher reuse).
 var PhenomBases = map[string]string{
-	"cisco":         "https://careers.cisco.com",
-	"adobe":         "https://careers.adobe.com",
-	"ge healthcare": "https://careers.gehealthcare.com",
-	"hpe":           "https://careers.hpe.com",
-	"philips":       "https://www.careers.philips.com",
-	"mastercard":    "https://careers.mastercard.com",
+	"cisco":                "https://careers.cisco.com",
+	"adobe":                "https://careers.adobe.com",
+	"ge healthcare":        "https://careers.gehealthcare.com",
+	"mastercard":           "https://careers.mastercard.com",
+	"hpe":                  "https://careers.hpe.com",
+	"philips":              "https://www.careers.philips.com",
+	"evernorth":            "https://jobs.thecignagroup.com",
+	"merck kgaa":           "https://careers.merckgroup.com",
+	"danaher":              "https://jobs.danaher.com",
+	"gsk":                  "https://jobs.gsk.com",
+	"thermo fisher":        "https://jobs.thermofisher.com",
+	"eli lilly":            "https://careers.lilly.com",
+	"roche":                "https://careers.roche.com",
+	"athenahealth":         "https://careers.athenahealth.com",
+	"state street":         "https://careers.statestreet.com",
+	"baker hughes":         "https://careers.bakerhughes.com",
+	"ge aerospace":         "https://careers.geaerospace.com",
+	"abb":                  "https://careers.abb",
+	"ebay":                 "https://jobs.ebayinc.com",
+	"wex":                  "https://careers.wexinc.com",
+	"idfc first bank":      "https://careers.idfcfirst.bank.in",
+	"ecolab":               "https://jobs.ecolab.com",
+	"siemens healthineers": "https://careers.siemens-healthineers.com",
+}
+
+func buildKnownSets(raw []string) (urls, ids map[string]struct{}) {
+	urls = make(map[string]struct{})
+	ids = make(map[string]struct{})
+	for _, item := range raw {
+		s := strings.TrimSpace(item)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "id:") {
+			if id := strings.TrimSpace(strings.TrimPrefix(s, "id:")); id != "" {
+				ids[id] = struct{}{}
+			}
+			continue
+		}
+		urls[s] = struct{}{}
+		base := strings.SplitN(s, "?", 2)[0]
+		urls[base] = struct{}{}
+	}
+	return urls, ids
+}
+
+func sanitizeRedirectLocation(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "(empty)"
+	}
+	if u, err := url.Parse(s); err == nil && (u.Scheme != "" || u.Host != "") {
+		out := u.Scheme + "://" + u.Host + u.Path
+		if len(out) > 240 {
+			return out[:240]
+		}
+		return out
+	}
+	if len(s) > 240 {
+		return s[:240]
+	}
+	return s
+}
+
+func parseEightfoldDomainAndQuery(rawDomain string) (domain, query string) {
+	domain = strings.TrimSpace(rawDomain)
+	query = "software engineer"
+	if idx := strings.Index(domain, "|query="); idx >= 0 {
+		query = domain[idx+len("|query="):]
+		domain = strings.TrimSpace(domain[:idx])
+	}
+	return domain, query
 }
 
 // Client fetches official enterprise career APIs.
@@ -422,6 +489,11 @@ func (c *Client) fetchAmazon(ctx context.Context, target contracts.FetchTarget, 
 }
 
 func (c *Client) fetchAtlassian(ctx context.Context, target contracts.FetchTarget, host string, res *contracts.FetchBatchResult) {
+	if strings.EqualFold(strings.TrimSpace(target.Domain), "disabled") {
+		res.Status = contracts.StatusNotModified
+		res.Error = "disabled: 14 runs / 0 fetched"
+		return
+	}
 	u := c.atlassianURL
 	if c.baseOverride != "" {
 		u = strings.TrimRight(c.baseOverride, "/") + "/endpoint/careers/listings"
@@ -503,7 +575,7 @@ func (c *Client) fetchAtlassian(ctx context.Context, target contracts.FetchTarge
 
 func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarget, host string, res *contracts.FetchBatchResult) {
 	baseURL := strings.TrimRight(target.URL, "/")
-	domain := target.Domain
+	domain, query := parseEightfoldDomainAndQuery(target.Domain)
 	if baseURL == "" || domain == "" {
 		if b, d, ok := limiter.EightfoldPortalTarget("https://"+host+"/careers/job/0", target.CompanyName); ok {
 			if baseURL == "" {
@@ -526,7 +598,7 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 
 	const pageSize = 10 // Eightfold server caps page size at 10
 	maxPages := target.MaxPages
-	if maxPages <= 0 || maxPages > 10 {
+	if maxPages <= 0 || maxPages > 20 {
 		maxPages = 10
 	}
 	type efPos struct {
@@ -545,6 +617,7 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 	var positions []efPos
 	seen := make(map[string]struct{})
 	minJitter, maxJitter := eightfoldJitterBounds(target)
+	knownURLs, knownIDs := buildKnownSets(target.KnownURLs)
 
 	for page := 0; page < maxPages; page++ {
 		if ctx.Err() != nil {
@@ -568,7 +641,7 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 		startOff := page * pageSize
 		q := url.Values{
 			"domain":   {domain},
-			"query":    {"software engineer"},
+			"query":    {query},
 			"location": {"Bengaluru, Karnataka, India"},
 			"start":    {fmt.Sprintf("%d", startOff)},
 			"num":      {fmt.Sprintf("%d", pageSize)},
@@ -626,7 +699,10 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 
 	res.RawFetched = len(positions)
 	detailsFetched := 0
-	const maxDetails = 14
+	maxDetails := 14
+	if strings.EqualFold(host, "apply.careers.microsoft.com") || strings.EqualFold(strings.TrimSpace(target.CompanyName), "Microsoft") {
+		maxDetails = 6
+	}
 	for _, p := range positions {
 		pid := strings.Trim(string(p.ID), `"`)
 		locs := p.StdLocations
@@ -653,10 +729,27 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 		if posURL == "" && pid != "" {
 			posURL = fmt.Sprintf("%s/careers/job/%s", baseURL, pid)
 		}
+		extID := rawIDString(p.ATSJobID)
+		if extID == "" {
+			extID = rawIDString(p.DisplayJobID)
+		}
+		if extID == "" {
+			extID = pid
+		}
+		posBase := strings.SplitN(posURL, "?", 2)[0]
+		_, knownByPID := knownIDs[pid]
+		_, knownByExt := knownIDs[extID]
+		_, knownByURL := knownURLs[posURL]
+		_, knownByBase := knownURLs[posBase]
+		skipDetail := (pid != "" && knownByPID) || (extID != "" && knownByExt) || (posURL != "" && (knownByURL || knownByBase))
 		jd := fmt.Sprintf("Official %s Careers listing (%s).", target.CompanyName, p.Department)
-		if pid != "" && detailsFetched < maxDetails {
+		if pid != "" && !skipDetail && detailsFetched < maxDetails {
 			if detailsFetched > 0 {
-				if err := c.sleepFn(ctx, 250*time.Millisecond); err != nil {
+				detGap := c.jitterFn(1500*time.Millisecond, 3000*time.Millisecond)
+				if detGap < 1500*time.Millisecond {
+					detGap = 1500 * time.Millisecond
+				}
+				if err := c.sleepFn(ctx, detGap); err != nil {
 					res.Status = contracts.StatusError
 					res.ErrorType = "cancelled"
 					res.Error = err.Error()
@@ -666,7 +759,7 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 			dq := url.Values{"position_id": {pid}, "domain": {domain}}
 			dr, derr := c.doReq(ctx, http.MethodGet, baseURL+"/api/pcsx/position_details?"+dq.Encode(), nil)
 			if derr == nil {
-				if dr.StatusCode == http.StatusTooManyRequests {
+				if dr.StatusCode == http.StatusTooManyRequests || dr.StatusCode == http.StatusForbidden {
 					setHTTPError(res, host, dr)
 					dr.Body.Close()
 					return
@@ -693,13 +786,6 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 				dr.Body.Close()
 				detailsFetched++
 			}
-		}
-		extID := rawIDString(p.ATSJobID)
-		if extID == "" {
-			extID = rawIDString(p.DisplayJobID)
-		}
-		if extID == "" {
-			extID = pid
 		}
 		posted := parseFlexibleTimestamp(p.PostedTs)
 		if posted == nil {
@@ -744,6 +830,7 @@ func (c *Client) fetchPhenom(ctx context.Context, target contracts.FetchTarget, 
 	detailsFetched := 0
 	const maxDetails = 30
 	seen := make(map[string]struct{})
+	knownURLs, knownIDs := buildKnownSets(target.KnownURLs)
 	from := 0
 
 	selectedFields := map[string]any{"city": []string{"Bangalore", "Bengaluru"}}
@@ -853,8 +940,15 @@ func (c *Client) fetchPhenom(ctx context.Context, target contracts.FetchTarget, 
 			if applyURL == "" {
 				continue
 			}
+			applyBase := strings.SplitN(applyURL, "?", 2)[0]
+			_, knownSeq := knownIDs[seq]
+			_, knownReq := knownIDs[j.ReqID]
+			_, knownJobID := knownIDs[j.JobID]
+			_, knownURL := knownURLs[applyURL]
+			_, knownBase := knownURLs[applyBase]
+			skipDetail := (seq != "" && knownSeq) || (j.ReqID != "" && knownReq) || (j.JobID != "" && knownJobID) || knownURL || knownBase
 			jd := ats.StripHTML(j.DescriptionTeaser)
-			if seq != "" && detailsFetched < maxDetails {
+			if seq != "" && !skipDetail && detailsFetched < maxDetails {
 				if detailsFetched > 0 {
 					if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
 						res.Status = contracts.StatusError
@@ -949,7 +1043,27 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 	if maxPages <= 0 || maxPages > 10 {
 		maxPages = 10
 	}
+	// Never follow cross-host SSO/login redirects or bypass WAF on Oracle Cloud.
+	oracleClient := *c.httpClient
+	oracleClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	doOracleGet := func(rawURL string) (*http.Response, error) {
+		if !c.skipSafe {
+			if _, err := safenet.ValidateURL(rawURL, ""); err != nil {
+				return nil, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36")
+		req.Header.Set("Accept", "application/json")
+		return oracleClient.Do(req)
+	}
 	seen := make(map[string]struct{})
+	knownURLs, knownIDs := buildKnownSets(target.KnownURLs)
 	detailsFetched := 0
 	const maxDetails = 16
 
@@ -970,11 +1084,20 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 		}
 		offset := page * 50
 		u := fmt.Sprintf("%s/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=%s,limit=50,offset=%d,keyword=Software,location=India", baseURL, url.PathEscape(siteNumber), offset)
-		resp, err := c.doReq(ctx, http.MethodGet, u, nil)
+		resp, err := doOracleGet(u)
 		if err != nil {
 			res.Status = contracts.StatusError
 			res.ErrorType = "network_error"
 			res.Error = err.Error()
+			return
+		}
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			safeLoc := sanitizeRedirectLocation(resp.Header.Get("Location"))
+			log.Printf("oracle_cloud %s returned HTTP %d Location=%s", host, resp.StatusCode, safeLoc)
+			res.Status = contracts.StatusError
+			res.ErrorType = "redirect_302"
+			res.Error = fmt.Sprintf("%s returned HTTP %d (redirect_302 -> %s)", host, resp.StatusCode, safeLoc)
+			resp.Body.Close()
 			return
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -1029,10 +1152,14 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 			for _, s := range req.SecondaryLocations {
 				sec = append(sec, s.Name)
 			}
+			applyURL := fmt.Sprintf("https://%s/hcmUI/CandidateExperience/en/sites/%s/job/%s", host, siteNumber, rid)
+			_, knownByID := knownIDs[rid]
+			_, knownByURL := knownURLs[applyURL]
+			skipDetail := knownByID || knownByURL
 			locBlob := strings.TrimSpace(req.PrimaryLocation + " " + strings.Join(sec, " "))
 			jd := ats.StripHTML(req.ShortDescriptionStr)
 			fetchedDetail := false
-			if detailsFetched < maxDetails && (looksBengaluru(locBlob) || strings.EqualFold(strings.TrimSpace(locBlob), "india")) {
+			if !skipDetail && detailsFetched < maxDetails && (looksBengaluru(locBlob) || strings.EqualFold(strings.TrimSpace(locBlob), "india")) {
 				if detailsFetched > 0 {
 					if err := c.sleepFn(ctx, 200*time.Millisecond); err != nil {
 						res.Status = contracts.StatusError
@@ -1042,14 +1169,20 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 					}
 				}
 				du := fmt.Sprintf("%s/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?onlyData=true&finder=ById;Id=%%22%s%%22,siteNumber=%s", baseURL, url.QueryEscape(rid), url.QueryEscape(siteNumber))
-				if dr, derr := c.doReq(ctx, http.MethodGet, du, nil); derr == nil {
+				if dr, derr := doOracleGet(du); derr == nil {
+					if dr.StatusCode >= 300 && dr.StatusCode < 400 {
+						safeLoc := sanitizeRedirectLocation(dr.Header.Get("Location"))
+						log.Printf("oracle_cloud %s detail returned HTTP %d Location=%s", host, dr.StatusCode, safeLoc)
+						dr.Body.Close()
+						continue
+					}
 					if dr.StatusCode == http.StatusOK {
 						if db, rerr := io.ReadAll(io.LimitReader(dr.Body, ats.MaxBodyBytes)); rerr == nil {
 							var det struct {
 								Items []struct {
-									Desc  string `json:"ExternalDescriptionStr"`
-									Qual  string `json:"ExternalQualificationsStr"`
-									Resp  string `json:"ExternalResponsibilitiesStr"`
+									Desc string `json:"ExternalDescriptionStr"`
+									Qual string `json:"ExternalQualificationsStr"`
+									Resp string `json:"ExternalResponsibilitiesStr"`
 								} `json:"items"`
 							}
 							if json.Unmarshal(db, &det) == nil && len(det.Items) > 0 {
@@ -1074,7 +1207,6 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 			if !location.AcceptedOrReview(locBlob, jd) {
 				continue
 			}
-			applyURL := fmt.Sprintf("https://%s/hcmUI/CandidateExperience/en/sites/%s/job/%s", host, siteNumber, rid)
 			res.Postings = append(res.Postings, contracts.RawPosting{
 				SchemaVersion:    contracts.Version,
 				CommandID:        target.CommandID,

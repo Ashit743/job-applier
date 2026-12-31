@@ -127,15 +127,12 @@ DEFAULT_JSEARCH_TARGET_COMPANY_QUERIES: list[str] = [
     "Netcore Unbxd Software Engineer Backend Bengaluru",
     "Yellow.ai Software Engineer Backend Bengaluru",
     "CarDekho Software Engineer Backend Bengaluru",
-    "American Express Software Engineer Bengaluru",
     "Nutanix Software Engineer Bengaluru",
-    "Razorpay Software Engineer Backend Bengaluru",
     "PhonePe Software Engineer Backend Bengaluru",
     "Walmart Global Tech Software Engineer III Bengaluru",
     "Target Software Engineer Backend Bengaluru",
     "Salesforce Software Engineer Bengaluru",
-    "Swiggy Software Development Engineer II Bengaluru",
-    # Phase 4 non-ATS high-priority Bengaluru targets
+    # Phase 4 non-ATS high-priority Bengaluru targets (trimmed free-ATS/EP: American Express, Swiggy, Intuitive Surgical, Razorpay)
     "Cashfree Software Engineer Backend Bengaluru",
     "Amagi Software Engineer Backend Bengaluru",
     "Hasura Software Engineer Backend Bengaluru",
@@ -145,7 +142,6 @@ DEFAULT_JSEARCH_TARGET_COMPANY_QUERIES: list[str] = [
     "SymphonyAI Software Engineer Backend Bengaluru",
     "First American India Software Engineer Bengaluru",
     "Best Buy Software Engineer Bengaluru",
-    "Intuitive Surgical Software Engineer Bengaluru",
     "BrowserStack Software Engineer Backend Bengaluru",
     "Chargebee Software Engineer Backend Bengaluru",
     "Urban Company Software Engineer Backend Bengaluru",
@@ -317,15 +313,15 @@ class PersonalConfig(BaseModel):
     bad_apply_domains: list[str] = Field(default_factory=lambda: list(DEFAULT_BAD_APPLY_DOMAINS_LIST))
     gmail_alert_label: str = "JobAlerts"
     gmail_lookback_days: int = Field(default=7, ge=1, le=60)
-    gmail_max_messages: int = Field(default=100, ge=10, le=250)
+    gmail_max_messages: int = Field(default=200, ge=10, le=250)
     gmail_sender_rules: list[str] = Field(default_factory=lambda: list(DEFAULT_GMAIL_SENDER_RULES))
     gmail_indeed_senders: list[str] = Field(default_factory=lambda: list(DEFAULT_GMAIL_INDEED_SENDERS))
 
     jsearch_enabled: bool = True
     jsearch_monthly_limit: int = Field(default=200, ge=1, le=10000)
-    jsearch_reserve_buffer: int = Field(default=10, ge=0, le=500)
-    jsearch_max_credits_per_sync: int = Field(default=15, ge=1, le=100)
-    jsearch_date_posted: Literal["all", "today", "3days", "week", "month"] = "3days"
+    jsearch_reserve_buffer: int = Field(default=20, ge=0, le=500)
+    jsearch_max_credits_per_sync: int = Field(default=6, ge=1, le=100)
+    jsearch_date_posted: Literal["all", "today", "3days", "week", "month"] = "week"
     jsearch_exclude_publishers: list[str] = Field(default_factory=lambda: list(DEFAULT_JSEARCH_EXCLUDE_PUBLISHERS))
     jsearch_queries: list[str] = Field(default_factory=lambda: list(DEFAULT_JSEARCH_QUERIES))
     jsearch_target_company_queries: list[str] = Field(
@@ -684,7 +680,7 @@ def build_profile_sources_audit(profile: Profile | None, cfg: dict[str, Any]) ->
         {
             "area": "Minimum expected CTC & notice period",
             "source": "profile_db",
-            "detail": f"{_format_comp(profile.salary_currency if profile else 'INR', profile.salary_min if profile else None)} · Notice: {profile.notice_period if profile else '—'}",
+            "detail": f"{_format_comp(profile.salary_currency if profile else 'INR', profile.salary_min if profile else None)} · Notice: {((profile.notice_period or '').strip() or 'Not set') if profile else 'Not set'}",
         },
         {
             "area": "User-blocked companies & allowlist overrides",
@@ -702,9 +698,9 @@ def build_profile_sources_audit(profile: Profile | None, cfg: dict[str, Any]) ->
             "detail": "Stored in SQLite (companycatalogentry · service_hint); seeded once on fresh DB and overridable via Allowlist.",
         },
         {
-            "area": "Scoring v5 weights & track regexes",
+            "area": "Scoring v6 weights & track regexes",
             "source": "hybrid",
-            "detail": "Scoring weights (25/30/25/20) are fixed; all Title & JD regex rules are editable/toggleable in the Regex Rules tab.",
+            "detail": "Scoring weights (25/30/25/20) are fixed; all Title & JD regex rules are editable/toggleable in the Regex Rules (Adv) section below.",
         },
         {
             "area": "Node.js/Python bias & Go Future Track",

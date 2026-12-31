@@ -117,13 +117,14 @@ func TestEightfoldJitterClampingDetailSleepAndDatePosted(t *testing.T) {
 	defer srv.Close()
 
 	var sleeps []time.Duration
-	var gotMin, gotMax time.Duration
+	type jitterCall struct{ min, max time.Duration }
+	var jitterCalls []jitterCall
 	lim := limiter.New(limiter.WithSleep(func(context.Context, time.Duration) error { return nil }))
 	c := New(
 		WithHTTPClient(&http.Client{Timeout: 5 * time.Second}),
 		WithLimiter(lim),
 		WithJitterFunc(func(min, max time.Duration) time.Duration {
-			gotMin, gotMax = min, max
+			jitterCalls = append(jitterCalls, jitterCall{min: min, max: max})
 			return min
 		}),
 		WithSleep(func(_ context.Context, d time.Duration) error {
@@ -148,10 +149,18 @@ func TestEightfoldJitterClampingDetailSleepAndDatePosted(t *testing.T) {
 	if res.Status != contracts.StatusOK {
 		t.Fatalf("eightfold failed: %+v", res)
 	}
-	if gotMin != 2500*time.Millisecond || gotMax != 4500*time.Millisecond {
-		t.Fatalf("expected clamped jitter bounds [2500ms, 4500ms], got [%v, %v]", gotMin, gotMax)
+	if len(jitterCalls) != 4 {
+		t.Fatalf("expected 4 jitter calls (1 page + 3 detail), got %v", jitterCalls)
 	}
-	// Expect 1 page jitter (2500ms) + 3 inter-detail sleeps (250ms each for 4 Bengaluru postings).
+	if jitterCalls[0].min != 2500*time.Millisecond || jitterCalls[0].max != 4500*time.Millisecond {
+		t.Fatalf("expected clamped page jitter bounds [2500ms, 4500ms], got [%v, %v]", jitterCalls[0].min, jitterCalls[0].max)
+	}
+	for i := 1; i < len(jitterCalls); i++ {
+		if jitterCalls[i].min != 1500*time.Millisecond || jitterCalls[i].max != 3000*time.Millisecond {
+			t.Fatalf("expected detail jitter bounds [1500ms, 3000ms] at index %d, got [%v, %v]", i, jitterCalls[i].min, jitterCalls[i].max)
+		}
+	}
+	// Expect 1 page jitter (2500ms) + 3 inter-detail jittered sleeps (1500ms each for 4 Bengaluru postings).
 	if len(sleeps) != 4 {
 		t.Fatalf("expected 4 sleeps (1 page + 3 detail), got %v", sleeps)
 	}
@@ -159,8 +168,8 @@ func TestEightfoldJitterClampingDetailSleepAndDatePosted(t *testing.T) {
 		t.Fatalf("expected page jitter 2500ms, got %v", sleeps[0])
 	}
 	for i := 1; i < len(sleeps); i++ {
-		if sleeps[i] != 250*time.Millisecond {
-			t.Fatalf("expected detail sleep 250ms at index %d, got %v", i, sleeps[i])
+		if sleeps[i] != 1500*time.Millisecond {
+			t.Fatalf("expected detail sleep 1500ms at index %d, got %v", i, sleeps[i])
 		}
 	}
 

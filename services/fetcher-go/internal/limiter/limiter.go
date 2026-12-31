@@ -214,6 +214,16 @@ func New(opts ...Option) *Limiter {
 	return l
 }
 
+// bucketKeyForHost groups all *.eightfold.ai tenants into a single shared concurrency=1
+// pacing bucket to stop cross-tenant bursts against shared Eightfold PCSX infrastructure.
+func bucketKeyForHost(host string) string {
+	h := HostName(host)
+	if h == "eightfold.ai" || strings.HasSuffix(h, ".eightfold.ai") {
+		return "*.eightfold.ai"
+	}
+	return h
+}
+
 // LimitForHost returns the effective concurrency cap for host.
 func (l *Limiter) LimitForHost(host string) int {
 	h := HostName(host)
@@ -226,14 +236,14 @@ func (l *Limiter) LimitForHost(host string) int {
 	return l.defaultPerHost
 }
 
-func (l *Limiter) getHostSem(host string) chan struct{} {
+func (l *Limiter) getHostSem(bucket string) chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if sem, ok := l.hostSems[host]; ok {
+	if sem, ok := l.hostSems[bucket]; ok {
 		return sem
 	}
-	sem := make(chan struct{}, l.LimitForHost(host))
-	l.hostSems[host] = sem
+	sem := make(chan struct{}, l.LimitForHost(bucket))
+	l.hostSems[bucket] = sem
 	return sem
 }
 
@@ -242,9 +252,10 @@ func (l *Limiter) getHostSem(host string) chan struct{} {
 // Callers MUST invoke the returned release func (typically with `defer release()`).
 func (l *Limiter) Acquire(ctx context.Context, hostOrURL string) (func(), error) {
 	host := HostName(hostOrURL)
-	hostSem := l.getHostSem(host)
+	bucket := bucketKeyForHost(host)
+	hostSem := l.getHostSem(bucket)
 
-	// Step 1: per-host semaphore
+	// Step 1: per-host semaphore (shared "*.eightfold.ai" bucket for *.eightfold.ai hosts)
 	select {
 	case hostSem <- struct{}{}:
 	case <-ctx.Done():
@@ -255,7 +266,7 @@ func (l *Limiter) Acquire(ctx context.Context, hostOrURL string) (func(), error)
 	isEF := IsEightfoldHost(host)
 	if isEF {
 		l.mu.Lock()
-		last, seen := l.lastDone[host]
+		last, seen := l.lastDone[bucket]
 		l.mu.Unlock()
 		if seen {
 			targetGap := l.jitterFn(l.jitterMin, l.jitterMax)
@@ -283,7 +294,7 @@ func (l *Limiter) Acquire(ctx context.Context, hostOrURL string) (func(), error)
 			if isEF {
 				// Record completion BEFORE releasing hostSem so the next waiter sees it cleanly.
 				l.mu.Lock()
-				l.lastDone[host] = l.clockFn()
+				l.lastDone[bucket] = l.clockFn()
 				l.mu.Unlock()
 			}
 			<-l.globalSem

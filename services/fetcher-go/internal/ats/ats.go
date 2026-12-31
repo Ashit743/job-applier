@@ -428,15 +428,42 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 		res.DurationMS = int(time.Since(start).Milliseconds())
 		return res
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
 		applyHTTPError(&res, host, resp)
 		res.DurationMS = int(time.Since(start).Milliseconds())
 		return res
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes))
+	resp.Body.Close()
+	// Large Ashby JSON responses (e.g. OpenAI ~15 MB) can hit io.ErrUnexpectedEOF; retry once.
+	if err != nil && src == "ashby" && errors.Is(err, io.ErrUnexpectedEOF) {
+		if serr := c.sleepFn(ctx, 250*time.Millisecond); serr != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "cancelled"
+			res.Error = serr.Error()
+			res.DurationMS = int(time.Since(start).Milliseconds())
+			return res
+		}
+		resp2, rerr := c.doGet(ctx, apiURL)
+		if rerr != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "network_error"
+			res.Error = rerr.Error()
+			res.DurationMS = int(time.Since(start).Milliseconds())
+			return res
+		}
+		if resp2.StatusCode != http.StatusOK {
+			defer resp2.Body.Close()
+			applyHTTPError(&res, host, resp2)
+			res.DurationMS = int(time.Since(start).Milliseconds())
+			return res
+		}
+		body, err = io.ReadAll(io.LimitReader(resp2.Body, MaxBodyBytes))
+		resp2.Body.Close()
+	}
 	if err != nil {
 		res.Status = contracts.StatusError
 		res.ErrorType = "read_error"
@@ -862,6 +889,12 @@ type srDetailResp struct {
 	} `json:"jobAd"`
 }
 
+var srMegaBoards = map[string]bool{
+	"boschgroup": true,
+	"eurofins":   true,
+	"sap":        true,
+}
+
 func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.FetchTarget, host string, res *contracts.FetchBatchResult) {
 	escSlug := url.PathEscape(strings.TrimSpace(target.Slug))
 	maxPages := target.MaxPages
@@ -873,6 +906,7 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 	const detailDelay = 150 * time.Millisecond
 	offset := 0
 	totalFound := 0
+	useCountryIN := srMegaBoards[strings.ToLower(strings.TrimSpace(target.Slug))]
 
 	type srCandidate struct {
 		id           string
@@ -896,7 +930,11 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 			res.Error = ctx.Err().Error()
 			return
 		}
-		pageURL := fmt.Sprintf("%s/v1/companies/%s/postings?offset=%d&limit=%d", c.endpoints.SmartRecruitersBase, escSlug, offset, limit)
+		countryParam := ""
+		if useCountryIN {
+			countryParam = "&country=in"
+		}
+		pageURL := fmt.Sprintf("%s/v1/companies/%s/postings?offset=%d&limit=%d%s", c.endpoints.SmartRecruitersBase, escSlug, offset, limit, countryParam)
 		resp, err := c.doGetWithRetry(ctx, pageURL)
 		if err != nil {
 			res.Status = contracts.StatusError
@@ -923,6 +961,16 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 			res.ErrorType = "parse_error"
 			res.Error = err.Error()
 			return
+		}
+		// Dynamically switch mega-boards (>500 global roles) to server-side country=in filtering.
+		if page == 0 && !useCountryIN && payload.TotalFound > 500 {
+			useCountryIN = true
+			offset = 0
+			totalFound = 0
+			candidates = nil
+			res.RawFetched = 0
+			page = -1
+			continue
 		}
 		if payload.TotalFound > 0 {
 			totalFound = payload.TotalFound

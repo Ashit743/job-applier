@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import logging
 import re
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 from sqlmodel import Session, select
 
 from ..database import DB_WRITE_LOCK
-from ..models import Application, Company, Job, Profile, TimelineEvent
+from ..models import Application, Company, Job, Profile, SyncRun, TimelineEvent
 from .app_config import get_personal_config
 from .ats import canonicalize_url, infer_work_mode
 from .http_utils import (
@@ -53,6 +53,57 @@ ATS_HOSTS = {
     "smartrecruiters": "api.smartrecruiters.com",
     "workable": "apply.workable.com",
 }
+
+SR_MEGA_BOARDS = {"boschgroup", "eurofins", "sap"}
+_INDIA_LOC_TOKEN_RE = re.compile(
+    r"(?:bengaluru|bangalore|\bblr\b|\bkarnataka\b|(?<![a-z])india(?![a-z])|whitefield|electronic city)",
+    re.IGNORECASE,
+)
+
+
+def _should_skip_expiry_for_country_filter(job: Job, country_filtered: bool) -> bool:
+    """Do not falsely expire non-India tracked jobs when SmartRecruiters used country=in."""
+    if not country_filtered:
+        return False
+    return not bool(_INDIA_LOC_TOKEN_RE.search(job.location or ""))
+
+
+def _maybe_demote_cold_board(
+    session: Session,
+    company: Company,
+    *,
+    now: datetime,
+    just_matched: bool,
+) -> bool:
+    """Auto-demote daily boards with roles_matched_ever == 0 after >=3 clean syncs (>=14d old)."""
+    if (getattr(company, "sync_cadence", "daily") or "daily").lower() != "daily":
+        return False
+    if just_matched or int(company.roles_matched_ever or 0) > 0:
+        return False
+    created = company.created_at
+    if created is not None:
+        created_tz = created if created.tzinfo is not None else created.replace(tzinfo=timezone.utc)
+        if (now - created_tz) < timedelta(days=14):
+            return False
+    if company.id is None:
+        return False
+    prior_ok = len(
+        session.exec(
+            select(SyncRun.id).where(
+                SyncRun.company_id == company.id,
+                SyncRun.status == "ok",
+            )
+        ).all()
+    )
+    # Include the current clean sync (recorded immediately after this commit).
+    if (prior_ok + 1) >= 3:
+        company.sync_cadence = "weekly"
+        logger.info(
+            "Auto-demoted cold board to weekly cadence",
+            extra={"company": company.name, "ats": company.ats_type, "clean_ok_runs": prior_ok + 1},
+        )
+        return True
+    return False
 
 EXCLUDED_TITLE_PATTERNS = (
     r"\bsales\b",
@@ -264,14 +315,26 @@ def _fetch_smartrecruiters(
     max_pages = 25  # Up to 2,500 postings (covers large boards like SAP ~1,657 and Bosch >500!)
     total_found: int | None = None
     stop_reason = "cap_reached"
-    for page_idx in range(max_pages):
+    use_country_in = slug.lower() in SR_MEGA_BOARDS
+    page_idx = 0
+    while page_idx < max_pages:
         if page_idx > 0:
             time.sleep(0.15)
-        url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?offset={offset}&limit={limit}"
+        country_q = "&country=in" if use_country_in else ""
+        url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?offset={offset}&limit={limit}{country_q}"
         resp = http_request_with_retry(client, "GET", url, source_name="smartrecruiters")
         resp.raise_for_status()
         payload = resp.json()
-        total_found = int(payload.get("totalFound") or 0) or total_found
+        page_total = int(payload.get("totalFound") or 0)
+        if page_idx == 0 and not use_country_in and page_total > 500:
+            use_country_in = True
+            offset = 0
+            total_found = None
+            all_live_ids.clear()
+            items.clear()
+            filtered_count = 0
+            continue
+        total_found = page_total or total_found
         batch = payload.get("content") or []
         if not batch:
             stop_reason = "empty_page"
@@ -349,6 +412,7 @@ def _fetch_smartrecruiters(
                 total_available=total_found,
             )
         offset += len(batch)
+        page_idx += 1
         if (offset >= total_found) if total_found else (len(batch) < limit):
             stop_reason = "exhausted"
             break
@@ -642,6 +706,10 @@ def sync_company_jobs(
                 Job.is_active == True,  # noqa: E712
             )
         ).all()
+        country_filtered = (
+            company.ats_type == "smartrecruiters"
+            and (slug.lower() in SR_MEGA_BOARDS or result["fetched"] > 500)
+        )
         if _is_partial_feed(result["fetched"], len(tracked)):
             note = (
                 f"Skipped auto-expiry: partial feed detected "
@@ -651,6 +719,8 @@ def sync_company_jobs(
             result["feed_diff_note"] = note
         else:
             for tj in tracked:
+                if _should_skip_expiry_for_country_filter(tj, country_filtered):
+                    continue
                 still_present = (
                     (tj.external_id and tj.external_id in all_live_ids)
                     or (tj.canonical_url in live_canonical_urls)
@@ -687,7 +757,8 @@ def sync_company_jobs(
     company.last_sync_at = now_ok
     company.last_http_status = 200
     company.last_sync_error = ""
-    if (stats["added"] + stats["merged"]) > 0 or len(kept_postings) > 0:
+    just_matched = (stats["added"] + stats["merged"]) > 0 or len(kept_postings) > 0
+    if just_matched:
         company.consecutive_empty_syncs = 0
         company.board_health = "healthy"
     elif result["fetched"] > 0:
@@ -695,6 +766,8 @@ def sync_company_jobs(
         company.board_health = "ok_zero_blr"
     else:
         company.board_health = "ok_zero_blr"
+    if _maybe_demote_cold_board(session, company, now=now_ok, just_matched=just_matched):
+        result["demoted_to_weekly"] = True
     session.add(company)
     session.commit()
 
@@ -876,14 +949,26 @@ async def async_fetch_smartrecruiters(
             "date_posted": _parse_iso_dt(raw.get("releasedDate")),
         }
 
-    for page_idx in range(max_pages):
+    use_country_in = slug.lower() in SR_MEGA_BOARDS
+    page_idx = 0
+    while page_idx < max_pages:
         if page_idx > 0:
             await asyncio.sleep(0.1)
-        url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?offset={offset}&limit={limit}"
+        country_q = "&country=in" if use_country_in else ""
+        url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?offset={offset}&limit={limit}{country_q}"
         resp = await async_http_request_with_retry(client, "GET", url, source_name="smartrecruiters")
         resp.raise_for_status()
         payload = resp.json()
-        total_found = int(payload.get("totalFound") or 0) or total_found
+        page_total = int(payload.get("totalFound") or 0)
+        if page_idx == 0 and not use_country_in and page_total > 500:
+            use_country_in = True
+            offset = 0
+            total_found = None
+            all_live_ids.clear()
+            items.clear()
+            filtered_count = 0
+            continue
+        total_found = page_total or total_found
         batch = payload.get("content") or []
         if not batch:
             stop_reason = "empty_page"
@@ -929,6 +1014,7 @@ async def async_fetch_smartrecruiters(
                 total_available=total_found,
             )
         offset += len(batch)
+        page_idx += 1
         if (offset >= total_found) if total_found else (len(batch) < limit):
             stop_reason = "exhausted"
             break
@@ -1297,6 +1383,10 @@ def _apply_company_board_batch_unlocked(
                 Job.is_active == True,  # noqa: E712
             )
         ).all()
+        country_filtered = (
+            company.ats_type == "smartrecruiters"
+            and (slug.lower() in SR_MEGA_BOARDS or result["fetched"] > 500)
+        )
         if _is_partial_feed(result["fetched"], len(tracked)):
             note = (
                 f"Skipped auto-expiry: partial feed detected "
@@ -1306,6 +1396,8 @@ def _apply_company_board_batch_unlocked(
             result["feed_diff_note"] = note
         else:
             for tj in tracked:
+                if _should_skip_expiry_for_country_filter(tj, country_filtered):
+                    continue
                 still_present = (
                     (tj.external_id and tj.external_id in all_live_ids)
                     or (tj.canonical_url in live_canonical_urls)
@@ -1342,7 +1434,8 @@ def _apply_company_board_batch_unlocked(
     company.last_sync_at = now_ok
     company.last_http_status = 200
     company.last_sync_error = ""
-    if (stats["added"] + stats["merged"]) > 0 or len(kept_postings) > 0:
+    just_matched = (stats["added"] + stats["merged"]) > 0 or len(kept_postings) > 0
+    if just_matched:
         company.consecutive_empty_syncs = 0
         company.board_health = "healthy"
     elif result["fetched"] > 0:
@@ -1350,6 +1443,8 @@ def _apply_company_board_batch_unlocked(
         company.board_health = "ok_zero_blr"
     else:
         company.board_health = "ok_zero_blr"
+    if _maybe_demote_cold_board(session, company, now=now_ok, just_matched=just_matched):
+        result["demoted_to_weekly"] = True
     session.add(company)
     if commit:
         session.commit()

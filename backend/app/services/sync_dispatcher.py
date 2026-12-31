@@ -274,6 +274,7 @@ def enterprise_portals_to_request(
     *,
     sitemap_cache: dict[str, dict[str, str]] | None = None,
     known_urls: set[str] | None = None,
+    known_ids: dict[str, set[str]] | set[str] | None = None,
 ) -> FetchBatchRequest:
     """Convert enterprise portal definitions (incl. sitemap_jsonld) into a stateless FetchBatchRequest."""
     targets: list[FetchTarget] = []
@@ -304,6 +305,27 @@ def enterprise_portals_to_request(
                 )
             )
         else:
+            domain = str(portal.get("domain") or "").strip()
+            if portal.get("enabled", True) is False:
+                domain = "disabled"
+            elif key == "eightfold_pcsx" and "query" in portal and portal["query"] is not None:
+                domain = f"{domain}|query={portal['query']}"
+
+            portal_known: list[str] = []
+            if key in ("eightfold_pcsx", "phenom_official", "oracle_cloud"):
+                portal_known = [u for u in all_known if host and host in u.lower()]
+                if isinstance(known_ids, dict):
+                    raw_ids = known_ids.get(company.lower()) or known_ids.get(host) or set()
+                elif isinstance(known_ids, (set, list, tuple)):
+                    raw_ids = known_ids
+                else:
+                    raw_ids = ()
+                for eid in sorted(str(x).strip() for x in raw_ids if str(x).strip()):
+                    portal_known.append(f"id:{eid}")
+                portal_known = portal_known[:2000]
+
+            ef_min = int(portal.get("jitter_min_ms") or 2500)
+            ef_max = int(portal.get("jitter_max_ms") or max(4500, ef_min))
             targets.append(
                 FetchTarget(
                     command_id=cmd_id,
@@ -313,9 +335,12 @@ def enterprise_portals_to_request(
                     host=host,
                     url=str(portal.get("url") or "").strip(),
                     slug=str(portal.get("slug") or "").strip(),
-                    domain=str(portal.get("domain") or "").strip(),
+                    domain=domain,
                     max_pages=int(portal.get("max_pages") or 10),
+                    known_urls=portal_known,
                     active_cooldowns=dict(cooldown_map),
+                    eightfold_jitter_min_ms=ef_min,
+                    eightfold_jitter_max_ms=ef_max,
                 )
             )
     return FetchBatchRequest(

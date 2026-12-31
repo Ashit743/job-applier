@@ -11,10 +11,83 @@ from .ats_discovery import detect_ats_from_html
 from .ats_sync import PUBLIC_SYNC_ATS, validate_board_slug
 from .classifier import classify_company
 from .company_catalog import record_detected_company, refresh_company_catalog_cache
-from .company_intel import infer_company_domain
+from .company_intel import canonicalize_company_name, infer_company_domain
 from .http_utils import NEVER_FETCH_HOSTS, safe_http_get
 from .ingestion import ensure_public_http_url, is_domain_in_cooldown, trip_domain_cooldown
 from .scoring import ENG_TITLE_KEYWORDS, is_bengaluru_location, is_hard_mismatch_title, matches_eng_title
+
+_NEG_PROBE_CACHE_KEY = "ats_negative_probe_cache"
+_NEG_PROBE_TTL_DAYS = 14
+_CORP_SUFFIX_RE = re.compile(
+    r"(?:global|solution|solutions|center|centre|india|inc|ltd|limited|llc|corp|pvt|private|jobboard|job|board|careers|technologies|technology|software|digital|systems|group|holdings|co)+$"
+)
+
+
+def _enterprise_canons() -> set[str]:
+    from .enterprise_sync import get_enterprise_portals
+
+    return {
+        canonicalize_company_name(str(p.get("company_name") or ""))
+        for p in get_enterprise_portals()
+        if str(p.get("company_name") or "").strip()
+    }
+
+
+def is_neg_probe_cached(session: Session, company_name: str, *, ttl_days: int = _NEG_PROBE_TTL_DAYS) -> bool:
+    """Check canonicalized ats_negative_probe_cache, never blocking enterprise portal companies."""
+    canon = canonicalize_company_name(company_name or "")
+    if not canon or canon == "unknown" or canon in _enterprise_canons():
+        return False
+    raw = get_setting(session, _NEG_PROBE_CACHE_KEY, {})
+    if not isinstance(raw, dict):
+        return False
+    iso = raw.get(canon)
+    if not iso:
+        return False
+    try:
+        dt = _ensure_tz(datetime.fromisoformat(str(iso).replace("Z", "+00:00")))
+        return bool(dt and (utcnow() - dt) < timedelta(days=ttl_days))
+    except ValueError:
+        return False
+
+
+def mark_neg_probe_cached(session: Session, company_name: str) -> bool:
+    """Record a canonicalized key in ats_negative_probe_cache, skipping enterprise portal companies."""
+    canon = canonicalize_company_name(company_name or "")
+    if not canon or canon == "unknown" or canon in _enterprise_canons():
+        return False
+    raw = get_setting(session, _NEG_PROBE_CACHE_KEY, {})
+    cache: dict[str, str] = raw if isinstance(raw, dict) else {}
+    cache[canon] = utcnow().isoformat()
+    set_setting(session, _NEG_PROBE_CACHE_KEY, cache)
+    return True
+
+
+def _verify_org_name_strict(expected_name: str, api_org_name: str, slug: str) -> bool:
+    """Collision guard using alert_resolver._names_match_strict plus extra-word protection (blocks gh:archer trap)."""
+    from .alert_resolver import _names_match_strict
+
+    if not _names_match_strict(expected_name, api_org_name, slug):
+        return False
+    org = (api_org_name or "").strip()
+    if not org:
+        return True
+    exp_canon = canonicalize_company_name(expected_name or "")
+    org_canon = canonicalize_company_name(org)
+    exp_compact = _CORP_SUFFIX_RE.sub("", re.sub(r"[^a-z0-9]+", "", exp_canon)) or re.sub(r"[^a-z0-9]+", "", exp_canon)
+    org_compact = _CORP_SUFFIX_RE.sub("", re.sub(r"[^a-z0-9]+", "", org_canon)) or re.sub(r"[^a-z0-9]+", "", org_canon)
+    if not exp_compact or not org_compact:
+        return False
+    if exp_compact == org_compact:
+        return True
+    shorter, longer = (exp_compact, org_compact) if len(exp_compact) <= len(org_compact) else (org_compact, exp_compact)
+    if len(shorter) / max(len(longer), 1) >= 0.45:
+        return True
+    exp_words = {w for w in re.split(r"[^a-z0-9]+", exp_canon) if len(w) >= 2}
+    org_words = {w for w in re.split(r"[^a-z0-9]+", org_canon) if len(w) >= 2}
+    if exp_words and org_words and (len(exp_words & org_words) / len(exp_words | org_words)) >= 0.6:
+        return True
+    return False
 
 _BOARD_API_HOSTS: dict[str, str] = {
     "greenhouse": "boards-api.greenhouse.io",
@@ -67,8 +140,9 @@ def _has_blr_backend_role(
     client: httpx.Client,
     *,
     session: Session | None = None,
+    expected_name: str | None = None,
 ) -> tuple[bool, int, str]:
-    """Verify a public ATS board is live AND holds >=1 matching Bengaluru engineering/backend role."""
+    """Verify a public ATS board is live, matches expected_name (when given), AND holds >=1 BLR eng role."""
     if (ats_type.lower(), slug.lower()) in BAD_ATS_SLUGS:
         return False, 0, ""
     host = _BOARD_API_HOSTS.get(ats_type.lower(), "")
@@ -78,6 +152,16 @@ def _has_blr_backend_role(
             if r is None or r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("jobs") or []
+            if expected_name:
+                api_org = ""
+                try:
+                    rb = _probe_get(client, f"https://boards-api.greenhouse.io/v1/boards/{slug}", host, session)
+                    if rb is not None and rb.status_code == 200:
+                        api_org = str((rb.json() or {}).get("name") or "")
+                except (httpx.HTTPError, ValueError):
+                    api_org = ""
+                if not _verify_org_name_strict(expected_name, api_org, slug):
+                    return False, 0, ""
             matches = [
                 str(j.get("title") or "")
                 for j in jobs
@@ -91,6 +175,10 @@ def _has_blr_backend_role(
             if r is None or r.status_code != 200 or not isinstance(r.json(), list):
                 return False, 0, ""
             jobs = r.json()
+            if expected_name:
+                api_org = str((jobs[0].get("company") or "") if jobs and isinstance(jobs[0], dict) else "")
+                if not _verify_org_name_strict(expected_name, api_org, slug):
+                    return False, 0, ""
             # Guard against test/spoof boards containing dummy job titles
             if sum(1 for j in jobs if any(x in str(j.get("text") or "").lower() for x in ("jobreq", "deauth test", "rug maker"))) >= 1:
                 return False, 0, ""
@@ -111,7 +199,12 @@ def _has_blr_backend_role(
             r = _probe_get(client, f"https://api.ashbyhq.com/posting-api/job-board/{slug}", host, session)
             if r is None or r.status_code != 200:
                 return False, 0, ""
-            jobs = r.json().get("jobs") or []
+            payload = r.json() or {}
+            if expected_name:
+                api_org = str(payload.get("organizationName") or payload.get("name") or "")
+                if not _verify_org_name_strict(expected_name, api_org, slug):
+                    return False, 0, ""
+            jobs = payload.get("jobs") or []
             matches = []
             for j in jobs:
                 loc = f"{j.get('location') or ''} {' '.join(str(x.get('location') or '') for x in (j.get('secondaryLocations') or []))}"
@@ -127,7 +220,16 @@ def _has_blr_backend_role(
             r = _probe_get(client, f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100", host, session)
             if r is None or r.status_code != 200:
                 return False, 0, ""
-            jobs = r.json().get("content") or []
+            payload = r.json() or {}
+            jobs = payload.get("content") or []
+            if expected_name:
+                api_org = str(
+                    (payload.get("company") or {}).get("name")
+                    or ((jobs[0].get("company") or {}).get("name") if jobs and isinstance(jobs[0], dict) else "")
+                    or ""
+                )
+                if not _verify_org_name_strict(expected_name, api_org, slug):
+                    return False, 0, ""
             matches = []
             for j in jobs:
                 loc_obj = j.get("location") or {}
@@ -147,7 +249,12 @@ def _has_blr_backend_role(
             r = _probe_get(client, f"https://apply.workable.com/api/v1/widget/accounts/{slug}", host, session)
             if r is None or r.status_code != 200:
                 return False, 0, ""
-            jobs = r.json().get("jobs") or []
+            payload = r.json() or {}
+            if expected_name:
+                api_org = str(payload.get("name") or "")
+                if not _verify_org_name_strict(expected_name, api_org, slug):
+                    return False, 0, ""
+            jobs = payload.get("jobs") or []
             matches = []
             for j in jobs:
                 loc = ", ".join(p for p in (j.get("city"), j.get("state"), j.get("country")) if p)
@@ -167,7 +274,16 @@ def _has_blr_backend_role(
             r = _probe_get(client, f"https://{rec_host}/api/offers/", rec_host, session)
             if r is None or r.status_code != 200:
                 return False, 0, ""
-            jobs = r.json().get("offers") or []
+            payload = r.json() or {}
+            jobs = payload.get("offers") or []
+            if expected_name:
+                api_org = str(
+                    payload.get("name")
+                    or (jobs[0].get("company_name") if jobs and isinstance(jobs[0], dict) else "")
+                    or ""
+                )
+                if not _verify_org_name_strict(expected_name, api_org, slug):
+                    return False, 0, ""
             matches = []
             for j in jobs:
                 loc = j.get("location") or ", ".join(p for p in (j.get("city"), j.get("country")) if p)
@@ -254,8 +370,9 @@ def auto_promote_from_jobs(
                 continue
 
             probed += 1
-            ok, blr_cnt, sample = _has_blr_backend_role(ats_type, slug, client, session=session)
+            ok, blr_cnt, sample = _has_blr_backend_role(ats_type, slug, client, session=session, expected_name=co_name)
             if not ok:
+                mark_neg_probe_cached(session, co_name)
                 continue
 
             new_co = Company(
@@ -371,7 +488,7 @@ def auto_audit_registries(
             if display_name.lower() in existing_names:
                 continue
             probed += 1
-            ok, blr_cnt, sample = _has_blr_backend_role(ats, slug, client, session=session)
+            ok, blr_cnt, sample = _has_blr_backend_role(ats, slug, client, session=session, expected_name=display_name)
             if not ok:
                 continue
             ctype, _ = classify_company(profile, company_name=display_name, jd_raw="")

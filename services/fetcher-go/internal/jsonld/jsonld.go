@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,7 +23,96 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
-var jsonldScriptRe = regexp.MustCompile(`(?is)<script[^>]+type=["']application/ld\+json["'][^>]*>(.*?)</script>`)
+var (
+	jsonldScriptRe = regexp.MustCompile(`(?is)<script[^>]+type=["']application/ld\+json["'][^>]*>(.*?)</script>`)
+	jobURLHintRe   = regexp.MustCompile(`(?i)/(jobs?|careers?|openings?|positions?|roles?|vacanc)/`)
+	indiaWordRe    = regexp.MustCompile(`(?i)(?:^|[^a-z])india(?:[^a-z]|$)`)
+)
+
+type robotsRule struct {
+	allow bool
+	path  string
+}
+
+type robotsPolicy struct {
+	rules []robotsRule
+}
+
+func parseRobotsTxt(body string, userAgent string) robotsPolicy {
+	ua := strings.ToLower(strings.TrimSpace(userAgent))
+	var globalRules, specificRules []robotsRule
+	var curAgents []string
+	sawRule := false
+
+	for _, rawLine := range strings.Split(body, "\n") {
+		if idx := strings.IndexByte(rawLine, '#'); idx >= 0 {
+			rawLine = rawLine[:idx]
+		}
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		field := strings.ToLower(strings.TrimSpace(parts[0]))
+		val := strings.TrimSpace(parts[1])
+		switch field {
+		case "user-agent":
+			if sawRule {
+				curAgents = nil
+				sawRule = false
+			}
+			curAgents = append(curAgents, strings.ToLower(val))
+		case "allow", "disallow":
+			if len(curAgents) == 0 || val == "" {
+				continue
+			}
+			sawRule = true
+			rule := robotsRule{allow: field == "allow", path: val}
+			for _, a := range curAgents {
+				if a == "*" {
+					globalRules = append(globalRules, rule)
+				} else if ua != "" && strings.Contains(ua, a) {
+					specificRules = append(specificRules, rule)
+				}
+			}
+		}
+	}
+	if len(specificRules) > 0 {
+		return robotsPolicy{rules: specificRules}
+	}
+	return robotsPolicy{rules: globalRules}
+}
+
+func (p robotsPolicy) canFetch(rawURL string) bool {
+	if len(p.rules) == 0 {
+		return true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return true
+	}
+	target := u.EscapedPath()
+	if target == "" {
+		target = "/"
+	}
+	if u.RawQuery != "" {
+		target += "?" + u.RawQuery
+	}
+	bestLen := -1
+	allowed := true
+	for _, r := range p.rules {
+		if strings.HasPrefix(target, r.path) {
+			if len(r.path) > bestLen || (len(r.path) == bestLen && r.allow) {
+				bestLen = len(r.path)
+				allowed = r.allow
+			}
+		}
+	}
+	return allowed
+}
 
 // ExtractSitemapURLs parses either a <sitemapindex> or <urlset> XML document.
 func ExtractSitemapURLs(xmlData []byte) (pageURLs, childSitemaps []string) {
@@ -272,13 +362,16 @@ func (c *Client) doGet(ctx context.Context, rawURL, allowedHost string, headers 
 
 func isCandidateSitemapJobURL(u string) bool {
 	low := strings.ToLower(u)
-	if !strings.Contains(low, "/job/") {
+	if !jobURLHintRe.MatchString(low) {
 		return false
 	}
-	if !strings.Contains(low, "bengaluru") && !strings.Contains(low, "bangalore") && !strings.Contains(low, "-blr") && !strings.Contains(low, "india") {
+	if !strings.Contains(low, "bengaluru") && !strings.Contains(low, "bangalore") && !strings.Contains(low, "-blr") && !indiaWordRe.MatchString(low) {
 		return false
 	}
-	eng := []string{"software", "engineer", "developer", "backend", "python", "node", "sde", "platform", "full-stack", "fullstack"}
+	eng := []string{
+		"software", "engineer", "developer", "backend", "python", "node", "sde",
+		"platform", "full-stack", "fullstack", "data", "ai", "cloud", "analytics", "devops", "sre",
+	}
 	hasEng := false
 	for _, tok := range eng {
 		if strings.Contains(low, tok) {
@@ -289,7 +382,7 @@ func isCandidateSitemapJobURL(u string) bool {
 	if !hasEng {
 		return false
 	}
-	bad := []string{"principal", "staff-", "director", "manager", "intern", "lead-ai-ml", "machine-learning", "data-scientist", "-qa-", "sdet", "-net-"}
+	bad := []string{"principal", "staff-", "director", "intern", "lead-ai-ml", "machine-learning", "data-scientist", "-qa-", "sdet", "-net-"}
 	for _, tok := range bad {
 		if strings.Contains(low, tok) {
 			return false
@@ -330,6 +423,41 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 		return res
 	}
 	defer release()
+
+	// Respect robots.txt (matching Python jsonld_crawler.py:246-260).
+	var robots robotsPolicy
+	if parsedTarget, perr := url.Parse(target.URL); perr == nil && parsedTarget.Scheme != "" && parsedTarget.Host != "" {
+		robotsURL := fmt.Sprintf("%s://%s/robots.txt", parsedTarget.Scheme, parsedTarget.Host)
+		if rr, rerr := c.doGet(ctx, robotsURL, host, nil); rerr == nil {
+			if rr.StatusCode == http.StatusTooManyRequests || rr.StatusCode == http.StatusForbidden {
+				code := rr.StatusCode
+				res.CooldownCode = &code
+				res.CooldownHours = 12
+				res.Status = contracts.StatusError
+				res.ErrorType = "blocked_403"
+				if code == http.StatusTooManyRequests {
+					res.Status = contracts.StatusRateLimited
+					res.ErrorType = "rate_limited_429"
+				}
+				res.Error = "Site blocked robots.txt check; stopped cleanly."
+				rr.Body.Close()
+				res.DurationMS = int(time.Since(start).Milliseconds())
+				return res
+			}
+			if rr.StatusCode == http.StatusOK {
+				if rb, berr := io.ReadAll(io.LimitReader(rr.Body, 256<<10)); berr == nil {
+					robots = parseRobotsTxt(string(rb), "JobApplierLocal")
+				}
+			}
+			rr.Body.Close()
+		}
+	}
+	if !robots.canFetch(target.URL) {
+		res.Status = contracts.StatusOK
+		res.Error = "disallowed by robots.txt"
+		res.DurationMS = int(time.Since(start).Milliseconds())
+		return res
+	}
 
 	headers := map[string]string{}
 	if target.ETag != "" {
@@ -396,6 +524,9 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 		if !strings.Contains(low, "job") && !strings.Contains(low, "career") && !strings.Contains(low, "position") && !strings.Contains(low, "en") {
 			continue
 		}
+		if !robots.canFetch(child) {
+			continue
+		}
 		childrenFetched++
 		cr, cerr := c.doGet(ctx, child, host, nil)
 		if cerr != nil {
@@ -442,6 +573,9 @@ func (c *Client) Fetch(ctx context.Context, target contracts.FetchTarget) contra
 			continue
 		}
 		if _, ok := known[base]; ok {
+			continue
+		}
+		if !robots.canFetch(u) {
 			continue
 		}
 		fetched++

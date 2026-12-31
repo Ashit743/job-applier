@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 DEFAULT_GMAIL_LABEL = "JobAlerts"
 DEFAULT_LOOKBACK_DAYS = 7
-MAX_PROCESSED_IDS = 500
+MAX_PROCESSED_IDS = 1500
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9_./ -]{1,80}$")
 
 _TOKEN_LOCK = threading.Lock()
