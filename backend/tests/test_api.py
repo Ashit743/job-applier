@@ -404,8 +404,8 @@ def test_phase4_sync_cadence_patch_and_location_rules() -> None:
     assert evaluate_location_match("India Remote", "", cfg=cfg_on) == (True, "review")
     assert evaluate_location_match("Remote - India", "", cfg=cfg_on) == (True, "review")
     assert evaluate_location_match("India Remote", "", cfg=cfg_off) == (False, "rejected")
-    # Default cfg=None keeps strict JD requirement (zero regression)
-    assert evaluate_location_match("India - Remote", "Remote across India.") == (False, "rejected")
+    # Default cfg=None uses PersonalConfig default (allow_remote_india=True), matching Go location.go
+    assert evaluate_location_match("India - Remote", "Remote across India.") == (True, "review")
     assert evaluate_location_match("Pune, Remote - India", "", cfg=cfg_on) == (False, "rejected")
 
     # PATCH /api/companies/{id} updates sync_cadence and rejects invalid values

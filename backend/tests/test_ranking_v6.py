@@ -160,7 +160,7 @@ def test_scoring_v6_preserves_rule_score_and_all_hard_gates() -> None:
     )
     assert det["rule_score"] > blended
 
-    # Service gate beats high AI fit & embedding sim
+    # Service gate beats high AI fit & embedding sim (de-flattened inside [5..25])
     s_svc, d_svc = scoring.score_job(
         profile,
         company_name="Random Body Shop",
@@ -171,9 +171,9 @@ def test_scoring_v6_preserves_rule_score_and_all_hard_gates() -> None:
         embedding_sim=0.95,
         existing_ai_verdict={"is_true_match": True, "fit_score": 99},
     )
-    assert s_svc <= 25 and d_svc["acceptance_score"] == 10
+    assert s_svc <= 25 and 5 <= d_svc["acceptance_score"] <= 25
 
-    # SDE III hard mismatch beats high AI fit & embedding sim
+    # SDE III hard mismatch beats high AI fit & embedding sim (de-flattened inside [5..25])
     s_iii, d_iii = scoring.score_job(
         profile,
         company_name="Synapsewave",
@@ -184,7 +184,20 @@ def test_scoring_v6_preserves_rule_score_and_all_hard_gates() -> None:
         embedding_sim=0.95,
         existing_ai_verdict={"is_true_match": True, "fit_score": 95},
     )
-    assert s_iii <= 32 and d_iii["acceptance_score"] == 10
+    assert s_iii <= 32 and 5 <= d_iii["acceptance_score"] <= 25
+
+    # Near-miss AI reject outranks service company inside capped [5..25] band
+    _s_nm, d_nm = scoring.score_job(
+        profile,
+        company_name="ProductCo",
+        title="Backend Engineer",
+        location="Bengaluru",
+        jd_raw=jd,
+        company_type="established_product",
+        existing_ai_verdict={"is_true_match": False, "fit_score": 75},
+    )
+    assert d_svc["acceptance_score"] < d_nm["acceptance_score"] <= 25
+    assert scoring.SCORING_VERSION == "6.0"
 
     # Short snippet (<300c) capped <=55 acceptance
     _s_short, d_short = scoring.score_job(

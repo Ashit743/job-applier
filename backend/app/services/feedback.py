@@ -1,7 +1,9 @@
 from collections import Counter
 import json
 import re
+import threading
 from typing import TYPE_CHECKING, Any
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from ..models import Job, Profile
@@ -11,7 +13,7 @@ if TYPE_CHECKING:
     from .app_config import PersonalConfig
 
 STRONG_POSITIVE_STATUSES: frozenset[str] = frozenset({"applied", "assessment", "screening", "interview", "offer"})
-SOFT_POSITIVE_STATUSES: frozenset[str] = frozenset({"shortlisted", "tailored"})
+SOFT_POSITIVE_STATUSES: frozenset[str] = frozenset({"shortlisted", "tailored", "referral_requested"})
 POSITIVE_STATUSES: frozenset[str] = STRONG_POSITIVE_STATUSES | SOFT_POSITIVE_STATUSES
 REJECTED_STATUSES: frozenset[str] = frozenset({"rejected"})
 SKIPPED_STATUSES: frozenset[str] = frozenset({"skipped"})
@@ -28,10 +30,26 @@ TITLE_STOP: frozenset[str] = frozenset({
     "backend", "back", "end", "frontend", "front", "full", "fullstack",
     "stack", "web", "platform", "systems", "distributed", "microservices",
     "api", "core", "data", "model", "specialist", "customer", "tools",
-    "dev", "ect", "sr.", "exp", "yrs.", "yrs", "wwe", "mts", "iii",
+    "dev", "ect", "sr.", "exp", "yrs.", "yrs", "yr", "year", "years", "yoe",
+    "plus", "wwe", "mts", "iii",
     "product", "cloud", "services", "solutions", "technology", "tech",
     "team", "global", "group", "corp", "inc",
 })
+
+# Competing backend languages must never gain positive keyword boost from engaged dual-stack/legacy titles.
+COMPETING_LANG_POSITIVE_DENY: frozenset[str] = frozenset({
+    "java", "spring", "springboot", "scala", "kotlin", "rust", "c++", "c#",
+    "ruby", "php", ".net", "dotnet", "golang", "go",
+})
+
+_FEEDBACK_CACHE_LOCK = threading.Lock()
+_FEEDBACK_STATE_CACHE: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+
+
+def invalidate_feedback_cache() -> None:
+    """Clear in-memory memoized feedback state."""
+    with _FEEDBACK_CACHE_LOCK:
+        _FEEDBACK_STATE_CACHE.clear()
 
 _BASE_PROTECTED_TOKENS: frozenset[str] = frozenset({
     "nodejs", "node.js", "node", "typescript", "javascript", "python",
@@ -102,11 +120,46 @@ def _build_protected_tokens(
     return protected
 
 
+def _cache_key_for_session(session: Session) -> str:
+    bind = session.get_bind()
+    url_str = str(getattr(bind, "url", ""))
+    return f"{id(bind)}:{url_str}"
+
+
+def _clone_feedback_state(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "co_weights": Counter(state["co_weights"]),
+        "kw_weights": Counter(state["kw_weights"]),
+        "skip_reasons": Counter(state["skip_reasons"]),
+        "protected_tokens": set(state["protected_tokens"]),
+        "total_positive_jobs": state["total_positive_jobs"],
+        "total_skipped_jobs": state["total_skipped_jobs"],
+        "total_rejected_jobs": state["total_rejected_jobs"],
+    }
+
+
 def _collect_feedback_state(session: Session) -> dict[str, Any]:
+    status_list = list(POSITIVE_STATUSES | NEGATIVE_STATUSES)
+    stats_rows = session.exec(
+        select(Job.status, Job.skip_reason, func.count(Job.id), func.max(Job.updated_at))
+        .where(Job.status.in_(status_list))  # type: ignore[attr-defined]
+        .group_by(Job.status, Job.skip_reason)
+    ).all()
+    profile = session.get(Profile, 1)
+    skills_sig = str(profile.skills_json if profile is not None else "")
+    cache_id = _cache_key_for_session(session)
+    fingerprint = (
+        tuple(sorted((str(r[0] or ""), str(r[1] or ""), int(r[2] or 0), str(r[3] or "")) for r in stats_rows)),
+        hash(skills_sig),
+    )
+    with _FEEDBACK_CACHE_LOCK:
+        hit = _FEEDBACK_STATE_CACHE.get(cache_id)
+        if hit is not None and hit[0] == fingerprint:
+            return _clone_feedback_state(hit[1])
+
     co_weights: Counter[str] = Counter()
     kw_weights: Counter[str] = Counter()
     skip_reasons: Counter[str] = Counter()
-    profile = session.get(Profile, 1)
     protected_tokens = _build_protected_tokens(
         session,
         profile_skills=profile.skills_json if profile is not None else None,
@@ -114,12 +167,17 @@ def _collect_feedback_state(session: Session) -> dict[str, Any]:
     total_positive_jobs = 0
     total_skipped_jobs = 0
     total_rejected_jobs = 0
+    company_name_tokens: set[str] = set()
 
     rows = session.exec(
-        select(Job).where(Job.status.in_(list(POSITIVE_STATUSES | NEGATIVE_STATUSES)))  # type: ignore[attr-defined]
+        select(Job).where(Job.status.in_(status_list))  # type: ignore[attr-defined]
     ).all()
     for j in rows:
         co = canonicalize_company_name(j.company_name or "")
+        for src_name in (j.company_name or "", co):
+            for ctok in _TITLE_TOKEN_RE.findall(src_name.lower()):
+                if len(ctok) >= 3:
+                    company_name_tokens.add(ctok)
         title_tokens = {
             tok for tok in _TITLE_TOKEN_RE.findall((j.title or "").lower()) if tok not in TITLE_STOP
         }
@@ -128,12 +186,16 @@ def _collect_feedback_state(session: Session) -> dict[str, Any]:
             if co:
                 co_weights[co] += 2.0
             for tok in title_tokens:
+                if tok in COMPETING_LANG_POSITIVE_DENY:
+                    continue
                 kw_weights[tok] += 2.0
         elif j.status in SOFT_POSITIVE_STATUSES:
             total_positive_jobs += 1
             if co:
                 co_weights[co] += 1.0
             for tok in title_tokens:
+                if tok in COMPETING_LANG_POSITIVE_DENY:
+                    continue
                 kw_weights[tok] += 1.0
         elif j.status in REJECTED_STATUSES:
             total_rejected_jobs += 1
@@ -160,15 +222,21 @@ def _collect_feedback_state(session: Session) -> dict[str, Any]:
                 if co:
                     co_weights[co] -= 0.5
 
-    # Guarantee kw_weights stays free of TITLE_STOP and negative entries for protected tokens.
+    # Guarantee kw_weights stays free of TITLE_STOP, positive competing langs / company tokens,
+    # and negative entries for protected tokens.
     for tok in list(kw_weights.keys()):
-        if tok in TITLE_STOP or kw_weights[tok] == 0 or (kw_weights[tok] < 0 and tok in protected_tokens):
+        if (
+            tok in TITLE_STOP
+            or kw_weights[tok] == 0
+            or (kw_weights[tok] > 0 and (tok in COMPETING_LANG_POSITIVE_DENY or tok in company_name_tokens))
+            or (kw_weights[tok] < 0 and tok in protected_tokens)
+        ):
             del kw_weights[tok]
     for co in list(co_weights.keys()):
         if co_weights[co] == 0:
             del co_weights[co]
 
-    return {
+    state = {
         "co_weights": co_weights,
         "kw_weights": kw_weights,
         "skip_reasons": skip_reasons,
@@ -177,6 +245,11 @@ def _collect_feedback_state(session: Session) -> dict[str, Any]:
         "total_skipped_jobs": total_skipped_jobs,
         "total_rejected_jobs": total_rejected_jobs,
     }
+    with _FEEDBACK_CACHE_LOCK:
+        if len(_FEEDBACK_STATE_CACHE) >= 32:
+            _FEEDBACK_STATE_CACHE.clear()
+        _FEEDBACK_STATE_CACHE[cache_id] = (fingerprint, _clone_feedback_state(state))
+    return state
 
 
 def compute_feedback_profile(session: Session) -> tuple[Counter[str], Counter[str]]:

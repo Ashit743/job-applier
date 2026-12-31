@@ -91,8 +91,8 @@ SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "github actions": ("ci/cd", "cicd"),
 }
 
-# Stable, deterministic Scoring v5 rubric — do not ad-hoc tune weights without updating regression tests.
-SCORING_VERSION = "5.0"
+# Stable, deterministic Scoring v6 rubric — do not ad-hoc tune weights without updating regression tests.
+SCORING_VERSION = "6.0"
 
 # Hard ceiling: >= 7 years minimum rejected; 6y is kept as a visible Stretch (referral recommended).
 HARD_MAX_MIN_YOE = 7
@@ -166,7 +166,7 @@ TRACK_MISMATCH_PATTERNS: list[tuple[str, str]] = [
     (r"\b(lead engineer|lead backend|backend lead|lead software|software engineer lead|lead developer|lead full[- ]?stack|senior\s+lead|senior/lead|engineering lead|lead senior engineer|tech lead)\b", "Lead-level role"),
     (r"\b(lmts|pmts|sr\.?\s*consultant|senior\s+consultant|sr\.?\s*mgr|manager,\s*(?:software|application)|portworx)\b", "Over-level / Lead / Manager / Consultant title"),
     (r"\b(capacity management|it software engineer|mobile platform)\b", "Non-SDE / IT / Mobile / Analyst role"),
-    (r"\b(new grad|associate sde|junior\b|intern\b|sde\s*[-–]?\s*(i|1)\b|software (?:engineer|engr)\s*[-–]?\s*(i|1)\b|software dev(?:elopment|eloper)?(?: engineer)?\s*[-–,]?\s*(?:i|1)\b|l4\b|university talent acquisition|graduates only|ftc\b|fixed[- ]term\s+contract|contract\b)\b", "Entry / Junior / Contract role"),
+    (r"\b(new grad|associate sde|junior\b|intern\b|sde\s*[-–]?\s*(?:i|1)(?!\s*(?:[/&–-]\s*(?:ii|2)\b|\bor\s+(?:ii|2)\b))\b|(?<!senior\s)(?<!sr\.\s)(?<!sr\s)software (?:engineer|engr)\s*[-–]?\s*(?:i|1)(?!\s*(?:[/&–-]\s*(?:ii|2)\b|\bor\s+(?:ii|2)\b))\b|(?<!senior\s)(?<!sr\.\s)(?<!sr\s)software dev(?:elopment|eloper)?(?: engineer)?\s*[-–,]?\s*(?:i|1)(?!\s*(?:[/&–-]\s*(?:ii|2)\b|\bor\s+(?:ii|2)\b))\b|l4\b|university talent acquisition|graduates only|ftc\b|fixed[- ]term\s+contract|contract\b)\b", "Entry / Junior / Contract role"),
     (r"\b((?:sde|mts|software\s+(?:engineer|dev(?:eloper)?|development\s+engineer)|full[- ]?stack\s+(?:engineer|developer)|backend\s+(?:engineer|developer))\s*[-–]?\s*(iii|iv|3|4)|mts[-–\s]*[34]|[7-9]\s*[-–]\s*\d+\s*yrs?|[7-9]\+\s*yrs?|1\d\+?\s*yrs?|[-–]\s*(?:1\d|[7-9])\s*$)\b", "Over-level (III/IV) or requires 7+ years"),
     (r"(?:\.\s*net(?![a-z0-9])|\bc#(?![a-z0-9])|\b(netsuite|salesforce|react native|ios|android|sap abap|php|ruby on rails)\b)", "Different platform/ecosystem"),
     (r"\b(frontend|front-end)\b", "Frontend-only role"),
@@ -244,9 +244,29 @@ BLR_NEIGHBORHOOD_RE = re.compile(
 _FOREIGN_WHITEFIELD_RE = re.compile(
     r"\b(?:uk|united kingdom|england|scotland|manchester|bury|london|usa|united states|us|new hampshire|nh|maine|me|oklahoma|ok|canada|australia)\b"
 )
+_GLOBAL_NON_BLR_CITIES_RE = re.compile(
+    r"\b(?:san francisco|new york|nyc|seattle|london|uk|united kingdom|england|scotland|manchester|berlin|singapore|dubai|toronto|sydney|tokyo|austin|boston|chicago|los angeles|amsterdam|dublin|zurich|munich|paris|usa|united states)\b"
+)
 _INDIA_CONTEXT_RE = re.compile(r"\b(?:india|karnataka|bengaluru|bangalore|blr)\b")
 _GO_FALSE_PHRASES_RE = re.compile(
     r"\b(?:go[\s-]+to[\s-]+market|go[\s-]+live|go[\s-]+forward|on[\s-]+the[\s-]+go|go[\s-]+no[\s-]+go)\b"
+)
+_GO_LANG_CONTEXT_RE = re.compile(
+    r"(?:\bgolang\b"
+    r"|\bgo\s+(?:engineer|developer|backend|microservices?|sdk|programming|language|services?|apis?|routines?|modules?|concurrency|runtime|stack|codebase)\b"
+    r"|\b(?:in|using|with|proficiency\s+in|experience\s+(?:in|with)|proficient\s+in|expertise\s+in|strong|solid)\s+(?:[a-z0-9+#./,-]+\s+){0,3}go(?=\s*(?:[,/|)]|\s+(?:is|are|or|and|preferred|required|plus)\b|\s*$))"
+    r"|\bgo\s*[/,]\s*(?:python|node(?:\.js|js)?|typescript|java|rust|c\+\+|scala|kotlin|kubernetes|k8s|docker|aws|gcp|grpc|kafka|redis|postgres(?:ql)?|sql|microservices?)\b"
+    r"|\b(?:python|node(?:\.js|js)?|typescript|java|rust|c\+\+|scala|kotlin)\s*(?:[/,]|\s+(?:or|and)\s+)\s*go\b"
+    r"|\bgo\s+(?:or|and)\s+(?:python|node(?:\.js|js)?|typescript|java|rust|c\+\+|scala|kotlin)\b"
+    r"|\(\s*go\s*\)"
+    r"|[-–—|/,:]\s*go\b(?=\s*(?:$|[,)\]/|]|engineer|developer|backend|sde)))",
+    re.I,
+)
+_ASSOCIATE_SWE_RE = re.compile(
+    r"\bassociate[\s-]+software[\s-]+(?:engineer|engineering|developer|dev)\b(?!\s*[-–]?\s*(?:ii|iii|2|3)\b)"
+)
+_BACKEND_AI_OVERRIDE_RE = re.compile(
+    r"\b(?:backend|back-end|back end|fastapi|node(?:\.js|js)?|django|flask|api|full[\s-]?stack)\b"
 )
 _BROAD_LOCATION_KEYWORDS = {
     "india",
@@ -341,9 +361,10 @@ def _location_keyword_hit(loc_low: str, keyword: str) -> bool:
 def is_review_location(location: str, jd_raw: str = "", *, cfg: "PersonalConfig | None" = None) -> bool:
     """Accept 'India Remote' / 'India - Remote' / 'Karnataka, India' for review.
 
-    When an explicit PersonalConfig with allow_remote_india=True is passed, explicit India-Remote
-    labels (without non-BLR cities) are accepted for review even if JD omits 'Bengaluru'.
-    Bare 'India' and cfg=None default calls still require target city mention in JD.
+    Matches PersonalConfig default (allow_remote_india=True) and Go location.go:
+    explicit India-Remote labels (without non-BLR cities) are accepted for review
+    even when cfg=None or JD omits 'Bengaluru'. Passing allow_remote_india=False
+    strictly disables this. Bare 'India' always requires target city mention in JD.
     """
     eff = _eff_cfg(cfg)
     if eff is not None and not eff.allow_remote_india:
@@ -355,9 +376,82 @@ def is_review_location(location: str, jd_raw: str = "", *, cfg: "PersonalConfig 
         return False
     if not REVIEW_LOCATION_RE.search(loc):
         return False
-    if cfg is not None and cfg.allow_remote_india and _REMOTE_INDIA_EXPLICIT_RE.search(loc):
+    allow_remote_india = eff.allow_remote_india if eff is not None else True
+    if allow_remote_india and _REMOTE_INDIA_EXPLICIT_RE.search(loc):
         return True
     return is_bengaluru_location(jd_raw or "", cfg=eff)
+
+
+def classify_india_remote_review(
+    company_name: str,
+    location: str,
+    catalog: set[str] | frozenset[str] | dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Flag bare 'India' or 'India Remote' at a known BLR catalog GCC/product company for manual review."""
+    loc = (location or "").strip().lower()
+    if not loc or is_bengaluru_location(loc):
+        return False, ""
+    if NON_BLR_INDIA_CITIES_RE.search(loc) or _GLOBAL_NON_BLR_CITIES_RE.search(loc):
+        return False, ""
+    if not REVIEW_LOCATION_RE.search(loc):
+        return False, ""
+    if catalog is None:
+        from . import classifier, company_intel
+
+        canon = company_intel.canonicalize_company_name(company_name or "")
+        raw_low = (company_name or "").strip().lower()
+        known_tiers = {k.strip().lower() for k in classifier.GCC_COMPANIES} | {
+            k.strip().lower() for k in classifier.ESTABLISHED_PRODUCT_COMPANIES
+        }
+        in_catalog = (
+            company_intel.lookup_company_profile(company_name) is not None
+            or raw_low in known_tiers
+            or (bool(canon) and canon in known_tiers)
+        )
+    else:
+        from .company_intel import canonicalize_company_name
+
+        raw_low = (company_name or "").strip().lower()
+        canon = canonicalize_company_name(company_name or "")
+        if isinstance(catalog, dict):
+            keys_low = {str(k).strip().lower() for k in catalog.keys()}
+        else:
+            keys_low = {str(k).strip().lower() for k in catalog}
+        in_catalog = raw_low in keys_low or (bool(canon) and canon in keys_low)
+    if in_catalog:
+        return True, "catalog_blr_bare_india_review"
+    return False, ""
+
+
+def _is_non_blr_hard_fail(
+    location: str,
+    work_mode: str,
+    jd_raw: str,
+    preferred_locs: list[str],
+    *,
+    cfg: "PersonalConfig | None" = None,
+) -> bool:
+    """True when location names an exact non-BLR city (or non-India remote city) while user targets Bengaluru."""
+    if not preferred_locs:
+        return False
+    pref_expanded = {pl.strip().lower() for pl in preferred_locs if pl and pl.strip()}
+    if not any(k in pref_expanded for k in ("bengaluru", "bangalore", "blr")):
+        return False
+    loc_low = (location or "").strip().lower()
+    if not loc_low:
+        return False
+    if is_bengaluru_location(loc_low, cfg=cfg):
+        return False
+    if is_review_location(loc_low, jd_raw, cfg=cfg):
+        return False
+    wm = (work_mode or "unknown").strip().lower()
+    if _GLOBAL_NON_BLR_CITIES_RE.search(loc_low) and not (
+        wm == "remote" and "india" in loc_low and not _FOREIGN_WHITEFIELD_RE.search(loc_low)
+    ):
+        return True
+    if NON_BLR_INDIA_CITIES_RE.search(loc_low) and wm != "remote":
+        return True
+    return False
 
 
 def evaluate_location_match(
@@ -549,6 +643,9 @@ def _contains_phrase(haystack: str, phrase: str) -> bool:
     p = phrase.strip().lower()
     if not p:
         return False
+    if p == "go":
+        cleaned = _GO_FALSE_PHRASES_RE.sub(" ", haystack)
+        return bool(_GO_LANG_CONTEXT_RE.search(cleaned))
     if len(p) <= 4 and re.match(r"^[a-z0-9+#.]+$", p):
         return bool(re.search(rf"(?<![a-z0-9]){re.escape(p)}(?![a-z0-9])", haystack))
     return p in haystack
@@ -621,32 +718,69 @@ _PREFERRED_YOE_CLAUSE_TERMS = (
     "ideally",
 )
 _OVERALL_YOE_CLAUSE_TERMS = (
-    "software",
-    "engineering",
-    "development",
-    "industry",
-    "professional",
-    "relevant",
+    "years of experience",
+    "years of relevant",
+    "years of industry",
+    "years of software",
+    "years leading",
+    "total experience",
+    "overall experience",
+    "software engineering",
+    "software development",
+    "engineering experience",
+    "industry experience",
+    "professional experience",
+    "relevant experience",
     "overall",
     "total",
-    "backend",
+    "leading",
+    "design or architecture",
+    "shipping",
+    "building",
+    "designing",
+    "full-stack",
     "full stack",
     "fullstack",
-    "distributed",
 )
+_GLUED_YOE_RANGE_RE = re.compile(
+    r"(?<![0-9])([3-9]|1[0-5])(1[0-9]|2[0-5]|[6-9])\s*\+\s*(?:years?|yrs?)\b",
+    re.I,
+)
+_YOE_CONTEXT_TERMS = (
+    "experience", "exp", "software", "development", "engineering", "industry",
+    "relevant", "programming", "yrs", "requirements", "qualifications", "minimum",
+    "at least", "must have", "node", "python", "java", "golang", "backend",
+    "full stack", "full-stack", "fullstack", "distributed", "building", "shipping",
+    "designing", "leading", "architecting", "developing", "delivering",
+)
+
+
+def _normalize_glued_yoe_ranges(text: str) -> str:
+    """Fix JD typo-ranges like '1015+ years' -> '10-15+ years' and '610+ years' -> '6-10+ years'."""
+    def _repl(m: re.Match[str]) -> str:
+        full = m.group(0)
+        lo_s, hi_s = m.group(1), m.group(2)
+        if re.match(r"^(?:19|20)\d{2}", full):
+            return full
+        lo, hi = int(lo_s), int(hi_s)
+        if 1 <= lo <= 15 and lo < hi <= 25 and (hi - lo) <= 8:
+            return f"{lo}-{hi}+ years"
+        return full
+
+    return _GLUED_YOE_RANGE_RE.sub(_repl, text)
 
 
 def extract_min_yoe(jd_raw: str, title: str = "") -> int | None:
     """Parse minimum required years of experience across the full JD (ignores history and preferred/bonus clauses)."""
     blob = f"{title}\n{jd_raw or ''}"[:12000]
-    low = blob.lower()
+    low = _normalize_glued_yoe_ranges(blob.lower().replace("\xa0", " "))
     overall_candidates: list[int] = []
     other_candidates: list[int] = []
-    # Match "minimum 6 years", "at least 14 years", "7+ years", "6-8 years", "5-10 yrs"
+    # Match "minimum 6 years", "at least 14 years", "discipline10+ years", "_7+ years", "10 or more years", "6-8 years"
     pattern = re.compile(
-        r"(?:minimum(?: experience)?(?: of)?(?: at least)?|at least|have|\b)"
-        r"(\d{1,2})\s*(?:[-–]\s*\d{1,2}\s*\+?|\bto\s*\d{1,2}\s*\+?|\+)?\s*(?:years?|yrs?)\s*"
-        r"(?:of\s+)?(?:[\w/, -]{0,28})?(?:experience|exp\b|development|engineering|hands-on|software|programming|industry|relevant|proven)?",
+        r"(?:minimum(?: experience)?(?: of)?(?: at least)?|at least|have|(?<![0-9]))"
+        r"(\d{1,2})\s*(?:[-–]\s*\d{1,2}\s*\+?|\bto\s*\d{1,2}\s*\+?|\s+or\s+(?:more|above)|\+)?\s*(?:years?|yrs?)\s*"
+        r"(?:of\s+)?(?:[\w/, -]{0,28})?(?:experience|exp\b|development|engineering|hands-on|software|programming|industry|relevant|proven|building|shipping|designing|leading)?",
         re.I,
     )
     for m in pattern.finditer(low):
@@ -656,14 +790,14 @@ def extract_min_yoe(jd_raw: str, title: str = "") -> int | None:
         # Inspect only the enclosing sentence/clause so adjacent "50 years of innovation." doesn't mask "5+ years exp"
         left_raw = low[max(0, m.start() - 60) : m.start()]
         right_raw = low[m.end() : min(len(low), m.end() + 60)]
-        left_clause = re.split(r"\.\s+|[;\n]", left_raw)[-1]
-        right_clause = re.split(r"\.\s+|[;\n]", right_raw)[0]
+        left_clause = re.split(r"\.\s+|[;\n•·]", left_raw)[-1]
+        right_clause = re.split(r"\.\s+|[;\n•·]", right_raw)[0]
         span = f"{left_clause} {m.group(0)} {right_clause}"
         if any(bad in span for bad in ("founded", "history", "celebrat", "innovation", "ago", "in business")):
             continue
         if any(pref in span for pref in _PREFERRED_YOE_CLAUSE_TERMS):
             continue
-        if any(ok in span for ok in ("experience", "exp", "software", "development", "engineering", "industry", "relevant", "programming", "yrs", "requirements", "qualifications", "minimum", "at least", "must have", "node", "python", "java", "golang", "backend", "full stack", "fullstack", "distributed")):
+        if any(ok in span for ok in _YOE_CONTEXT_TERMS):
             if any(ov in span for ov in _OVERALL_YOE_CLAUSE_TERMS):
                 overall_candidates.append(n)
             else:
@@ -684,6 +818,11 @@ def is_hard_mismatch_title(title: str, *, cfg: "PersonalConfig | None" = None) -
         if pat in disabled_t:
             continue
         if re.search(pat, t):
+            if "ai engineer" in pat and re.search(r"\bai engineer\b", t) and not re.search(
+                r"\b(machine learning|ml engineer|data scientist|applied scientist|research scientist|deep learning|ai\s*ml\s*ops|mlops)\b",
+                t,
+            ) and _BACKEND_AI_OVERRIDE_RE.search(t):
+                continue
             return True, label
     for _pat, label, compiled in custom_t:
         if compiled.search(t):
@@ -751,6 +890,10 @@ def hard_mismatch_code(
     min_yoe = extract_min_yoe(jd_raw, title)
     if min_yoe is not None and min_yoe >= max_yoe_gate:
         return True, f"Requires {min_yoe}+ years (above your {stretch_lbl} yr stretch ceiling)", "yoe_ceiling"
+
+    # Associate Software Engineer (without II/2 and without >=2y requirement) is entry/junior.
+    if _ASSOCIATE_SWE_RE.search((title or "").lower()) and (min_yoe is None or min_yoe < 2):
+        return True, "Entry / Associate Software Engineer role (<2 yrs or unstated)", "hard_mismatch_title"
 
     lang_bad, lang_reason = is_competing_backend_language(title, jd_raw, cfg=cfg)
     if lang_bad:
@@ -835,6 +978,21 @@ def flag_ai_yoe_hallucination(
     return updated
 
 
+def _capped_acceptability(
+    *,
+    base_floor: int,
+    ceiling: int,
+    rule_score: int,
+    ai_fit: float | None = None,
+    penalty: float = 0.0,
+) -> int:
+    """Continuous deterministic ordering inside a hard cap (e.g. [5..25]) so near-misses outrank hard rejects."""
+    sig = (0.4 * float(rule_score) + 0.6 * float(ai_fit)) if ai_fit is not None else float(rule_score)
+    sig = max(0.0, min(100.0, sig))
+    val = float(base_floor) + float(ceiling - base_floor) * (sig / 100.0) - float(penalty)
+    return max(5, min(ceiling, round(val)))
+
+
 def _compute_acceptability(
     profile: Profile,
     *,
@@ -851,16 +1009,46 @@ def _compute_acceptability(
     cfg: "PersonalConfig | None" = None,
     comp_tier: str = "",
     est_25l_plus: bool = False,
+    rule_score: int | None = None,
+    non_blr_hard_fail: bool = False,
+    bare_india_review: bool = False,
 ) -> tuple[int, list[str]]:
     eff = _eff_cfg(cfg)
     ai_cap = int(eff.ai_mismatch_score_cap) if eff is not None else 25
     fresh_days = int(eff.fresh_days) if eff is not None else 3
+    sig_rule = int(rule_score if rule_score is not None else match_score)
+    ai_fit_val = (
+        float(ai_verdict["fit_score"])
+        if isinstance(ai_verdict, dict) and isinstance(ai_verdict.get("fit_score"), (int, float))
+        else None
+    )
     if company_type == "service":
-        return 10, ["Service/staffing company — capped <=25%."]
+        return (
+            _capped_acceptability(base_floor=5, ceiling=12, rule_score=sig_rule, ai_fit=ai_fit_val),
+            ["Service/staffing company — capped <=25%."],
+        )
     if mismatch_hit:
-        return 10, ["Blocked company or hard JD/YOE mismatch."]
+        max_yoe_gate = int(eff.hard_max_min_yoe) if eff is not None else HARD_MAX_MIN_YOE
+        if min_yoe is not None and min_yoe >= max_yoe_gate:
+            extra_yoe_pen = max(0.0, min(8.0, float(min_yoe - max_yoe_gate) * 1.1))
+            cap_val = _capped_acceptability(
+                base_floor=8, ceiling=20, rule_score=sig_rule, ai_fit=ai_fit_val, penalty=extra_yoe_pen
+            )
+            return cap_val, [f"Blocked company or hard YOE mismatch ({min_yoe}+ yrs) — capped <=25%."]
+        return (
+            _capped_acceptability(base_floor=5, ceiling=18, rule_score=sig_rule, ai_fit=ai_fit_val),
+            ["Blocked company or hard JD/YOE mismatch — capped <=25%."],
+        )
+    if non_blr_hard_fail:
+        return (
+            _capped_acceptability(base_floor=6, ceiling=22, rule_score=sig_rule, ai_fit=ai_fit_val),
+            ["Exact non-Bengaluru location — hard-capped <=25%."],
+        )
     if isinstance(ai_verdict, dict) and ai_verdict.get("is_true_match") is False:
-        return ai_cap, ["Gemini flagged AI: Mismatch — capped acceptability chance."]
+        return (
+            _capped_acceptability(base_floor=8, ceiling=min(25, ai_cap), rule_score=sig_rule, ai_fit=ai_fit_val),
+            ["Gemini flagged AI: Mismatch — capped acceptability chance."],
+        )
 
     pts = 0.0
     reasons: list[str] = []
@@ -959,6 +1147,9 @@ def _compute_acceptability(
     if len((jd_raw or "").strip()) < min_jd_chars:
         pts = min(pts, 55.0)
         reasons.append(f"Snippet-only (<{min_jd_chars}c) — enrich JD for confident rank")
+    if bare_india_review:
+        pts = min(pts, 60.0)
+        reasons.append("Bare 'India' location — confirm Bengaluru hub before prioritizing.")
 
     return max(0, min(100, round(pts))), reasons
 
@@ -1150,7 +1341,16 @@ def score_job(
     if len(skills) <= 6:
         skill_pts = 25.0 * min(1.0, len(matched_skills) / max(1, len(skills)))
     else:
-        skill_pts = 13.0 * min(1.0, len(matched_skills) / 6.0)
+        # Orthogonalize: collapse primary language aliases (Node/TS/JS/Fastify/Express/Python/FastAPI...)
+        # into at most 1 slot when lang_pts already rewarded the primary backend language.
+        primary_lang_pool = NODE_PRIMARY_SKILLS | PYTHON_BACKEND_SKILLS
+        if lang_pts > 0:
+            non_lang_matched = [s for s in matched_skills if s.lower() not in primary_lang_pool]
+            has_any_lang_match = any(s.lower() in primary_lang_pool for s in matched_skills)
+            ortho_count = len(non_lang_matched) + (1 if has_any_lang_match else 0)
+            skill_pts = 13.0 * min(1.0, ortho_count / 5.0)
+        else:
+            skill_pts = 13.0 * min(1.0, len(matched_skills) / 6.0)
         skill_pts += 12.0 * min(1.0, len(arch_hits) / 4.0)
 
     parsed_req = parse_structured_requirements(title, jd_raw, existing_ai_verdict)
@@ -1168,6 +1368,11 @@ def score_job(
         skill_pts = min(25.0, skill_pts + min(3.0, float(len(pref_matched))))
         reasons.append(f"Preferred skills match: {', '.join(pref_matched[:4])}.")
     skill_pts = min(25.0, skill_pts)
+    if lang_pts > 0:
+        # Prevent unverified roles from stacking lang_pts=30 + skill_pts=25 to saturate at 100.
+        combined_cap = 50.0 if pref_matched else 48.0
+        if (lang_pts + skill_pts) > combined_cap:
+            skill_pts = max(0.0, combined_cap - lang_pts)
     if arch_hits:
         reasons.append(f"Resume concepts: {', '.join(arch_hits[:5])}.")
 
@@ -1178,18 +1383,26 @@ def score_job(
     else:
         loc_pts += 5.0
 
+    non_blr_hard_fail = False
+    bare_india_review = False
     if preferred_locs:
         pref_expanded = set(pl.lower() for pl in preferred_locs)
         if "bengaluru" in pref_expanded or "bangalore" in pref_expanded or "blr" in pref_expanded:
             pref_expanded.update({"bengaluru", "bangalore"})
-        if any(pl in loc_low for pl in pref_expanded) or (
+        strict_pref = {pl for pl in pref_expanded if pl not in {"remote", "india"}}
+        if any(pl in loc_low for pl in strict_pref) or (
             ("bengaluru" in pref_expanded) and bool(re.search(r"\bblr\b", loc_low))
         ):
             loc_pts += 12.0
         elif "bengaluru" in pref_expanded and is_review_location(location, jd_raw, cfg=eff):
             loc_pts += 6.0
             reasons.append(f"Location '{location}' flagged for review (JD mentions Bengaluru/Bangalore).")
+        elif "bengaluru" in pref_expanded and classify_india_remote_review(company_name, location)[0]:
+            bare_india_review = True
+            loc_pts += 4.0
+            reasons.append(f"Bare 'India' location '{location}' at known BLR catalog company — flagged for review.")
         elif "bengaluru" in pref_expanded:
+            non_blr_hard_fail = _is_non_blr_hard_fail(location, work_mode, jd_raw, preferred_locs, cfg=eff)
             loc_pts = max(0.0, loc_pts - 8.0)
             reasons.append(f"Location '{location}' is not strictly Bengaluru/Bangalore.")
     else:
@@ -1207,6 +1420,7 @@ def score_job(
     if (
         embedding_sim is not None
         and not mismatch_hit
+        and not non_blr_hard_fail
         and company_type != "service"
         and not has_competing_cap
         and (lang_pts == 4.0 or (len(jd_raw or "") >= 300 and lang_pts >= 0.0))
@@ -1220,7 +1434,7 @@ def score_job(
     final_score = max(0, min(100, round(role_pts + lang_pts + skill_pts + loc_pts + embed_pts)))
     if mismatch_hit:
         final_score = min(final_score, 32)
-    elif has_competing_cap:
+    elif has_competing_cap or non_blr_hard_fail:
         final_score = min(final_score, 40)
 
     rule_score = final_score
@@ -1240,12 +1454,15 @@ def score_job(
         else:
             final_score = round(final_score * 0.35 + ai_fit * 0.65)
 
-    # Enforce deterministic hard caps AFTER AI blending so Gemini cannot override blocked/mismatch gates.
+    # Enforce deterministic hard caps AFTER AI blending so Gemini cannot override blocked/mismatch/non-BLR gates.
     if company_type == "service":
         final_score = min(final_score, 25)
         reasons.append("Service/staffing company — capped <=25%.")
     if mismatch_hit:
         final_score = min(final_score, 32)
+    if non_blr_hard_fail:
+        final_score = min(final_score, 40)
+        reasons.append("Exact non-Bengaluru location — hard-capped <=40% fit / <=25% chance.")
 
     acc_score, acc_reasons = _compute_acceptability(
         profile,
@@ -1262,6 +1479,9 @@ def score_job(
         cfg=eff,
         comp_tier=comp_tier,
         est_25l_plus=est_25l_plus,
+        rule_score=rule_score,
+        non_blr_hard_fail=non_blr_hard_fail,
+        bare_india_review=bare_india_review,
     )
 
     return final_score, {
@@ -1280,3 +1500,74 @@ def score_job(
         "est_25l_plus": bool(est_25l_plus),
         "embedding_sim": emb_out,
     }
+
+
+def is_profile_sanity_ok(profile: Profile | None) -> tuple[bool, str]:
+    """Guard rescore operations against corrupted/empty profiles (e.g. years_experience=None or <3 skills)."""
+    if profile is None:
+        return False, "Profile is missing."
+    if profile.years_experience is None:
+        return False, "Profile years_experience is unset (None); verify profile before rescoring."
+    skills = _load_list(profile.skills_json)
+    if len(skills) < 3:
+        return False, f"Profile has only {len(skills)} skill(s) (expected >= 3); verify profile before rescoring."
+    return True, "ok"
+
+
+def score_job_record(
+    job: Any,
+    profile: Profile | None,
+    *,
+    cfg: "PersonalConfig | None" = None,
+    existing_ai_verdict: dict[str, Any] | None = None,
+    comp_tier: str | None = None,
+    est_25l_plus: bool | None = None,
+    embedding_sim: float | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Consistent wrapper forwarding job fields, enrichment comp_tier/est_25l_plus, AI verdict, and cfg to score_job."""
+    try:
+        prev_meta = json.loads(getattr(job, "match_details_json", None) or "{}")
+        if not isinstance(prev_meta, dict):
+            prev_meta = {}
+    except (json.JSONDecodeError, TypeError):
+        prev_meta = {}
+    try:
+        prev_enr = json.loads(getattr(job, "enrichment_json", None) or "{}")
+        if not isinstance(prev_enr, dict):
+            prev_enr = {}
+    except (json.JSONDecodeError, TypeError):
+        prev_enr = {}
+
+    eff_av = existing_ai_verdict if existing_ai_verdict is not None else prev_meta.get("ai_verdict")
+    if not isinstance(eff_av, dict):
+        eff_av = None
+    eff_comp_tier = str(comp_tier if comp_tier is not None else (prev_enr.get("comp_tier") or prev_meta.get("comp_tier") or ""))
+    eff_est_25l = bool(
+        est_25l_plus
+        if est_25l_plus is not None
+        else prev_enr.get("est_25l_plus", prev_meta.get("est_25l_plus", False))
+    )
+    eff_emb = embedding_sim if embedding_sim is not None else prev_meta.get("embedding_sim")
+    if eff_emb is not None:
+        try:
+            eff_emb = float(eff_emb)
+        except (TypeError, ValueError):
+            eff_emb = None
+
+    return score_job(
+        profile,
+        company_name=str(getattr(job, "company_name", "") or ""),
+        title=str(getattr(job, "title", "") or ""),
+        location=str(getattr(job, "location", "") or ""),
+        work_mode=str(getattr(job, "work_mode", "unknown") or "unknown"),
+        jd_raw=str(getattr(job, "jd_raw", "") or ""),
+        salary_text=str(getattr(job, "salary_text", "") or ""),
+        date_posted=getattr(job, "date_posted", None),
+        primary_apply_kind=str(getattr(job, "primary_apply_kind", "board") or "board"),
+        company_type=str(getattr(job, "company_type", "unknown") or "unknown"),
+        existing_ai_verdict=eff_av,
+        cfg=cfg,
+        comp_tier=eff_comp_tier,
+        est_25l_plus=eff_est_25l,
+        embedding_sim=eff_emb,
+    )

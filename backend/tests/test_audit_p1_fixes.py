@@ -37,8 +37,10 @@ def test_location_keywords_do_not_treat_india_or_remote_as_bengaluru() -> None:
     assert evaluate_location_match("Hyderabad, India", "", kws) == (False, "rejected")
     assert evaluate_location_match("Bengaluru, India", "", kws) == (True, "exact")
     assert evaluate_location_match("Whitefield", "", kws) == (True, "exact")
+    from app.services.app_config import PersonalConfig
     assert is_bengaluru_location("Electronic City") is True
-    assert evaluate_location_match("India Remote", "", kws)[0] is False
+    assert evaluate_location_match("India Remote", "", kws) == (True, "review")
+    assert evaluate_location_match("India Remote", "", kws, cfg=PersonalConfig(allow_remote_india=False))[0] is False
 
 
 def test_go_track_accepts_bare_go_engineering_titles() -> None:

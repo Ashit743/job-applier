@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlmodel import Session, select
 
@@ -10,7 +10,10 @@ from ..models import Job, Profile
 from .company_intel import build_job_enrichment
 from .gemini_sourcing import apply_gemini_company_category
 from .ingestion import is_domain_in_cooldown, trip_domain_cooldown
-from .scoring import is_go_role, is_hard_mismatch_jd, score_job
+from .scoring import is_go_role, is_hard_mismatch_jd, score_job_record
+
+if TYPE_CHECKING:
+    from .app_config import PersonalConfig
 
 GEMINI_HOST = "generativelanguage.googleapis.com"
 MIN_JD_CHARS_FOR_AI = 300
@@ -94,31 +97,25 @@ def apply_ai_verdict(
     profile: Profile,
     *,
     commit: bool = True,
+    cfg: "PersonalConfig | None" = None,
 ) -> int:
     """Persist a Gemini verdict consistently: work_mode, company_category, re-score, and enrichment."""
+    from .app_config import get_personal_config
+
+    eff_cfg = cfg
+    if eff_cfg is None:
+        try:
+            eff_cfg = get_personal_config(session)
+        except Exception:
+            eff_cfg = None
     if (job.work_mode or "unknown") == "unknown" and verdict.get("work_mode") in {"remote", "hybrid", "onsite"}:
         job.work_mode = str(verdict["work_mode"])
     apply_gemini_company_category(session, job, verdict, profile)
-    score, details = score_job(
-        profile,
-        company_name=job.company_name,
-        title=job.title,
-        location=job.location,
-        work_mode=job.work_mode,
-        jd_raw=job.jd_raw,
-        salary_text=job.salary_text,
-        date_posted=job.date_posted,
-        primary_apply_kind=job.primary_apply_kind or "board",
-        company_type=job.company_type or "unknown",
-        existing_ai_verdict=verdict,
-    )
-    job.match_score = score
-    job.match_details_json = json.dumps(details)
     try:
         prev_enr = json.loads(job.enrichment_json or "{}")
     except json.JSONDecodeError:
         prev_enr = {}
-    job.enrichment_json = json.dumps(build_job_enrichment(
+    new_enr = build_job_enrichment(
         company_name=job.company_name,
         title=job.title,
         jd_raw=job.jd_raw,
@@ -129,7 +126,18 @@ def apply_ai_verdict(
         seen_count=int(job.seen_count or 1),
         existing=prev_enr if isinstance(prev_enr, dict) else {},
         ai_verdict=verdict,
-    ))
+    )
+    score, details = score_job_record(
+        job,
+        profile,
+        cfg=eff_cfg,
+        existing_ai_verdict=verdict,
+        comp_tier=str(new_enr.get("comp_tier") or ""),
+        est_25l_plus=bool(new_enr.get("est_25l_plus", False)),
+    )
+    job.match_score = score
+    job.match_details_json = json.dumps(details)
+    job.enrichment_json = json.dumps(new_enr)
     session.add(job)
     if commit:
         session.commit()
