@@ -1,3 +1,7 @@
+> [!NOTE] Historical snapshot archived on 2026-12-31.
+> Superseded by `README.md`, `docs/ARCHITECTURE_V2.md`, and `.cursor/rules/repo-memory.mdc`.
+> Read-only historical context — do not update this file.
+
 # Project Handoff Context — RoleSignal (`v0.4.0`)
 
 Use this file to resume seamlessly on **Windows** or **macOS** in **Antigravity IDE** or **VS Code**.
