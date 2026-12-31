@@ -46,6 +46,8 @@ def upsert_application(
     app_row.confirmation_id = payload.confirmation_id.strip()
     app_row.notes = payload.notes.strip()
     app_row.had_referral = bool(payload.had_referral)
+    if "channel" in payload.model_fields_set:
+        app_row.channel = (payload.channel or "").strip()
     if not app_row.source_snapshot:
         app_row.source_snapshot = job.source or ""
     if payload.applied_at is not None:
@@ -59,14 +61,26 @@ def upsert_application(
     if payload.mark_applied:
         prev = job.status
         job.status = "applied"
+        job.skip_reason = ""
         app_row.applied_at = app_row.applied_at or now
         job.applied_at = job.applied_at or now
         if prev != "applied":
+            ch_suffix = f" · {app_row.channel}" if getattr(app_row, "channel", "") else ""
+            if prev == "referral_requested":
+                ref_note = (
+                    "Applied with referral"
+                    if app_row.had_referral
+                    else "Applied direct after no referral reply"
+                )
+                summary = f"{ref_note} (snapshot: {app_row.resume_snapshot_name or 'none'}{ch_suffix})."
+            else:
+                ref_suffix = " · Referral" if app_row.had_referral else ""
+                summary = f"Application submitted (snapshot: {app_row.resume_snapshot_name or 'none'}{ref_suffix}{ch_suffix})."
             session.add(
                 TimelineEvent(
                     job_id=job_id,
                     event_type="applied",
-                    summary=f"Application submitted (snapshot: {app_row.resume_snapshot_name or 'none'}{' · Referral' if app_row.had_referral else ''}).",
+                    summary=summary,
                     occurred_at=now,
                 )
             )

@@ -148,6 +148,7 @@ def app_to_read(app_row: Application) -> ApplicationRead:
         applied_at=app_row.applied_at,
         applied_hour_ist=app_row.applied_hour_ist,
         had_referral=bool(app_row.had_referral),
+        channel=getattr(app_row, "channel", "") or "",
         source_snapshot=app_row.source_snapshot or "",
         days_to_response=app_row.days_to_response,
         follow_up_at=app_row.follow_up_at,

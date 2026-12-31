@@ -23,6 +23,7 @@ JobStatus = Literal[
     "discovered",
     "shortlisted",
     "tailored",
+    "referral_requested",
     "applied",
     "assessment",
     "screening",
@@ -332,6 +333,7 @@ class ApplicationUpsert(BaseModel):
     applied_at: Optional[datetime] = None
     applied_hour_ist: Optional[int] = None
     had_referral: bool = False
+    channel: str = ""  # 'Direct ATS' | 'Referral' | 'LinkedIn' | 'Naukri' | 'Indeed' | 'Instahyre' | 'Other' | ''
     follow_up_at: Optional[datetime] = None
     notes: str = ""
     mark_applied: bool = False
@@ -349,6 +351,7 @@ class ApplicationRead(BaseModel):
     applied_at: Optional[datetime]
     applied_hour_ist: Optional[int] = None
     had_referral: bool = False
+    channel: str = ""
     source_snapshot: str = ""
     days_to_response: Optional[int] = None
     follow_up_at: Optional[datetime]
@@ -373,7 +376,7 @@ class ContactCreate(BaseModel):
     company_id: Optional[int] = None
     company_name: str = ""
     job_id: Optional[int] = None
-    name: str
+    name: str = ""
     role: str = ""
     email: str = ""
     linkedin_url: str = ""
@@ -436,6 +439,20 @@ class SyncRunRead(BaseModel):
     rejection_counts_json: str = "{}"
     page_logs_json: str = "{}"
     started_at: datetime
+
+
+class RawIngestionEventRead(BaseModel):
+    id: int
+    sync_run_id: Optional[int] = None
+    source_name: str
+    company_name: str = ""
+    external_id: str = ""
+    url: str = ""
+    title_raw: str = ""
+    location_raw: str = ""
+    filter_reason: str
+    match_snippet: str = ""
+    fetched_at: datetime
 
 
 class SavedQueryCreate(BaseModel):
@@ -565,6 +582,8 @@ class PruneResponse(BaseModel):
     deleted_old: int
     pruned_raw_events: int = 0
     pruned_noop_runs: int = 0
+    pruned_outbox_events: int = 0
+    pruned_processed_events: int = 0
     sample_deleted: list[str] = Field(default_factory=list)
 
 

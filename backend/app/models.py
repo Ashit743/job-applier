@@ -29,6 +29,7 @@ VALID_JOB_STATUSES = (
     "discovered",
     "shortlisted",
     "tailored",
+    "referral_requested",
     "applied",
     "assessment",
     "screening",
@@ -44,6 +45,7 @@ ACTIVE_PIPELINE_STATUSES = (
     "discovered",
     "shortlisted",
     "tailored",
+    "referral_requested",
     "applied",
     "assessment",
     "screening",
@@ -199,6 +201,7 @@ class Application(SQLModel, table=True):
     applied_at: Optional[datetime] = None
     applied_hour_ist: Optional[int] = None
     had_referral: bool = False
+    channel: str = Field(default="")
     source_snapshot: str = ""
     days_to_response: Optional[int] = None
     follow_up_at: Optional[datetime] = None
@@ -269,6 +272,7 @@ class RawIngestionEvent(SQLModel, table=True):
     title_raw: str = ""
     location_raw: str = ""
     filter_reason: str = Field(index=True)
+    match_snippet: str = Field(default="")
     fetched_at: datetime = Field(default_factory=utcnow, index=True)
 
 

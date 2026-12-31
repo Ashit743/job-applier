@@ -11,8 +11,9 @@ import uuid
 import httpx
 from sqlmodel import Session, select
 
+from .. import database as _db_mod
 from ..database import DB_WRITE_LOCK, backup_sqlite_db
-from ..models import Application, Company, DomainCooldown, Job, Profile, SavedQuery, SyncRun, TimelineEvent, utcnow
+from ..models import Application, Company, DomainCooldown, Job, OutboxEvent, ProcessedEvent, Profile, SavedQuery, SyncRun, TimelineEvent, utcnow
 from .app_config import get_personal_config, get_setting
 from .aggregators import (
     apply_jsearch_auto_paced_batch,
@@ -156,8 +157,44 @@ def prune_stale_jobs(session: Session, *, max_age_days: int = 21) -> dict[str, A
                 session.delete(job)
 
         session.commit()
-        pruned_events = prune_raw_ingestion_events(session, ttl_days=get_personal_config(session).raw_event_ttl_days)
-        pruned_runs = prune_noop_sync_runs(session, ttl_days=get_personal_config(session).raw_event_ttl_days)
+        raw_ttl = get_personal_config(session).raw_event_ttl_days
+        pruned_events = prune_raw_ingestion_events(session, ttl_days=raw_ttl)
+        pruned_runs = prune_noop_sync_runs(session, ttl_days=raw_ttl)
+        pruned_outbox = 0
+        pruned_processed = 0
+        fn_outbox = getattr(_db_mod, "prune_published_outbox_events", None)
+        if callable(fn_outbox):
+            pruned_outbox = int(fn_outbox(session, ttl_days=7) or 0)
+        else:
+            cutoff_outbox = now - timedelta(days=7)
+            old_outbox = session.exec(
+                select(OutboxEvent).where(
+                    OutboxEvent.status == "published",
+                    OutboxEvent.created_at < cutoff_outbox,
+                )
+            ).all()
+            to_del_ob = [
+                r for r in old_outbox
+                if r.published_at is None or (_ensure_tz(r.published_at) or now) < cutoff_outbox
+            ]
+            for r in to_del_ob:
+                session.delete(r)
+            if to_del_ob:
+                session.commit()
+            pruned_outbox = len(to_del_ob)
+        fn_processed = getattr(_db_mod, "prune_processed_events", None)
+        if callable(fn_processed):
+            pruned_processed = int(fn_processed(session, ttl_days=14) or 0)
+        else:
+            cutoff_proc = now - timedelta(days=14)
+            old_proc = session.exec(
+                select(ProcessedEvent).where(ProcessedEvent.processed_at < cutoff_proc)
+            ).all()
+            for r in old_proc:
+                session.delete(r)
+            if old_proc:
+                session.commit()
+            pruned_processed = len(old_proc)
     total = deleted_inactive + deleted_expired + deleted_old
     return {
         "max_age_days": max_age_days,
@@ -167,6 +204,8 @@ def prune_stale_jobs(session: Session, *, max_age_days: int = 21) -> dict[str, A
         "deleted_old": deleted_old,
         "pruned_raw_events": pruned_events,
         "pruned_noop_runs": pruned_runs,
+        "pruned_outbox_events": pruned_outbox,
+        "pruned_processed_events": pruned_processed,
         "backup_path": backup_path or "",
         "sample_deleted": deleted_titles[:15],
     }
@@ -1301,7 +1340,7 @@ def iter_on_demand_sync_events(
             "index": idx,
             "total": planned_total,
             "label": f"Prune stale · >{max_age_days}d / inactive / expired",
-            "detail": "protects shortlisted/applied+",
+            "detail": "protects shortlisted/referral_requested/applied+",
         }
         st0 = time.monotonic()
         prune_summary = prune_stale_jobs(session, max_age_days=max_age_days)
@@ -1328,6 +1367,10 @@ def iter_on_demand_sync_events(
             "deleted_inactive": 0,
             "deleted_expired": 0,
             "deleted_old": 0,
+            "pruned_raw_events": 0,
+            "pruned_noop_runs": 0,
+            "pruned_outbox_events": 0,
+            "pruned_processed_events": 0,
             "sample_deleted": [],
         }
 
