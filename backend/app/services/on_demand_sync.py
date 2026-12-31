@@ -12,7 +12,7 @@ import httpx
 from sqlmodel import Session, select
 
 from ..database import DB_WRITE_LOCK, backup_sqlite_db
-from ..models import Company, DomainCooldown, Job, Profile, SavedQuery, SyncRun, utcnow
+from ..models import Application, Company, DomainCooldown, Job, Profile, SavedQuery, SyncRun, TimelineEvent, utcnow
 from .app_config import get_personal_config, get_setting
 from .aggregators import (
     apply_jsearch_auto_paced_batch,
@@ -263,8 +263,29 @@ def _run_code_filter_stage(session: Session, profile: Profile | None) -> dict[st
                 bad_jd, bad_reason = is_hard_mismatch_jd(j.title, j.jd_raw)
                 keep_for_go_track = is_go_role(j.title, j.jd_raw, existing_meta.get("ai_verdict"))
                 if ct == "service" or is_bad_apply_domain(j.apply_url) or (bad_jd and not keep_for_go_track):
-                    removed += 1
                     why = cr if ct == "service" else ("Shady/wrapper apply URL" if is_bad_apply_domain(j.apply_url) else bad_reason)
+                    has_app = (
+                        j.id is not None
+                        and session.exec(select(Application.id).where(Application.job_id == j.id).limit(1)).first() is not None
+                    )
+                    if has_app:
+                        now_cf = utcnow()
+                        was_closed = bool(j.listing_closed)
+                        j.is_active = False
+                        j.listing_closed = True
+                        if j.closed_at is None:
+                            j.closed_at = now_cf
+                        j.updated_at = now_cf
+                        session.add(j)
+                        if not was_closed and j.id is not None:
+                            session.add(TimelineEvent(
+                                job_id=j.id,
+                                event_type="auto_expired",
+                                summary=f"Deactivated during code filter (retained due to existing application): {why}",
+                                occurred_at=now_cf,
+                            ))
+                        continue
+                    removed += 1
                     removed_samples.append(f"{j.company_name} — {j.title} ({why})")
                     session.delete(j)
                     continue
@@ -1371,7 +1392,7 @@ def iter_on_demand_sync_events(
     }
     st0 = time.monotonic()
     try:
-        reg = auto_audit_registries(session, profile, force=False, min_interval_days=7, max_probes=25)
+        reg = auto_audit_registries(session, profile, force=False, min_interval_days=7, max_probes=40)
         reg_added = reg.get("added") or []
         yield {
             "type": "step_done",

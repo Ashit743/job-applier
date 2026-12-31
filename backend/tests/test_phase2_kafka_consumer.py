@@ -1,4 +1,4 @@
-"""Offline tests for Phase 2 background Kafka consumer and all 52 enterprise portal Go targets."""
+"""Offline tests for Phase 2 background Kafka consumer and all 56 enterprise portal Go targets."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -36,12 +36,12 @@ def _make_engine():
     return eng
 
 
-def test_enterprise_portals_all_52_map_cleanly_to_fetch_targets() -> None:
+def test_enterprise_portals_all_56_map_cleanly_to_fetch_targets() -> None:
     portals = get_enterprise_portals()
-    assert len(portals) == 52
+    assert len(portals) == 56
 
     req = enterprise_portals_to_request(
-        "run-ent-52",
+        "run-ent-56",
         portals,
         {"paypal.eightfold.ai": "cooldown"},
         sitemap_cache={"https://jobs.intuit.com/sitemap.xml": {"etag": "W/\"abc\"", "last_modified": "Mon"}},
@@ -50,7 +50,7 @@ def test_enterprise_portals_all_52_map_cleanly_to_fetch_targets() -> None:
             "https://unrelated.example.com/job/999",
         },
     )
-    assert len(req.targets) == 52
+    assert len(req.targets) == 56
     by_key_company = {(t.source_name, t.company_name): t for t in req.targets}
 
     assert by_key_company[("amazon_jobs", "Amazon")].url == "https://www.amazon.jobs"

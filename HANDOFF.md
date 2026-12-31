@@ -1,4 +1,4 @@
-# Project Handoff Context — Job Applier & Career Hub (`v0.4.0`)
+# Project Handoff Context — RoleSignal (`v0.4.0`)
 
 Use this file to resume seamlessly on **Windows** or **macOS** in **Antigravity IDE** or **VS Code**.
 

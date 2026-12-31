@@ -8,7 +8,7 @@ from ..models import Company, Job, Profile
 from ..schemas import CompanyCreate, CompanyRead, CompanyUpdate, SyncResult
 from ..services.ats import detect_ats_type
 from ..services.company_catalog import record_detected_company, remove_user_watchlist_entry_if_unused
-from ..services.ats_sync import PUBLIC_SYNC_ATS, sync_company_jobs
+from ..services.ats_sync import PUBLIC_SYNC_ATS, sync_company_jobs, validate_board_slug
 from ..services.on_demand_sync import DEFAULT_ENG_TITLE_KEYWORDS
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
@@ -37,6 +37,16 @@ def _resolve_sync_filters(
     else:
         title_kws = []
     return loc_kws, title_kws
+
+
+def _validated_board_slug(ats_type: str, slug: str | None) -> str:
+    cleaned = (slug or "").strip()
+    if ats_type in PUBLIC_SYNC_ATS and cleaned:
+        try:
+            return validate_board_slug(cleaned)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return cleaned
 
 
 def _company_to_read(session: Session, company: Company) -> CompanyRead:
@@ -85,7 +95,7 @@ def create_company(payload: CompanyCreate, session: Session = Depends(get_sessio
         name=payload.name.strip(),
         website=payload.website.strip(),
         ats_type=ats_type,
-        board_slug=payload.board_slug.strip(),
+        board_slug=_validated_board_slug(ats_type, payload.board_slug),
         careers_url=payload.careers_url.strip(),
         is_watchlisted=payload.is_watchlisted,
         notes=payload.notes.strip(),
@@ -112,6 +122,7 @@ def update_company(
         val = getattr(payload, field)
         if val is not None:
             setattr(company, field, val.strip() if isinstance(val, str) else val)
+    company.board_slug = _validated_board_slug(company.ats_type, company.board_slug)
     session.add(company)
     session.commit()
     session.refresh(company)

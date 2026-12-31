@@ -1,26 +1,26 @@
 # RoleSignal Architecture: v1 → v2 (Python Core + Go Fetcher + Redpanda/Kafka)
 
-> **Status:** Implemented on branch `rearch/phase0` (PR targeting `main`)  
+> **Status:** Implemented on `main` (Architecture v2, PR #1)  
 > **Companion docs:** [README](../README.md) · [Phase 2 Runbook & Chaos Labs](./PHASE2_RUNBOOK.md)
 
-This document captures how **RoleSignal** evolved from a single-process Python monolith (**v1**, `main` branch `efaf492`) into a **polyglot, event-driven local architecture** (**v2**, `rearch/phase0`) using **Python + Go + Redpanda (Kafka)** — **why** every decision was taken, **what** trade-offs come with it, and **how** all original features and security invariants remain intact.
+This document captures how **RoleSignal** evolved from a single-process Python monolith (**v1**, `main` branch `efaf492`) into a **polyglot, event-driven local architecture** (**v2**, merged in PR #1) using **Python + Go + Redpanda (Kafka)** — **why** every decision was taken, **what** trade-offs come with it, and **how** all original features and security invariants remain intact.
 
 ---
 
 ## 1. Executive Summary
 
-RoleSignal runs locally on a single developer machine (Windows/macOS/Linux), managing ~680 active jobs across **~270+ watched ATS boards** and **52 official enterprise portals** — with **zero background CRON** and **zero scraping** of restricted sites.
+RoleSignal runs locally on a single developer machine (Windows/macOS/Linux), managing ~680 active jobs across **~270+ watched ATS boards** and **56 official enterprise portals** — with **zero background CRON** and **zero scraping** of restricted sites.
 
 The v2 rearchitecture had two goals:
 1. **Production-grade boundary hardening** (SSRF guards, rate limiting, contract schemas, single SQLite writer, bug fixes).
 2. **Real-world Go + Kafka learning** inside a working product — without drowning a solo project in Kubernetes, 8 CRUD microservices, or unnecessary complexity.
 
-**Core verdict (`2` services + optional broker):**
+**Core verdict (`2` services + Redpanda broker):**
 - **Keep Python Core (`:8000`)** as the API hub, domain/scoring/ML/AI layer, Gmail OAuth owner, and **single SQLite writer**.
 - **Extract Go Fetcher Worker (`:8090`)** as a **stateless, database-free** high-concurrency HTTP worker (`net/http`, custom SSRF `DialContext`, goroutine pool, per-host limiter, Eightfold `2.5–4.5s` jitter, `franz-go` Kafka worker).
-- **Use Redpanda (`:19092`)** (single-container, JVM-free Kafka-compatible broker) + **Redpanda Console (`:8080`)** as an **opt-in** event bus (`FETCH_BACKEND=go_kafka`).
+- **Use Redpanda (`:19092`)** (single-container, JVM-free Kafka-compatible broker) + **Redpanda Console (`:8080`)** as the event bus (`FETCH_BACKEND=go_kafka`).
 
-`FETCH_BACKEND=python` remains the **default** and permanent instant rollback switch — no Go or Docker required to run v1 behavior with all Phase 0 fixes.
+Launchers default to `FETCH_BACKEND=go_kafka` and refuse `python` / `go_http`. FastAPI still accepts `python` as a manual rollback if you start uvicorn yourself.
 
 ---
 
@@ -32,7 +32,7 @@ The v2 rearchitecture had two goals:
 |  (127.0.0.1:5173)  | <-------------------------- |                                             |
 +--------------------+                             |  - 8 CRUD/analytics/sourcing routers        |
                                                    |  - 270+ ATS boards (asyncio + httpx)        |
-                                                   |  - 52 enterprise portals (ThreadPool)       |
+                                                   |  - 56 enterprise portals (ThreadPool)       |
                                                    |  - Gmail OAuth, SerpApi, JSearch            |
                                                    |  - Scoring, classifiers, Gemini <=11 RPM    |
                                                    |  - Direct SQLite WAL writes                 |
@@ -55,7 +55,7 @@ The v2 rearchitecture had two goals:
 
 ---
 
-## 3. Architecture v2 (`rearch/phase0` — Python Core + Go Fetcher + Redpanda)
+## 3. Architecture v2 (Python Core + Go Fetcher + Redpanda)
 
 ```text
                            1) Click "On-Demand Sync"
@@ -102,12 +102,12 @@ The v2 rearchitecture had two goals:
                                                                                 + processed_events tables)
 ```
 
-### Three Opt-In Runtime Modes (`FETCH_BACKEND`)
+### Runtime Modes (`FETCH_BACKEND`)
 
 ```text
-FETCH_BACKEND=python   (default) : UI -> FastAPI (in-process fetch + score + SQLite)
-FETCH_BACKEND=go_http  (Phase 1) : UI -> FastAPI --HTTP POST /v1/fetch-batch--> Go (:8090) -> FastAPI -> SQLite
-FETCH_BACKEND=go_kafka (Phase 2) : UI -> FastAPI --outbox--> Redpanda (:19092) <--> Go (:8090)
+FETCH_BACKEND=python   (manual rollback) : UI -> FastAPI (in-process fetch + score + SQLite)
+FETCH_BACKEND=go_http  (Phase 1, manual) : UI -> FastAPI --HTTP POST /v1/fetch-batch--> Go (:8090) -> FastAPI -> SQLite
+FETCH_BACKEND=go_kafka (launcher default): UI -> FastAPI --outbox--> Redpanda (:19092) <--> Go (:8090)
                                                  <--jobs.raw-- [Scatter-Gather Barrier] -> Code Filter -> SQLite
 ```
 
@@ -144,7 +144,7 @@ Python Sync (Stage 2-3):                              (all replies received!) --
 | Component | Language | Owns | Does NOT Own | Key Patterns Used |
 |---|---|---|---|---|
 | **Python Core Hub** (`:8000`) | Python 3.12 (FastAPI + SQLModel) | All 19 SQLite tables, scoring/NLP/classifiers, Gmail OAuth, SerpApi/JSearch, Gemini AI (`<=11 RPM`), `OutboxRelay`, `ConfluentKafkaResultConsumer`, SSE `/api/events` | Direct outbound ATS HTTP in `go_http`/`go_kafka` modes | Single-writer DB, transactional outbox, idempotent consumer, leaf serializers, post-ingest hook |
-| **Go Fetcher Worker** (`:8090`) | Go 1.27 (`net/http` + `franz-go`) | Public ATS adapters (`greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`, `recruitee`, `rippling_ats`), 52 enterprise portals (`amazon_jobs`, `atlassian_careers`, `eightfold_pcsx`, `phenom_official`, `oracle_cloud`, `sitemap_jsonld`), JD enricher, ATS probe | Any database connection, AI/LLM keys, Gmail tokens, scoring rules | Bounded worker pool (14), `net.Dialer.Control` SSRF guard, `sync.Once` slot release, `time.NewTimer`, TTL idempotency cache, manual contiguous-prefix Kafka commits |
+| **Go Fetcher Worker** (`:8090`) | Go 1.27 (`net/http` + `franz-go`) | Public ATS adapters (`greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`, `recruitee`, `rippling_ats`), 56 enterprise portals (`amazon_jobs`, `atlassian_careers`, `eightfold_pcsx`, `phenom_official`, `oracle_cloud`, `sitemap_jsonld`), JD enricher, ATS probe | Any database connection, AI/LLM keys, Gmail tokens, scoring rules | Bounded worker pool (14), `net.Dialer.Control` SSRF guard, `sync.Once` slot release, `time.NewTimer`, TTL idempotency cache, manual contiguous-prefix Kafka commits |
 | **Redpanda + Console** (`:19092`, `:8080`) | C++ broker + web UI (Docker) | Durable topics, consumer group offsets, partition assignment, live message inspection | Business logic | Kafka wire protocol, `gzip` batch compression, `10 MB` broker/topic limits, retention policies |
 | **Frontend** (`:5173`) | React + TypeScript + Vite | Material 3 UI, `SyncContext` SSE subscriber with polling fallback, detailed filterable 1,000-row sync log drawer | Direct Go/Kafka connections | `EventSource` SSE, shared state-transition helpers, 6-stage checklist strip |
 | **Wire Contracts** (`contracts/v1/`) | JSON Schema Draft-2020-12 | `RawPosting`, `FetchTarget`, `FetchBatchRequest`, `FetchBatchResult`, `FetchHealthEvent` | Language-specific code | Generated from Pydantic (`backend/app/contracts.py`), verified by Go & Python tests |
@@ -183,7 +183,7 @@ Python Sync (Stage 2-3):                              (all replies received!) --
 - **Why:** Packing all 269 ATS boards into 1 Kafka message hit `MESSAGE_TOO_LARGE` (`3.73 MB`), sent all work to a single partition, and forced full-batch replays on any single error. Switching to **1 message per target** + `gzip` + `10 MB` limits + **14 concurrent goroutines** with **contiguous error-free prefix commits per partition** spreads load across all 3 partitions and isolates failures to individual boards.
 
 ### ADR-6: No Silent Fallback to Python in `go_http` / `go_kafka` Modes
-- **Why:** `GO_FETCHER_FALLBACK` defaults to `"false"`. Silent fallback hides real misconfigurations (e.g., stopped Go binary or down Redpanda) and tricks developers into thinking Go/Kafka handled a run when Python quietly covered for it. Users explicitly opt in to fallback only if desired.
+- **Why:** `sync_dispatcher.py` hardcodes `fallback=None` with no environment-variable override. Silent fallback hides real misconfigurations (e.g., stopped Go binary or down Redpanda) and tricks developers into thinking Go/Kafka handled a run when Python quietly covered for it.
 
 ### ADR-7: SSE (`GET /api/events`) with Automatic Polling Fallback
 - **Why:** `EventSource` pushes state snapshots in real time without idle HTTP polling spam, and Vite proxies `/api` seamlessly. If SSE drops, `SyncContext.tsx` automatically falls back to polling until `EventSource` reconnects.
@@ -213,7 +213,7 @@ Every one of these bugs only surfaced by running real end-to-end tests against l
 
 | Mode | Local Latency | Operational Cost | What You Gain |
 |---|---|---|---|
-| **`python`** (default) | Baseline | Zero (no Go, no Docker) | Simplest setup & permanent rollback switch |
+| **`python`** (manual rollback) | Baseline | Zero (no Go, no Docker) | Simplest setup if you start FastAPI yourself |
 | **`go_http`** | **Fastest** (full 14-goroutine Go pool, zero broker hop) | Low (1 local Go binary) | Real Go concurrency, socket-level SSRF guard, clean service split |
 | **`go_kafka`** | Slightly higher local overhead (JSON + Redpanda disk + per-msg outbox relay) | Medium (Docker Desktop + `~1.2 GB` RAM) | Durability, crash recovery, replayability, DLQ isolation, partition fan-out, real Kafka mastery |
 
@@ -235,14 +235,14 @@ Every one of these bugs only surfaced by running real end-to-end tests against l
 
 ## 11. Parity vs `main` (`efaf492`)
 
-| Surface | v1 (`main`) | v2 (`rearch/phase0`) | Removed |
+| Surface | v1 (`main`) | v2 (current `main`) | Removed |
 |---|---:|---:|---:|
 | FastAPI routers | `8` | `8` | `0` |
-| API route decorators | `106` | `107` (+`GET /api/events`) | `0` |
+| API route decorators | `106` | `118` (incl. `GET /api/events` & `/sourcing/coverage*`) | `0` |
 | SQLite tables | `17` | `19` (+`outbox_events`, `processed_events`) | `0` |
 | Chrome extension (`extension/`) | Absent | Absent | Already removed before `efaf492` |
 
-All original functionality is retained; the only intentional behavior differences are Phase 0.1–0.4 bug fixes (rate-limit, SSRF, cooldown, ETag, and Stage 3 AI re-entry fixes) and fail-loud `GO_FETCHER_FALLBACK=false` when explicitly choosing `go_http` or `go_kafka`.
+All original functionality is retained; the only intentional behavior differences are Phase 0.1–0.4 bug fixes (rate-limit, SSRF, cooldown, ETag, and Stage 3 AI re-entry fixes) and fail-loud `go_kafka` default (`fallback=None` hardcoded; zero silent Python fallback in `go_http`/`go_kafka`).
 
 ---
 

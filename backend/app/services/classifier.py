@@ -34,6 +34,27 @@ def _matches_company_token(comp_low: str, token: str) -> bool:
         return False
     return _contains_phrase(comp_low, t)
 
+# Generic tokens that match real GCC/product names (IBM Consulting) if applied as company hints.
+_GENERIC_SERVICE_HINTS = {"consulting", "consultancy", "staffing", "recruiting", "recruitment"}
+
+# Unambiguous third-party/agency JD phrases checked before catalog tiers so staffing posts
+# naming a GCC/product client cannot bypass as gcc / established_product.
+_STRONG_AGENCY_JD_SIGNALS = (
+    "client site",
+    "at client location",
+    "deployed at client",
+    "deploying to client",
+    "third-party payroll",
+    "third party payroll",
+    "staffing agency",
+    "staffing firm",
+    "our client is a",
+    "hiring for our client",
+    "on behalf of our client",
+    "payroll of",
+    "deputed to",
+)
+
 # Generic JD-level consulting / staffing / agency phrases (not company names)
 SERVICE_JD_SIGNALS = (
     "client site",
@@ -127,28 +148,36 @@ def classify_company(
             if b and any(_matches_company_token(c, b) for c in comp_candidates):
                 return "service", f"Matched blocked company '{b}'."
 
-    # 2. DB-backed consulting / staffing / IT services hints (word-boundary matched, respecting DB allowlist overrides)
+    # 2. Named service firms first so "IBM Consulting" / Infosys stay service even though IBM is a GCC.
+    # Generic tokens like "consulting" are skipped; they match product/GCC names too broadly.
     for hint in BUILTIN_SERVICE_COMPANY_HINTS:
-        if hint in _RUNTIME_ALLOWLIST:
+        if hint in _RUNTIME_ALLOWLIST or hint in _GENERIC_SERVICE_HINTS:
             continue
         if any(_matches_company_token(c, hint) for c in comp_candidates):
             return "service", f"Company matches service/staffing list: '{hint}'."
 
-    # 3. Consulting / staffing / agency JD heuristics (built-in + custom DB signals)
+    # 2b. Strong agency/staffing JD phrasing wins over catalog tiers so posts naming a client
+    # ("on behalf of our client", "client site", "third-party payroll") cannot bypass as GCC/product.
     if jd_low:
-        for signal in SERVICE_JD_SIGNALS + _RUNTIME_EXTRA_JD_SIGNALS:
+        for signal in _STRONG_AGENCY_JD_SIGNALS:
             if signal in jd_low:
                 return "service", f"JD contains consulting/staffing phrase: '{signal}'."
 
-    # 4. Verified GCC tier (SQLite companycatalogentry; word-boundary matched to block substring bugs like intel->intelligence)
+    # 3. Verified GCC tier (SQLite companycatalogentry; word-boundary matched to block substring bugs like intel->intelligence)
     for gcc in GCC_COMPANIES:
         if any(_matches_company_token(c, gcc) for c in comp_candidates):
             return "gcc", f"Verified Bengaluru GCC / enterprise tech center ({gcc.title()})."
 
-    # 5. Verified Established Product / Unicorn / Public SaaS tier (SQLite companycatalogentry; word-boundary matched to block scaler->zscaler)
+    # 4. Verified Established Product / Unicorn / Public SaaS tier
     for prod in ESTABLISHED_PRODUCT_COMPANIES:
         if any(_matches_company_token(c, prod) for c in comp_candidates):
             return "established_product", f"Verified established product company ({prod.title()})."
+
+    # 5. Consulting / staffing / agency JD heuristics (built-in + custom DB signals)
+    if jd_low:
+        for signal in SERVICE_JD_SIGNALS + _RUNTIME_EXTRA_JD_SIGNALS:
+            if signal in jd_low:
+                return "service", f"JD contains consulting/staffing phrase: '{signal}'."
 
     if watchlisted_company is not None and watchlisted_company.is_watchlisted:
         return "established_product", "On your target product-company watchlist."

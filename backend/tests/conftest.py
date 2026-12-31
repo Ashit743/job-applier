@@ -11,9 +11,24 @@ _PYTEST_TMPDIR = tempfile.mkdtemp(prefix="rolesignal_pytest_")
 os.environ["DATA_DIR"] = _PYTEST_TMPDIR
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_PYTEST_TMPDIR) / 'pytest.db').as_posix()}"
 
+# Mocked ATS sync tests exercise the in-process Python fetch path.
+# Default runtime is go_kafka; leaving that unset makes those mocks miss.
+os.environ["FETCH_BACKEND"] = "python"
+os.environ["KAFKA_BROKERS"] = ""
+
 # Keep offline/deterministic even when developer backend/.env holds live keys
 # (python-dotenv does not overwrite existing env vars, even empty strings).
-for _key in ("GEMINI_API_KEY", "LLM_PROVIDER", "LLM_API_KEY", "LLM_MODEL"):
+for _key in (
+    "GEMINI_API_KEY",
+    "LLM_PROVIDER",
+    "LLM_API_KEY",
+    "LLM_MODEL",
+    "SERPAPI_API_KEY",
+    "JSEARCH_RAPIDAPI_KEY",
+    "GMAIL_CLIENT_ID",
+    "GMAIL_CLIENT_SECRET",
+    "GMAIL_PROJECT_ID",
+):
     os.environ[_key] = ""
 
 _BACKEND_ROOT = str(Path(__file__).resolve().parents[1])

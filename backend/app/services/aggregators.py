@@ -82,7 +82,10 @@ def _get_real_serpapi_quota(session: Session) -> tuple[int, int]:
         if r.status_code in (429, 403):
             trip_domain_cooldown(session, "serpapi.com", status_code=r.status_code, hours=6, reason=f"HTTP {r.status_code}")
     except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("SerpApi quota lookup failed; falling back to local count", extra={"source": "serpapi", "error": str(exc)})
+        err = str(exc)
+        if key:
+            err = err.replace(key, "***")
+        logger.warning("SerpApi quota lookup failed; falling back to local count", extra={"source": "serpapi", "error": err})
     return _monthly_run_count(session, "serpapi_gjobs"), 250
 
 
@@ -621,6 +624,49 @@ def run_jsearch_auto_paced(
     }
 
 
+def _matches_gcc_host(link: str, gcc_hosts: tuple[str, ...], *, broad_roots: set[str]) -> bool:
+    parts = urlsplit(link)
+    host = (parts.hostname or "").rstrip(".").lower()
+    path = (parts.path or "").lower()
+    if not host:
+        return False
+    for entry in gcc_hosts:
+        ent = entry.strip().lower()
+        if "/" in ent:
+            ent_host, ent_path = ent.split("/", 1)
+            ent_path = "/" + ent_path
+            if (host == ent_host or host.endswith(f".{ent_host}")) and path.startswith(ent_path):
+                return True
+        elif host == ent or host.endswith(f".{ent}"):
+            if ent in broad_roots:
+                if (
+                    host.startswith("careers.")
+                    or host.startswith("jobs.")
+                    or "/careers" in path
+                    or "/job/" in path
+                    or "/jobs/" in path
+                ):
+                    return True
+            else:
+                return True
+    return False
+
+
+def _matches_company_pattern(link: str, pat: str) -> bool:
+    parts = urlsplit(link)
+    host = (parts.hostname or "").rstrip(".").lower()
+    path = (parts.path or "").lower()
+    p = pat.strip().lower()
+    if not host or not p:
+        return False
+    if "/" in p:
+        p_host, p_path = p.split("/", 1)
+        return (host == p_host or host.endswith(f".{p_host}")) and path.startswith("/" + p_path)
+    if "." in p and not p.endswith(".") and not re.search(r"\.wd\d+$", p):
+        return host == p or host.endswith(f".{p}")
+    return p in host
+
+
 def _fetch_serpapi_workday(
     client: httpx.Client, q: SavedQuery, api_key: str, collector: RejectionCollector | None = None
 ) -> list[RawJobPosting]:
@@ -651,6 +697,15 @@ def _fetch_serpapi_workday(
         "jobs.apple.com",
         "aboutwayfair.com",
         "uber.com/careers",
+        "higher.gs.com",
+        "motorolasolutions.com",
+        "ibm.com",
+        "jobs.bt.com",
+        "akamai.com",
+        "careers.walmart.com",
+        "google.com/about/careers",
+        "jobs.ecolab.com",
+        "careers.siemens-healthineers.com",
     )
     host_to_company = (
         ("amazon.jobs", "Amazon"),
@@ -664,6 +719,15 @@ def _fetch_serpapi_workday(
         ("aboutwayfair.com", "Wayfair"),
         ("uber.com", "Uber"),
         ("crowdstrike", "CrowdStrike"),
+        ("higher.gs.com", "Goldman Sachs"),
+        ("motorolasolutions.com", "Motorola Solutions"),
+        ("ibm.com", "IBM"),
+        ("jobs.bt.com", "BT Group"),
+        ("akamai.com", "Akamai Technologies"),
+        ("careers.walmart.com", "Walmart"),
+        ("google.com/about/careers", "Google"),
+        ("jobs.ecolab.com", "Ecolab"),
+        ("careers.siemens-healthineers.com", "Siemens Healthineers"),
         ("expedia", "Expedia"),
         ("miqdigital", "MiQ"),
         ("amadeus", "Amadeus"),
@@ -703,19 +767,20 @@ def _fetch_serpapi_workday(
         ("3m.wd1", "3M India"),
         ("epicorsoftware", "Epicor Software"),
     )
+    broad_root_domains = {"ibm.com", "akamai.com", "motorolasolutions.com"}
     postings: list[RawJobPosting] = []
     for item in rows:
         link = (item.get("link") or "").strip()
         low_link = link.lower()
-        if not link or is_bad_apply_domain(link) or not any(h in low_link for h in gcc_hosts):
+        if not link or is_bad_apply_domain(link) or not _matches_gcc_host(link, gcc_hosts, broad_roots=broad_root_domains):
             continue
         # Only keep specific job posting pages (skip generic search roots)
         if not any(tok in low_link for tok in ("/job/", "/jobs/", "/jobdetail", "/details/", "/requisition")):
             continue
-        host = (urlsplit(link).hostname or "").lower()
+        host = (urlsplit(link).hostname or "").rstrip(".").lower()
         tenant = ""
         for pat, name in host_to_company:
-            if pat in low_link:
+            if _matches_company_pattern(link, pat):
                 tenant = name
                 break
         if not tenant:

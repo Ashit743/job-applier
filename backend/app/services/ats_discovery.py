@@ -12,8 +12,8 @@ ATS_LINK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("greenhouse", re.compile(r"(?:boards|job-boards)(?:-api)?\.greenhouse\.io/(?:v1/boards/)?([a-zA-Z0-9._-]+)", re.I)),
     ("lever", re.compile(r"jobs\.lever\.co/([a-zA-Z0-9._-]+)", re.I)),
     ("ashby", re.compile(r"jobs\.ashbyhq\.com/([a-zA-Z0-9._-]+)", re.I)),
-    ("smartrecruiters", re.compile(r"jobs\.smartrecruiters\.com/([a-zA-Z0-9._-]+)", re.I)),
-    ("workable", re.compile(r"apply\.workable\.com/(?:api/v1/widget/accounts/)?([a-zA-Z0-9._-]+)", re.I)),
+    ("smartrecruiters", re.compile(r"(?:jobs|careers)\.smartrecruiters\.com/([a-zA-Z0-9._-]+)", re.I)),
+    ("workable", re.compile(r"(?:apply|jobs)\.workable\.com/(?:api/v1/widget/accounts/)?([a-zA-Z0-9._-]+)", re.I)),
     ("recruitee", re.compile(r"([a-zA-Z0-9-]+)\.recruitee\.com", re.I)),
     ("teamtailor", re.compile(r"([a-zA-Z0-9-]+)\.teamtailor\.com", re.I)),
     ("breezy", re.compile(r"([a-zA-Z0-9-]+)\.breezy\.hr", re.I)),
@@ -68,11 +68,11 @@ def probe_secondary_ats_slug(slug: str, client: httpx.Client) -> list[tuple[str,
 def detect_ats_from_html(html_text: str, page_url: str = "") -> tuple[str, str]:
     """Scan a careers page URL + HTML for known ATS links/iframes and return (ats_type, board_slug)."""
     blob = f"{page_url}\n{html_text or ''}"
+    skip = {"embed", "api", "v1", "jobs", "careers", "www", "view", "j", "job", "apply"}
     for ats_type, pattern in ATS_LINK_PATTERNS:
-        m = pattern.search(blob)
-        if m:
+        for m in pattern.finditer(blob):
             slug = m.group(1).strip().strip("/")
-            if slug.lower() not in {"embed", "api", "v1", "jobs", "careers", "www"}:
+            if slug.lower() not in skip:
                 return ats_type, slug
     return "custom", ""
 

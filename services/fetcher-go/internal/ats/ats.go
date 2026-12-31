@@ -20,6 +20,7 @@ import (
 
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/contracts"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/limiter"
+	"github.com/Ashit743/job-applier/services/fetcher-go/internal/location"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
@@ -868,10 +869,25 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 		maxPages = 25
 	}
 	const limit = 100
+	const maxDetails = 25
+	const detailDelay = 150 * time.Millisecond
 	offset := 0
 	totalFound := 0
-	detailsFetched := 0
-	const maxDetails = 20
+
+	type srCandidate struct {
+		id           string
+		title        string
+		loc          string
+		releasedDate string
+		remote       bool
+		hybrid       bool
+		jobURL       string
+		applyURL     string
+		jd           string
+		isBLR        bool
+		isReview     bool
+	}
+	var candidates []srCandidate
 
 	for page := 0; page < maxPages; page++ {
 		if ctx.Err() != nil {
@@ -926,58 +942,18 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 				loc = strings.Join(parts, ", ")
 			}
 			jobURL := fmt.Sprintf("https://jobs.smartrecruiters.com/%s/%s", target.Slug, raw.ID)
-			applyURL := jobURL
-			jd := ""
-			locLow := strings.ToLower(loc)
-			wantsDetail := strings.Contains(locLow, "bengaluru") || strings.Contains(locLow, "bangalore") || strings.Contains(locLow, "blr")
-			if raw.ID != "" && wantsDetail && detailsFetched < maxDetails {
-				detURL := fmt.Sprintf("%s/v1/companies/%s/postings/%s", c.endpoints.SmartRecruitersBase, escSlug, url.PathEscape(raw.ID))
-				if dr, derr := c.doGetWithRetry(ctx, detURL); derr == nil {
-					if dr.StatusCode == http.StatusOK {
-						if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
-							var det srDetailResp
-							if json.Unmarshal(db, &det) == nil {
-								if det.PostingURL != "" {
-									jobURL = det.PostingURL
-								}
-								if det.ApplyURL != "" {
-									applyURL = det.ApplyURL
-								}
-								var secParts []string
-								for _, k := range []string{"companyDescription", "jobDescription", "qualifications", "additionalInformation"} {
-									if s := StripHTML(det.JobAd.Sections[k].Text); s != "" {
-										secParts = append(secParts, s)
-									}
-								}
-								jd = strings.Join(secParts, "\n\n")
-							}
-						}
-					}
-					dr.Body.Close()
-					detailsFetched++
-				}
-			}
-			workMode := InferWorkMode(loc, jd)
-			if raw.Location.Remote {
-				workMode = "remote"
-			} else if raw.Location.Hybrid {
-				workMode = "hybrid"
-			}
-			res.Postings = append(res.Postings, contracts.RawPosting{
-				SchemaVersion:    contracts.Version,
-				CommandID:        target.CommandID,
-				SourceName:       "smartrecruiters",
-				ExternalID:       raw.ID,
-				CompanyName:      target.CompanyName,
-				Title:            strings.TrimSpace(raw.Name),
-				Location:         loc,
-				WorkMode:         workMode,
-				ApplyURL:         applyURL,
-				SourceURL:        jobURL,
-				JDRaw:            jd,
-				ATSType:          "smartrecruiters",
-				DatePosted:       ParseFlexibleTime(raw.ReleasedDate),
-				PrimaryApplyKind: "direct_ats",
+			isBLR := location.LooksBengaluru(loc)
+			candidates = append(candidates, srCandidate{
+				id:           raw.ID,
+				title:        strings.TrimSpace(raw.Name),
+				loc:          loc,
+				releasedDate: raw.ReleasedDate,
+				remote:       raw.Location.Remote,
+				hybrid:       raw.Location.Hybrid,
+				jobURL:       jobURL,
+				applyURL:     jobURL,
+				isBLR:        isBLR,
+				isReview:     !isBLR && location.PendingReview(loc),
 			})
 		}
 		offset += len(payload.Content)
@@ -985,6 +961,95 @@ func (c *Client) fetchSmartRecruiters(ctx context.Context, target contracts.Fetc
 		if (totalFound > 0 && offset >= totalFound) || (totalFound == 0 && len(payload.Content) < limit) {
 			break
 		}
+	}
+
+	// Prioritize direct Bengaluru matches ahead of PendingReview rows in the detail budget.
+	detailOrder := make([]int, 0, len(candidates))
+	for i := range candidates {
+		if candidates[i].id != "" && candidates[i].isBLR {
+			detailOrder = append(detailOrder, i)
+		}
+	}
+	for i := range candidates {
+		if candidates[i].id != "" && candidates[i].isReview {
+			detailOrder = append(detailOrder, i)
+		}
+	}
+	detailsFetched := 0
+	for _, idx := range detailOrder {
+		if detailsFetched >= maxDetails {
+			break
+		}
+		if ctx.Err() != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "cancelled"
+			res.Error = ctx.Err().Error()
+			return
+		}
+		if detailsFetched > 0 {
+			if err := c.sleepFn(ctx, detailDelay); err != nil {
+				res.Status = contracts.StatusError
+				res.ErrorType = "cancelled"
+				res.Error = err.Error()
+				return
+			}
+		}
+		cand := &candidates[idx]
+		detURL := fmt.Sprintf("%s/v1/companies/%s/postings/%s", c.endpoints.SmartRecruitersBase, escSlug, url.PathEscape(cand.id))
+		if dr, derr := c.doGetWithRetry(ctx, detURL); derr == nil {
+			if dr.StatusCode == http.StatusTooManyRequests {
+				applyHTTPError(res, host, dr)
+				dr.Body.Close()
+				return
+			}
+			if dr.StatusCode == http.StatusOK {
+				if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
+					var det srDetailResp
+					if json.Unmarshal(db, &det) == nil {
+						if det.PostingURL != "" {
+							cand.jobURL = det.PostingURL
+						}
+						if det.ApplyURL != "" {
+							cand.applyURL = det.ApplyURL
+						}
+						var secParts []string
+						for _, k := range []string{"companyDescription", "jobDescription", "qualifications", "additionalInformation"} {
+							if s := StripHTML(det.JobAd.Sections[k].Text); s != "" {
+								secParts = append(secParts, s)
+							}
+						}
+						cand.jd = strings.Join(secParts, "\n\n")
+					}
+				}
+			}
+			dr.Body.Close()
+			detailsFetched++
+		}
+	}
+
+	for _, cand := range candidates {
+		workMode := InferWorkMode(cand.loc, cand.jd)
+		if cand.remote {
+			workMode = "remote"
+		} else if cand.hybrid {
+			workMode = "hybrid"
+		}
+		res.Postings = append(res.Postings, contracts.RawPosting{
+			SchemaVersion:    contracts.Version,
+			CommandID:        target.CommandID,
+			SourceName:       "smartrecruiters",
+			ExternalID:       cand.id,
+			CompanyName:      target.CompanyName,
+			Title:            cand.title,
+			Location:         cand.loc,
+			WorkMode:         workMode,
+			ApplyURL:         cand.applyURL,
+			SourceURL:        cand.jobURL,
+			JDRaw:            cand.jd,
+			ATSType:          "smartrecruiters",
+			DatePosted:       ParseFlexibleTime(cand.releasedDate),
+			PrimaryApplyKind: "direct_ats",
+		})
 	}
 }
 
@@ -1044,73 +1109,130 @@ func (c *Client) fetchRippling(ctx context.Context, target contracts.FetchTarget
 		return
 	}
 	res.RawFetched = len(rows)
-	detailsFetched := 0
-	const maxDetails = 20
+	const maxDetails = 25
+	const detailDelay = 150 * time.Millisecond
+
+	type ripplingCandidate struct {
+		uuid     string
+		title    string
+		loc      string
+		applyURL string
+		jd       string
+		posted   *time.Time
+		isBLR    bool
+	}
+	candidates := make([]ripplingCandidate, 0, len(rows))
 	for _, j := range rows {
 		loc := strings.TrimSpace(ripplingLocation(j.WorkLocation))
-		locLow := strings.ToLower(loc)
-		if locLow != "" && !strings.Contains(locLow, "bengaluru") && !strings.Contains(locLow, "bangalore") && !strings.Contains(locLow, "blr") && !strings.Contains(locLow, "india") {
+		isBLR := location.LooksBengaluru(loc)
+		if loc != "" && !isBLR && !location.PendingReview(loc) {
 			continue
 		}
 		applyURL := strings.TrimSpace(j.URL)
 		if applyURL == "" {
 			applyURL = fmt.Sprintf("https://ats.rippling.com/%s/jobs/%s", target.Slug, j.UUID)
 		}
-		jd := fmt.Sprintf("Official %s careers listing.", target.CompanyName)
-		var posted *time.Time
-		if j.UUID != "" && detailsFetched < maxDetails {
-			detURL := fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs/%s", c.endpoints.RipplingBase, escSlug, url.PathEscape(j.UUID))
-			if dr, derr := c.doGetWithRetry(ctx, detURL); derr == nil {
-				if dr.StatusCode == http.StatusOK {
-					if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
-						var dd struct {
-							CreatedOn   string          `json:"createdOn"`
-							Description json.RawMessage `json:"description"`
+		candidates = append(candidates, ripplingCandidate{
+			uuid:     j.UUID,
+			title:    strings.TrimSpace(j.Name),
+			loc:      loc,
+			applyURL: applyURL,
+			jd:       fmt.Sprintf("Official %s careers listing.", target.CompanyName),
+			isBLR:    isBLR,
+		})
+	}
+
+	// Prioritize direct Bengaluru matches ahead of PendingReview / blank-location rows.
+	detailOrder := make([]int, 0, len(candidates))
+	for i := range candidates {
+		if candidates[i].uuid != "" && candidates[i].isBLR {
+			detailOrder = append(detailOrder, i)
+		}
+	}
+	for i := range candidates {
+		if candidates[i].uuid != "" && !candidates[i].isBLR {
+			detailOrder = append(detailOrder, i)
+		}
+	}
+	detailsFetched := 0
+	for _, idx := range detailOrder {
+		if detailsFetched >= maxDetails {
+			break
+		}
+		if ctx.Err() != nil {
+			res.Status = contracts.StatusError
+			res.ErrorType = "cancelled"
+			res.Error = ctx.Err().Error()
+			return
+		}
+		if detailsFetched > 0 {
+			if err := c.sleepFn(ctx, detailDelay); err != nil {
+				res.Status = contracts.StatusError
+				res.ErrorType = "cancelled"
+				res.Error = err.Error()
+				return
+			}
+		}
+		cand := &candidates[idx]
+		detURL := fmt.Sprintf("%s/platform/api/ats/v1/board/%s/jobs/%s", c.endpoints.RipplingBase, escSlug, url.PathEscape(cand.uuid))
+		if dr, derr := c.doGetWithRetry(ctx, detURL); derr == nil {
+			if dr.StatusCode == http.StatusTooManyRequests {
+				applyHTTPError(res, host, dr)
+				dr.Body.Close()
+				return
+			}
+			if dr.StatusCode == http.StatusOK {
+				if db, rerr := io.ReadAll(io.LimitReader(dr.Body, MaxBodyBytes)); rerr == nil {
+					var dd struct {
+						CreatedOn   string          `json:"createdOn"`
+						Description json.RawMessage `json:"description"`
+					}
+					if json.Unmarshal(db, &dd) == nil {
+						cand.posted = ParseFlexibleTime(dd.CreatedOn)
+						var descObj struct {
+							Role    string `json:"role"`
+							Company string `json:"company"`
 						}
-						if json.Unmarshal(db, &dd) == nil {
-							posted = ParseFlexibleTime(dd.CreatedOn)
-							var descObj struct {
-								Role    string `json:"role"`
-								Company string `json:"company"`
+						if json.Unmarshal(dd.Description, &descObj) == nil && (descObj.Role != "" || descObj.Company != "") {
+							var parts []string
+							if p := StripHTML(descObj.Role); p != "" {
+								parts = append(parts, p)
 							}
-							if json.Unmarshal(dd.Description, &descObj) == nil && (descObj.Role != "" || descObj.Company != "") {
-								var parts []string
-								if p := StripHTML(descObj.Role); p != "" {
-									parts = append(parts, p)
-								}
-								if p := StripHTML(descObj.Company); p != "" {
-									parts = append(parts, p)
-								}
-								if len(parts) > 0 {
-									jd = strings.Join(parts, "\n\n")
-								}
-							} else {
-								var descStr string
-								if json.Unmarshal(dd.Description, &descStr) == nil && descStr != "" {
-									jd = StripHTML(descStr)
-								}
+							if p := StripHTML(descObj.Company); p != "" {
+								parts = append(parts, p)
+							}
+							if len(parts) > 0 {
+								cand.jd = strings.Join(parts, "\n\n")
+							}
+						} else {
+							var descStr string
+							if json.Unmarshal(dd.Description, &descStr) == nil && descStr != "" {
+								cand.jd = StripHTML(descStr)
 							}
 						}
 					}
 				}
-				dr.Body.Close()
-				detailsFetched++
 			}
+			dr.Body.Close()
+			detailsFetched++
 		}
+	}
+
+	for _, cand := range candidates {
 		res.Postings = append(res.Postings, contracts.RawPosting{
 			SchemaVersion:    contracts.Version,
 			CommandID:        target.CommandID,
 			SourceName:       "rippling_ats",
-			ExternalID:       j.UUID,
+			ExternalID:       cand.uuid,
 			CompanyName:      target.CompanyName,
-			Title:            strings.TrimSpace(j.Name),
-			Location:         loc,
-			WorkMode:         InferWorkMode(loc, jd),
-			ApplyURL:         applyURL,
-			SourceURL:        applyURL,
-			JDRaw:            jd,
+			Title:            cand.title,
+			Location:         cand.loc,
+			WorkMode:         InferWorkMode(cand.loc, cand.jd),
+			ApplyURL:         cand.applyURL,
+			SourceURL:        cand.applyURL,
+			JDRaw:            cand.jd,
 			ATSType:          "custom",
-			DatePosted:       posted,
+			DatePosted:       cand.posted,
 			PrimaryApplyKind: "direct_ats",
 		})
 	}

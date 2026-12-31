@@ -238,6 +238,25 @@ NON_BLR_INDIA_CITIES_RE = re.compile(
 REVIEW_LOCATION_RE = re.compile(
     r"(?:^\s*india\s*$|\bkarnataka\b|\bindia\s*[-–/(),]?\s*remote\b|\bremote\s*[-–/(),]?\s*india\b|\bindia\s*\(\s*remote\s*\)|\bremote\s*\(\s*india\s*\))"
 )
+BLR_NEIGHBORHOOD_RE = re.compile(
+    r"\b(electronic city|whitefield|marathahalli|bellandur|manyata|koramangala|hsr layout|hsr|indiranagar|jayanagar|jp nagar|hebbal|yelahanka|kr puram|mahadevapura|sarjapur|brookefield|kadubeesanahalli|cv raman nagar|domlur|btm layout|banashankari)\b"
+)
+_FOREIGN_WHITEFIELD_RE = re.compile(
+    r"\b(?:uk|united kingdom|england|scotland|manchester|bury|london|usa|united states|us|new hampshire|nh|maine|me|oklahoma|ok|canada|australia)\b"
+)
+_INDIA_CONTEXT_RE = re.compile(r"\b(?:india|karnataka|bengaluru|bangalore|blr)\b")
+_GO_FALSE_PHRASES_RE = re.compile(
+    r"\b(?:go[\s-]+to[\s-]+market|go[\s-]+live|go[\s-]+forward|on[\s-]+the[\s-]+go|go[\s-]+no[\s-]+go)\b"
+)
+_BROAD_LOCATION_KEYWORDS = {
+    "india",
+    "in",
+    "remote",
+    "india remote",
+    "remote india",
+    "india - remote",
+    "remote - india",
+}
 _REMOTE_INDIA_EXPLICIT_RE = re.compile(
     r"(?:\bindia\s*[-–/(),]?\s*remote\b|\bremote\s*[-–/(),]?\s*india\b|\bindia\s*\(\s*remote\s*\)|\bremote\s*\(\s*india\s*\))"
 )
@@ -302,7 +321,21 @@ def is_bengaluru_location(location: str, *, cfg: "PersonalConfig | None" = None)
                     return True
             elif cl in loc:
                 return True
-    return "bengaluru" in loc or "bangalore" in loc or bool(re.search(r"\bblr\b", loc))
+    if "bengaluru" in loc or "bangalore" in loc or bool(re.search(r"\bblr\b", loc)):
+        return True
+    m_nb = BLR_NEIGHBORHOOD_RE.search(loc)
+    if not m_nb:
+        return False
+    if m_nb.group(1) == "whitefield" and _FOREIGN_WHITEFIELD_RE.search(loc) and not _INDIA_CONTEXT_RE.search(loc):
+        return False
+    return True
+
+
+def _location_keyword_hit(loc_low: str, keyword: str) -> bool:
+    kw = (keyword or "").strip().lower()
+    if not kw:
+        return False
+    return bool(re.search(rf"\b{re.escape(kw)}\b", loc_low))
 
 
 def is_review_location(location: str, jd_raw: str = "", *, cfg: "PersonalConfig | None" = None) -> bool:
@@ -345,11 +378,19 @@ def evaluate_location_match(
             return True, "any"
         wants_blr = any(x in expanded for x in ("bengaluru", "bangalore", "blr"))
         if wants_blr:
-            expanded.update({"bengaluru", "bangalore"})
-        if any(kw in loc_low for kw in expanded) or (wants_blr and bool(re.search(r"\bblr\b", loc_low))):
+            # India/Remote are review labels, not exact Bengaluru matches.
+            match_kws = {k for k in expanded if k not in _BROAD_LOCATION_KEYWORDS}
+            match_kws.update({"bengaluru", "bangalore"})
+        else:
+            match_kws = expanded
+        if any(_location_keyword_hit(loc_low, kw) for kw in match_kws) or (
+            wants_blr and bool(re.search(r"\bblr\b", loc_low))
+        ):
             return True, "exact"
         if wants_blr and is_review_location(location, jd_raw, cfg=cfg):
             return True, "review"
+        if wants_blr and is_bengaluru_location(location, cfg=cfg):
+            return True, "exact"
         return False, "rejected"
 
     if is_bengaluru_location(location, cfg=eff):
@@ -405,8 +446,11 @@ def is_go_role(
         lang = str(ai_verdict.get("primary_backend_lang") or "").lower()
         if ("go" in future_low or "golang" in future_low) and re.search(r"\bgo(?:lang)?\b", lang):
             return True
-    tl = (title or "").lower()
-    if ("go" in future_low or "golang" in future_low) and re.search(r"\b(golang|go\s+developer|go\s+engineer|go/python|python/go)\b", tl):
+    tl = _GO_FALSE_PHRASES_RE.sub(" ", (title or "").lower())
+    if ("go" in future_low or "golang" in future_low) and re.search(
+        r"\b(?:golang|go\s+(?:developer|engineer|backend|software\s+engineer|sde)|go\s*/\s*(?:python|node|java|rust|typescript)|(?:python|node|java|rust|typescript)\s*/\s*go)\b|\(\s*go\s*\)|[-–—|/,:]\s*go\b(?=\s*(?:$|[,)\]/|]|engineer|developer|backend))",
+        tl,
+    ):
         return True
     req_sec = extract_requirements_section(jd_raw).lower()
     if ("go" in future_low or "golang" in future_low) and re.search(r"\b(golang|go\s+sdk|go\s+microservices|proficiency in go|experience in go)\b", req_sec):

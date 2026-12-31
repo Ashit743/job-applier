@@ -12,9 +12,40 @@ from typing import Any
 
 from sqlmodel import Session, select
 
+from ..database import DB_WRITE_LOCK
 from ..models import CompanyAlias, CompanyCatalogEntry, utcnow
 
 SEED_FILE = Path(__file__).resolve().parent.parent / "data" / "company_catalog_seed.json"
+
+# Runtime aliases for Gmail/aggregator legal names that already have an official source.
+# Inserted only when the alias row is missing. Seed JSON stays unchanged.
+COVERAGE_ALIASES: dict[str, str] = {
+    "aws": "amazon",
+    "amazon web services": "amazon",
+    "amazon web services aws": "amazon",
+    "walmart global tech": "walmart",
+    "walmart global tech india": "walmart",
+    "walmart labs": "walmart",
+    "thermo fisher scientific": "thermo fisher",
+    "honeywell aerospace": "honeywell",
+    "google india": "google",
+    "google india private limited": "google",
+    "ibm india": "ibm",
+    "ibm india private limited": "ibm",
+    "ibm india pvt limited": "ibm",
+    "akamai": "akamai technologies",
+    "lowes india": "lowe's india",
+    "lowe s india": "lowe's india",
+    "disney india private limited": "disney",
+    "disney (india) private limited": "disney",
+    "makemytrip india": "makemytrip",
+    "crowdstrike holdings": "crowdstrike",
+    "cognite - ai for industry": "cognite",
+    "cognite ai for industry": "cognite",
+    "moody's corporation": "moody's",
+    "moodys corporation": "moody's",
+    "moodys": "moody's",
+}
 
 
 def _load_seed() -> dict[str, Any]:
@@ -108,7 +139,32 @@ def seed_company_catalog(session: Session) -> dict[str, int]:
 
     if inserted:
         session.commit()
+    ensure_coverage_aliases(session)
     return inserted
+
+
+def ensure_coverage_aliases(session: Session) -> int:
+    """Idempotently add coverage aliases without overwriting curated canonicals."""
+    now = utcnow()
+    added = 0
+    existing = {
+        (row.alias or "").strip().lower(): (row.canonical or "").strip().lower()
+        for row in session.exec(select(CompanyAlias)).all()
+    }
+    for alias, canonical in COVERAGE_ALIASES.items():
+        al = alias.strip().lower()
+        cn = canonical.strip().lower()
+        if not al or not cn or al == cn:
+            continue
+        if al in existing:
+            continue
+        session.add(CompanyAlias(alias=al, canonical=cn, updated_at=now))
+        existing[al] = cn
+        added += 1
+    if added:
+        with DB_WRITE_LOCK:
+            session.commit()
+    return added
 
 
 def refresh_company_catalog_cache(session: Session) -> dict[str, int]:

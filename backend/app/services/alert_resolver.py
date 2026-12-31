@@ -25,7 +25,8 @@ from sqlmodel import Session, select
 from ..models import Application, Company, Job, JobSource, Profile, TimelineEvent, utcnow
 from .app_config import get_setting, set_setting
 from .ats_discovery import detect_ats_from_html
-from .ats_sync import PUBLIC_SYNC_ATS, _fetch_ashby, _fetch_greenhouse, _fetch_lever, _fetch_recruitee, _fetch_smartrecruiters, _fetch_workable
+from .ats_sync import PUBLIC_SYNC_ATS, _fetch_ashby, _fetch_greenhouse, _fetch_lever, _fetch_recruitee, _fetch_smartrecruiters, _fetch_workable, validate_board_slug
+from .http_utils import safe_http_get
 from .auto_discovery import BAD_ATS_SLUGS, _board_url, _has_blr_backend_role
 from .classifier import classify_company
 from .company_catalog import record_detected_company, refresh_company_catalog_cache
@@ -203,8 +204,18 @@ def _probe_board_with_collision_guard(
     if (ats, slug.lower()) in BAD_ATS_SLUGS or (ats, slug) in BAD_ATS_SLUGS:
         return False, 0, ""
     try:
+        slug = validate_board_slug(slug)
+    except ValueError:
+        return False, 0, ""
+    try:
         if ats == "greenhouse":
-            r = client.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
+            r = safe_http_get(
+                client,
+                f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
+                allowed_host="boards-api.greenhouse.io",
+                use_retry=True,
+                source_name="ats_probe",
+            )
             if r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("jobs") or []
@@ -212,7 +223,13 @@ def _probe_board_with_collision_guard(
                 return False, 0, ""
             api_org = ""
             try:
-                rb = client.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}")
+                rb = safe_http_get(
+                    client,
+                    f"https://boards-api.greenhouse.io/v1/boards/{slug}",
+                    allowed_host="boards-api.greenhouse.io",
+                    use_retry=True,
+                    source_name="ats_probe",
+                )
                 if rb.status_code == 200:
                     api_org = str((rb.json() or {}).get("name") or "")
             except (httpx.HTTPError, ValueError):
@@ -226,7 +243,13 @@ def _probe_board_with_collision_guard(
             return bool(blr_titles), len(blr_titles), (blr_titles[0] if blr_titles else "")
         if ats in ("lever", "lever_eu"):
             host = "api.eu.lever.co" if ats == "lever_eu" else "api.lever.co"
-            r = client.get(f"https://{host}/v0/postings/{slug}?mode=json")
+            r = safe_http_get(
+                client,
+                f"https://{host}/v0/postings/{slug}?mode=json",
+                allowed_host=host,
+                use_retry=True,
+                source_name="ats_probe",
+            )
             if r.status_code != 200 or not isinstance(r.json(), list):
                 return False, 0, ""
             jobs = r.json()
@@ -244,7 +267,13 @@ def _probe_board_with_collision_guard(
                     blr_titles.append(t)
             return bool(blr_titles), len(blr_titles), (blr_titles[0] if blr_titles else "")
         if ats == "ashby":
-            r = client.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true")
+            r = safe_http_get(
+                client,
+                f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true",
+                allowed_host="api.ashbyhq.com",
+                use_retry=True,
+                source_name="ats_probe",
+            )
             if r.status_code != 200:
                 return False, 0, ""
             data = r.json() or {}
@@ -261,7 +290,13 @@ def _probe_board_with_collision_guard(
             ]
             return bool(blr_titles), len(blr_titles), (blr_titles[0] if blr_titles else "")
         if ats == "smartrecruiters":
-            r = client.get(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=50")
+            r = safe_http_get(
+                client,
+                f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=50",
+                allowed_host="api.smartrecruiters.com",
+                use_retry=True,
+                source_name="ats_probe",
+            )
             if r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("content") or []
@@ -277,7 +312,13 @@ def _probe_board_with_collision_guard(
             ]
             return bool(blr_titles), len(blr_titles), (blr_titles[0] if blr_titles else "")
         if ats == "workable":
-            r = client.get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}")
+            r = safe_http_get(
+                client,
+                f"https://apply.workable.com/api/v1/widget/accounts/{slug}",
+                allowed_host="apply.workable.com",
+                use_retry=True,
+                source_name="ats_probe",
+            )
             if r.status_code != 200:
                 return False, 0, ""
             data = r.json() or {}
@@ -292,7 +333,14 @@ def _probe_board_with_collision_guard(
             ]
             return bool(blr_titles), len(blr_titles), (blr_titles[0] if blr_titles else "")
         if ats == "recruitee":
-            r = client.get(f"https://{slug}.recruitee.com/api/offers/")
+            recruitee_host = f"{slug}.recruitee.com"
+            r = safe_http_get(
+                client,
+                f"https://{recruitee_host}/api/offers/",
+                allowed_host=recruitee_host,
+                use_retry=True,
+                source_name="ats_probe",
+            )
             if r.status_code != 200:
                 return False, 0, ""
             jobs = r.json().get("offers") or []
@@ -378,6 +426,10 @@ def _fetch_official_rows_for_company(company: Company, client: httpx.Client) -> 
     ats = company.ats_type
     slug = company.board_slug
     if not slug or ats not in PUBLIC_SYNC_ATS:
+        return []
+    try:
+        slug = validate_board_slug(slug)
+    except ValueError:
         return []
     if ats == "greenhouse":
         return _fetch_greenhouse(client, slug)

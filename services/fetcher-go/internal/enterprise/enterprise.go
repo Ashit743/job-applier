@@ -20,6 +20,7 @@ import (
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/ats"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/contracts"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/limiter"
+	"github.com/Ashit743/job-applier/services/fetcher-go/internal/location"
 	"github.com/Ashit743/job-applier/services/fetcher-go/internal/safenet"
 )
 
@@ -231,8 +232,7 @@ func rawIDString(raw json.RawMessage) string {
 }
 
 func looksBengaluru(s string) bool {
-	low := strings.ToLower(s)
-	return strings.Contains(low, "bengaluru") || strings.Contains(low, "bangalore") || strings.Contains(low, "blr")
+	return location.LooksBengaluru(s)
 }
 
 // Fetch executes one enterprise portal FetchTarget.
@@ -706,6 +706,9 @@ func (c *Client) fetchEightfold(ctx context.Context, target contracts.FetchTarge
 			posted = parseFlexibleTimestamp(p.CreationTs)
 		}
 		workMode := ats.InferWorkMode(matchedLoc+" "+p.WorkLocationOption, jd)
+		if wlo := strings.ToLower(strings.TrimSpace(p.WorkLocationOption)); wlo == "remote" || wlo == "hybrid" || wlo == "onsite" {
+			workMode = wlo
+		}
 		res.Postings = append(res.Postings, contracts.RawPosting{
 			SchemaVersion:    contracts.Version,
 			CommandID:        target.CommandID,
@@ -1068,7 +1071,7 @@ func (c *Client) fetchOracleCloud(ctx context.Context, target contracts.FetchTar
 				}
 			}
 			_ = fetchedDetail
-			if !looksBengaluru(locBlob + " " + jd) {
+			if !location.AcceptedOrReview(locBlob, jd) {
 				continue
 			}
 			applyURL := fmt.Sprintf("https://%s/hcmUI/CandidateExperience/en/sites/%s/job/%s", host, siteNumber, rid)

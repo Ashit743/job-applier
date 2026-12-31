@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
 
-from ..database import engine, get_session
+from ..database import DB_WRITE_LOCK, engine, get_session
 from datetime import timedelta, timezone
 from ..models import Company, DomainCooldown, Job, JobSource, Profile, RawIngestionEvent, SavedQuery, SyncRun, utcnow
 from ..schemas import (
@@ -66,6 +66,16 @@ from ..services.task_manager import TaskBusyError, TaskContext, gemini_task_mana
 def _eligible_ai_queue(session: Session) -> tuple[list[Job], int, int]:
     """Thin alias kept for existing callers/tests; delegates to shared ai_verify_service."""
     return eligible_ai_queue(session)
+
+
+def _configured_ai_verify_limit(session: Session | None = None) -> int:
+    """Read the saved Gemini batch cap used by Gmail sync and alert resolution."""
+    from ..services.app_config import get_runtime_config
+
+    if session is not None:
+        return int(get_runtime_config(session)["default_ai_verify_limit"])
+    with Session(engine) as s:
+        return int(get_runtime_config(s)["default_ai_verify_limit"])
 
 
 def trigger_background_gemini_verify(limit: int = 0) -> dict[str, Any] | None:
@@ -132,6 +142,30 @@ def get_sourcing_status(session: Session = Depends(get_session)) -> dict[str, An
         "enterprise_portal_count": len(get_enterprise_portals()),
         "active_cooldowns": active_cooldowns,
     }
+
+
+@router.get("/sourcing/coverage")
+def get_source_coverage(session: Session = Depends(get_session)) -> dict[str, Any]:
+    from ..services.source_coverage import build_source_coverage_report
+
+    return build_source_coverage_report(session)
+
+
+@router.post("/sourcing/coverage/xray")
+def enable_coverage_xray(session: Session = Depends(get_session)) -> dict[str, Any]:
+    from ..services.source_coverage import build_source_coverage_report
+    from ..services.source_resolve import enable_shortlist_xray, ensure_coverage_xray_queries
+
+    with DB_WRITE_LOCK:
+        ensure_coverage_xray_queries(session)
+        report = build_source_coverage_report(session)
+        names = [str(row.get("company_name") or "") for row in report.get("alert_only_companies") or []]
+        names.extend(
+            str(row.get("name") or "")
+            for row in report.get("unfetchable_watchlist") or []
+            if not row.get("covered_by_enterprise_portal")
+        )
+        return enable_shortlist_xray(session, names)
 
 
 @router.delete("/sourcing/cooldowns/{domain}", status_code=204)
@@ -615,6 +649,10 @@ def verify_single_job_ai(job_id: int, session: Session = Depends(get_session)) -
         verdict = verify_job_with_gemini(job, profile)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        if exc.response is not None and exc.response.status_code == 429:
+            trip_gemini_cooldown(session, status_code=429, hours=1, reason="Gemini 429 rate limit")
+        raise HTTPException(status_code=502, detail=f"Gemini verification failed: {exc}") from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini verification failed: {exc}") from exc
 
@@ -977,8 +1015,9 @@ def start_on_demand_sync_task(payload: OnDemandSyncRequest) -> dict[str, Any]:
                     summary = evt["summary"]
                     ctx.set_summary(summary)
         if not ctx.cancel_requested:
-            # Automatically chain independent Gemini verification across ALL remaining listed jobs!
-            trigger_background_gemini_verify(limit=0)
+            # Auto-chain independent Gemini verification capped at payload.ai_verify_limit
+            # (0 means all remaining eligible jobs; positive value caps the batch).
+            trigger_background_gemini_verify(limit=payload.ai_verify_limit)
         return summary
 
     return _start_or_409(
@@ -1288,7 +1327,7 @@ def start_gmail_sync_task() -> dict[str, Any]:
                 "note": None if res.get("error") else note,
             })
             if not res.get("error") and (res.get("added") or (resolved.get("upgraded_jobs_count") or 0) > 0):
-                trigger_background_gemini_verify(limit=0)
+                trigger_background_gemini_verify(limit=_configured_ai_verify_limit(s))
             return res
 
     return _start_or_409(
@@ -1376,7 +1415,7 @@ def start_resolve_alerts_task(
                     "duration_ms": 0,
                 })
             if (res.get("upgraded_jobs_count") or 0) > 0:
-                trigger_background_gemini_verify(limit=0)
+                trigger_background_gemini_verify(limit=_configured_ai_verify_limit(s))
             return res
 
     return _start_or_409(
